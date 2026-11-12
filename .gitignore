@@ -95,3 +95,8 @@ validation_reports/survivors-roguelike-kit/
 validation_reports/limbus/
 # per-round candidate evidence JSON (local evidence, not committed)
 validation_reports/*_candidate_*.json
+
+# --- 2026-11-13 warm daemon (tools/il2cs_warm.py) -----------------------
+# Runtime state: daemon record, EH proof cache, logs, spawn lock.
+# Safe to delete at any time; the only cost is recomputing the EH proof.
+.warm/
