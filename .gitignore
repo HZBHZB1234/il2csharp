@@ -83,3 +83,15 @@ fixtures/**
 !fixtures/registry.example.json
 out/
 *.manifest.json
+
+# --- 2026-11-11 scratch / non-code (never committed) --------------------
+# rollback/experiment scratch (r134-141 archiving)
+.rollback_r141/
+# ad-hoc local probe dumps
+*.local.json
+# bulk per-fixture validation artifact trees (reproducible locally)
+validation_reports/unitask/
+validation_reports/survivors-roguelike-kit/
+validation_reports/limbus/
+# per-round candidate evidence JSON (local evidence, not committed)
+validation_reports/*_candidate_*.json

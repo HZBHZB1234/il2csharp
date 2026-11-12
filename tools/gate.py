@@ -41,6 +41,16 @@ def _tree_for(args):
     return str(require_tree(resolve(args.fixture), args.label))
 
 
+def _fixture_of(tree):
+    """Infer the fixture id from an `out/<id>/<label>` path (best effort)."""
+    parts = os.path.normpath(tree).split(os.sep)
+    if 'out' in parts:
+        i = parts.index('out')
+        if i + 1 < len(parts):
+            return parts[i + 1]
+    return None
+
+
 # -- individual gates ----------------------------------------------------
 
 def gate_brace(args):
@@ -70,6 +80,22 @@ def gate_parse(args):
     rc = parse_tree(a)
     print('parse : %s -> %s (rc=%d)' % (tree, a.report, rc))
     return rc
+
+
+def gate_quality(args):
+    """Advisory dual metric: recompilability + source similarity (+ structure).
+
+    Never vetoes on a single scalar unless --strict-quality is passed.
+    """
+    import subprocess
+    tree = args.tree or _tree_for(args)
+    fixture = args.fixture or _fixture_of(tree)
+    cmd = [sys.executable, os.path.join(os.path.dirname(__file__),
+                                        'quality_gate.py'),
+           '--fixture', fixture, '--tree', tree]
+    if getattr(args, 'strict_quality', False):
+        cmd.append('--strict')
+    return subprocess.call(cmd)
 
 
 def gate_sweep(args):
@@ -280,12 +306,17 @@ def main(argv=None):
                     help='compile gate: reference every .dll in this dir')
     ap.add_argument('--exclude', action='append',
                     help='compile gate: extra dll names to skip')
+    ap.add_argument('--strict-quality', action='store_true',
+                    help='quality gate: veto on a worse-vs-baseline metric '
+                         '(default is advisory -- read the output instead)')
     sub = ap.add_subparsers(dest='command', required=True)
     for name, fn, help_text in (
             ('brace', gate_brace, 'literal-aware brace audit'),
             ('parse', gate_parse, 'tree-sitter C# syntax gate'),
             ('sweep', gate_sweep, 'lift every native method in memory'),
             ('compile', gate_compile, 'Roslyn syntax gate over an image'),
+            ('quality', gate_quality,
+             'advisory: recompilability + source similarity + structure'),
             ('decl', gate_decl, 'metadata declarations vs the tree')):
         p = sub.add_parser(name, help=help_text, description=help_text)
         p.set_defaults(run=fn)
