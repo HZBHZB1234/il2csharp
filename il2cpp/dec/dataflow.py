@@ -657,9 +657,14 @@ class _DataflowMixin:
         # barrier's re-establishing store lost it).
         #
         # The split is by what the assignment targets:
-        #   * a DECLARATION (`T x = ...;`) introduces a fresh local that no
-        #     call can rebind (the lifter never takes the address of these
-        #     spill/phi temps), so its key survives the rest of the region;
+        #   * a DECLARATION (`T x = ...;`) introduces a local that no plain
+        #     call can rebind -- UNLESS its address escapes, because `ref`/
+        #     `out`/`&x` lets the callee write it.  So the key survives the
+        #     rest of the region only when the name is never address-taken
+        #     there (adversarial review round 4: the unqualified form of this
+        #     rule was semantically wrong, latent only because the emitter
+        #     never produces an arm that re-establishes a spill whose address
+        #     a pre-head line took -- 0 hits in 48,000 instrumented methods);
         #   * a BARE `z = ...;` writes a field or an outer variable, which an
         #     intervening call or a later same-root store may change -- such a
         #     key is only counted when nothing after it can invalidate it.
@@ -669,6 +674,8 @@ class _DataflowMixin:
             is_decl = bool(dm2 and dm2.group(1) and dm2.group(1).strip())
             key = self._dc_assign_key(pl)
             if is_decl:
+                if self._dc_addr_taken(dm2.group(2), prehead):
+                    continue
                 redundant.add(key)
                 continue
             root = self._dc_root(self._dc_store_lhs(pl) or '')
@@ -708,6 +715,17 @@ class _DataflowMixin:
         # still in scope, so the honest answer is to decline and keep the
         # barrier.  (Adversarial review + captain measurement, 2026-11-13.)
         return None
+
+    def _dc_addr_taken(self, name, lines):
+        """True when `name` is passed by `ref`/`out` or has its address taken.
+
+        A local whose address escapes can be written by any callee, so its
+        value is not preserved across a call and a pre-head assignment to it
+        does not establish anything at the barrier.
+        """
+        n = re.escape(name)
+        rx = re.compile(r'\b(?:ref|out)\s+%s\b|&\s*%s\b' % (n, n))
+        return any(rx.search(l) for l in lines)
 
     def _dc_assign_key(self, s: str) -> str:
         """Canonical `lhs = rhs;` text with any leading type prefix dropped, so

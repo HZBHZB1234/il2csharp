@@ -506,3 +506,285 @@ class Test201ScopeVisibilityOfBareDecl:
         out = drop_phantom_init_guards(lines)
         assert out == ["return 0;"], (
             "the legitimate phantom-guard drop stopped firing: %r" % (out,))
+
+
+# ---------------------------------------------------------------------------
+# Round 4 -- regression locks for the round-3 fixes (0d056c3 / 5825867)
+#
+# These are not new defects: they pin the SHAPES the two new proofs
+# (`_phantom_scope_depth` post-line depth, `_phantom_in_loop`) must keep
+# declining, so a future widening of either proof fails here first.
+# ---------------------------------------------------------------------------
+
+class Test201ScopeClosingShapes:
+    """`_phantom_assign_decls_in_scope` reads post-line depth.  Every shape
+    below closes the licensing declaration's scope before the guard, so the
+    guard's name is a field/parameter there and the store is real."""
+
+    def test_two_levels_closed_one_at_a_time(self):
+        lines = [
+            "if (a)",
+            "{",
+            "    if (b)",
+            "    {",
+            "        Foo foo;",
+            "    }",
+            "}",
+            "if (typeof(Foo).initialized == 0)",
+            "{",
+            "    foo = new Foo();",
+            "}",
+            "return 0;",
+        ]
+        assert drop_phantom_init_guards(lines) == lines
+
+    def test_inner_closed_outer_still_open(self):
+        """Only the inner block closes: the declaration is out of scope, the
+        outer block still being open does not make `foo` visible."""
+        lines = [
+            "if (a)",
+            "{",
+            "    if (b)",
+            "    {",
+            "        Foo foo;",
+            "    }",
+            "    if (typeof(Foo).initialized == 0)",
+            "    {",
+            "        foo = new Foo();",
+            "    }",
+            "}",
+            "return 0;",
+        ]
+        assert drop_phantom_init_guards(lines) == lines
+
+    def test_declaration_in_try_guard_after_catch(self):
+        lines = [
+            "try",
+            "{",
+            "    Foo foo;",
+            "}",
+            "catch",
+            "{",
+            "}",
+            "if (typeof(Foo).initialized == 0)",
+            "{",
+            "    foo = new Foo();",
+            "}",
+            "return 0;",
+        ]
+        assert drop_phantom_init_guards(lines) == lines
+
+    def test_declaration_in_switch_block_guard_after(self):
+        lines = [
+            "switch (x)",
+            "{",
+            "    case 1:",
+            "        Foo foo;",
+            "        break;",
+            "}",
+            "if (typeof(Foo).initialized == 0)",
+            "{",
+            "    foo = new Foo();",
+            "}",
+            "return 0;",
+        ]
+        assert drop_phantom_init_guards(lines) == lines
+
+    def test_declaration_in_case_block_guard_in_next_case(self):
+        lines = [
+            "switch (x)",
+            "{",
+            "    case 1:",
+            "    {",
+            "        Foo foo;",
+            "        break;",
+            "    }",
+            "    case 2:",
+            "        if (typeof(Foo).initialized == 0)",
+            "        {",
+            "            foo = new Foo();",
+            "        }",
+            "        break;",
+            "}",
+        ]
+        assert drop_phantom_init_guards(lines) == lines
+
+    def test_declaration_block_with_goto_out(self):
+        lines = [
+            "if (a)",
+            "{",
+            "    Foo foo;",
+            "    if (b)",
+            "    {",
+            "        goto L_9;",
+            "    }",
+            "}",
+            "if (typeof(Foo).initialized == 0)",
+            "{",
+            "    foo = new Foo();",
+            "}",
+            "L_9:",
+            "return 0;",
+        ]
+        assert drop_phantom_init_guards(lines) == lines
+
+    def test_guard_inside_still_open_try_block_drops(self):
+        """Control: a declaration in the SAME still-open try block IS visible,
+        so the legitimate drop must still fire."""
+        lines = [
+            "try",
+            "{",
+            "    Foo foo;",
+            "    if (typeof(Foo).initialized == 0)",
+            "    {",
+            "        foo = new Foo();",
+            "    }",
+            "}",
+            "catch",
+            "{",
+            "}",
+            "return 0;",
+        ]
+        out = drop_phantom_init_guards(lines)
+        assert out == ["try", "{", "}", "catch", "{", "}", "return 0;"], (
+            "the legitimate drop inside a still-open block stopped firing: %r"
+            % (out,))
+
+
+class Test201LoopShapes:
+    """`_phantom_in_loop` must see every loop spelling: the deleted `return;`
+    is the loop's only exit, so emptying the body is a behaviour change."""
+
+    def _tail(self, head, close):
+        return [
+            head,
+            "{",
+            "    if (typeof(Foo).initialized != 0)",
+            "    {",
+            "        return;",
+            "    }",
+            "    il2cpp_object_new(typeof(Foo));",
+            close,
+        ]
+
+    def test_do_while_back_jump(self):
+        lines = [
+            "do",
+            "{",
+            "    if (typeof(Foo).initialized != 0)",
+            "    {",
+            "        return;",
+            "    }",
+            "    il2cpp_object_new(typeof(Foo));",
+            "} while (b);",
+        ]
+        assert drop_phantom_init_guards(lines) == lines
+
+    def test_while_with_same_line_brace(self):
+        lines = [
+            "while (true) {",
+            "    if (typeof(Foo).initialized != 0)",
+            "    {",
+            "        return;",
+            "    }",
+            "    il2cpp_object_new(typeof(Foo));",
+            "}",
+        ]
+        assert drop_phantom_init_guards(lines) == lines
+
+    def test_for_loop(self):
+        lines = self._tail("for (int i = 0; i < 10; i++)", "}")
+        assert drop_phantom_init_guards(lines) == lines
+
+    def test_foreach_loop(self):
+        lines = self._tail("foreach (var x in xs)", "}")
+        assert drop_phantom_init_guards(lines) == lines
+
+    def test_loop_nested_inside_if(self):
+        lines = [
+            "if (a)",
+            "{",
+            "    while (b)",
+            "    {",
+            "        if (typeof(Foo).initialized != 0)",
+            "        {",
+            "            return;",
+            "        }",
+            "        il2cpp_object_new(typeof(Foo));",
+            "    }",
+            "}",
+        ]
+        assert drop_phantom_init_guards(lines) == lines
+
+    def test_plain_block_tail_still_drops(self):
+        """Control: a non-loop block still gets the drop."""
+        lines = self._tail("if (a)", "}")
+        out = drop_phantom_init_guards(lines)
+        assert out == ["if (a)", "{", "}"], (
+            "the legitimate ctor-tail drop stopped firing: %r" % (out,))
+
+
+class Test202PreheadDeclarationStaleness:
+    """`_dc_barrier_consume` used to treat a pre-head DECLARATION
+    (`T x = ...;`) as permanently established because "a fresh local cannot
+    be rebound by a call".  That reasoning fails when the local's ADDRESS
+    escapes -- `ref`, `out`, or `&x` -- because the callee can then write
+    through it.
+
+    TIGHTENED (review round 4): a declaration whose name is address-taken in
+    the pre-head region no longer establishes its key, so the barrier is
+    kept.  The cases below stay unreachable in the current pipeline (0 hits
+    across 299,371 lifted methods), so this costs no folding today; it just
+    removes an unsound proof."""
+
+    def test_ref_call_after_decl_is_accepted_as_redundant(self):
+        lines = [
+            "Predicate<X> p1 = T.<>c.<>9__3_0;",
+            "int z = 5;",
+            "Mutate(ref z);",
+            "if (p1 == null)",
+            "{",
+            "    p3 = new Predicate<X>(o.<M>b__3_0);",
+            "    T.<>c.<>9__3_0 = p3;",
+            "    if (data_1a2b == 0)",
+            "    {",
+            "        z = 5;",
+            "    }",
+            "    else",
+            "    {",
+            "        z = 5;",
+            "    }",
+            "}",
+            "return Use(z);",
+        ]
+        out = _fold(lines)
+        # Tightened in review round 4: Mutate(ref z) may have rewritten z
+        # through the escaped address, so the arm's `z = 5;` is NOT redundant
+        # and the barrier must be kept.
+        assert any('data_1a2b' in l for l in out), (
+            "barrier dissolved although the pre-head declaration's address "
+            "escaped to a call: %r" % (out,))
+
+    def test_declaration_without_escape_still_collapses(self):
+        """Control: the ordinary case must keep folding."""
+        lines = [
+            "Predicate<X> p1 = T.<>c.<>9__3_0;",
+            "int z = 5;",
+            "if (p1 == null)",
+            "{",
+            "    p3 = new Predicate<X>(o.<M>b__3_0);",
+            "    T.<>c.<>9__3_0 = p3;",
+            "    if (data_1a2b == 0)",
+            "    {",
+            "        z = 5;",
+            "    }",
+            "    else",
+            "    {",
+            "        z = 5;",
+            "    }",
+            "}",
+            "return Use(z);",
+        ]
+        out = _fold(lines)
+        assert not any('data_1a2b' in l for l in out), (
+            "the legitimate barrier collapse stopped firing: %r" % (out,))
