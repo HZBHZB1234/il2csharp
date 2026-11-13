@@ -234,9 +234,14 @@ class _DataflowMixin:
     _DC_CACHE_RX = re.compile(r'^(.+)\.(<>9__\w+)$')
     _DC_DECL_RX = re.compile(
         r'^((?:ref )?[A-Za-z_][\w.]*(?:<[^=]*?>)?(?:\[\d*\])* )?(\w+) = (.+);$')
+    # like _DC_DECL_RX but the type prefix is `\S+` so a NESTED OWNER path the
+    # mangler leaves (`AbilityEffect_X.<>c obj15 = ...`) still parses.
+    _DC_LDECL_RX = re.compile(r'^(\S+ )?(\w+) = (.+);$')
     _DC_COPY_RX = re.compile(r'^(\w+) = (\w+);$')
+    # inline new now accepts an argument list (current emitter renders
+    # `T p = new Predicate<X>(__c._M);`); group(4) is the arg text.
     _DC_NEW_RX = re.compile(
-        r'^([\w.<>,\[\] ]+ )?(\w+) = new ([\w.<>,\[\] ]+)\(\);$')
+        r'^([\w.<>,\[\] ]+ )?(\w+) = new ([\w.<>,\[\] ]+)\((.*)\);$')
     _DC_CTOR_RX = re.compile(
         r'^([\w.<>,\[\] ]+ )?(\w+) = (sub_[0-9a-fA-F]+)\s*\((.*)\);$')
     _DC_PURE_RX = re.compile(
@@ -245,6 +250,19 @@ class _DataflowMixin:
         r'|^[A-Za-z_][\w]*(?:\.[\w<>]+)*$')
     _DC_HEAD_RX = (re.compile(r'^if \(!\((\w+) != null\)\)$'),
                    re.compile(r'^if \((\w+) == null\)$'))
+    # a decompiler-generated lambda/closure method target (b__N_M / g__X_N):
+    # proves the `new T(...)` is a delegate creation from a method group.
+    _DC_BTARGET_RX = re.compile(r'\b(?:b__|g__)\w*')
+    # a pure member/field path with no call parens and no operators -- safe
+    # to hoist above the null-guard (e.g. `<>c.<>9`, `state._bufList`).
+    _DC_INLINE_RX = re.compile(r'^[<>\w.\[\]]+$')
+    # the boehm GC-card barrier residue arm head: `if (data_XXXX == 0)`.
+    _DC_BARRIER_RX = re.compile(r'^if \(data_[0-9A-Fa-f]+ (?:==|!=) 0\)$')
+    # an empty class-init spin `while (<...> >> 12 & 63 [!= 0]) { }` left inside a
+    # card-barrier arm (build.py strips its sibling form later; here it must be
+    # ignored so the two arms compare equal).
+    _DC_SPIN_RX = re.compile(
+        r'^while \(.+(?:>> 12 & 63|>> 12 & 0x3[fF])(?: != 0)?\)$')
 
     @staticmethod
     def _dc_tokens(tok):
@@ -313,6 +331,37 @@ class _DataflowMixin:
         return hits
 
     def _delegate_cache_fold(self, lines: List[str]) -> List[str]:
+        # fix 75b / scheme alpha: fold the Roslyn/MCS cached-delegate backer
+        # into `CACHE ?? (CACHE = new Delegate(target))`.
+        #
+        # The ORIGINAL pass only understood the fix-75-era render
+        #   T tmp = new T();  object d = sub_cctor(tmp, a1, a2);  CACHE = tmp;
+        # The current emitter renders the SAME construct inline:
+        #   T p = new Predicate<X>(__c._M);  CACHE = p;
+        # and the LCS/GC-card residue may leave extra layout between the cache
+        # load and the null test, a degenerate `typeof(X).initialized == ref`
+        # cctor artifact, and an equivalent `if (data_X == 0){A}else{B}` card
+        # barrier at the arm tail.  This version recognises all of that while
+        # staying DECLINE-BY-DEFAULT: any shape it cannot prove is left byte
+        # identical (the old `i += 1; continue;` path).
+        #
+        # Folded shape (all must hold):
+        #   <cache-decl>                         T lhs = CACHE;
+        #   <pre-head tolerated stmts>           [pure stmts / objB alias / LCS reload]
+        #   if (lhs == null) | if (!(lhs != null))
+        #   {
+        #       [degenerate cctor artifact: typeof(X).initialized == 0|ref]
+        #       [leading pure single-use spills, hoisted out]
+        #       T newtok = new T(a1, a2)         (inline)  |  T newtok = new T();
+        #       [object d = sub_...(newtok, a1, a2);]      (old shared-ctor mode)
+        #       CACHE = newtok;
+        #       [equivalent data_ card barrier, arms token-equal]
+        #       [objB = newtok;]
+        #   }
+        # `lhs` and `newtok` are single-definition; any pre-head tolerated line is
+        # left in place (only [head .. closing brace] is replaced); the card
+        # barrier is dropped only when both arms normalise equal AND every one of
+        # its assignments is already established by the kept pre-head lines.
         out = list(lines)
         n = len(out)
         i = 0
@@ -327,48 +376,40 @@ class _DataflowMixin:
             if not self._DC_CACHE_RX.match(cache):
                 i += 1
                 continue
-            p = i + 1
-            while p < n and not out[p].strip():
-                p += 1
+            # ---- walk forward over tolerated statements to the null-guard head.
             objB = None
-            if p < n:
-                pm = self._DC_COPY_RX.match(out[p].strip())
-                if pm and pm.group(2) == lhs:
-                    objB = pm.group(1)
-                    p += 1
-                    while p < n and not out[p].strip():
-                        p += 1
-            if p >= n:
-                i += 1
-                continue
-            hs = out[p].strip()
-            hm = None
-            for rx in self._DC_HEAD_RX:
-                hm = rx.match(hs)
-                if hm:
+            objb_line = None
+            prehead = []          # stripped lines kept in place (i+1 .. p-1), minus objB copy
+            k = i + 1
+            while k < n:
+                sk = out[k].strip()
+                if not sk:
+                    k += 1
+                    continue
+                if self._dc_head_line(sk, lhs):
                     break
-            if not hm or hm.group(1) != lhs:
+                ab = self._dc_alias_line(sk, lhs)
+                if ab is not None and objB is None:
+                    objB = ab
+                    objb_line = k
+                    k += 1
+                    continue
+                if self._dc_prehead_tol(sk, lhs):
+                    prehead.append(sk)
+                    k += 1
+                    continue
+                break
+            if k >= n or not self._dc_head_line(out[k].strip(), lhs):
                 i += 1
                 continue
+            p = k
             q = p + 1
             while q < n and not out[q].strip():
                 q += 1
             if q >= n or out[q].strip() != '{':
                 i += 1
                 continue
-            depth = 1
-            close = -1
-            k = q + 1
-            while k < n:
-                s2 = out[k].strip()
-                if s2 == '{':
-                    depth += 1
-                elif s2.startswith('}'):
-                    depth -= 1
-                    if depth == 0:
-                        close = k
-                        break
-                k += 1
+            close = self._dc_match_brace(out, q)
             if close < 0:
                 i += 1
                 continue
@@ -379,106 +420,37 @@ class _DataflowMixin:
                 i += 1
                 continue
             inner = [out[x].strip() for x in range(q + 1, close) if out[x].strip()]
-            idx = 0
-            ok = True
-            # optional cctor artifact: an empty if whose compare is
-            # `<X>.initialized` against the register-zero (objA or 0)
-            if idx < len(inner) and inner[idx].startswith('if (') \
-                    and '.initialized' in inner[idx]:
-                m4 = re.match(r'^if \(!?\((.+\.initialized) (?:!=|==) (\w+)\)\)$',
-                              inner[idx])
-                if not m4:
-                    ok = False
-                else:
-                    cmp_tok = m4.group(2)
-                    if cmp_tok not in ('0', lhs):
-                        ok = False
-                    elif idx + 2 < len(inner) and inner[idx + 1] == '{' \
-                            and inner[idx + 2] == '}':
-                        idx += 3
-                    else:
-                        ok = False
-            if not ok:
+            r = self._dc_parse_delegate_arm(inner, lhs, cache, objB, out, prehead)
+            if r is None:
                 i += 1
                 continue
-            # the allocation
-            nm = self._DC_NEW_RX.match(inner[idx]) if idx < len(inner) else None
-            if not nm:
-                i += 1
-                continue
-            new_tok = nm.group(2)
-            new_ty = nm.group(3)
-            idx += 1
-            # the shared ctor body call
-            cs = self._dc_strip_cmts(inner[idx]) if idx < len(inner) else ''
-            cmm = self._DC_CTOR_RX.match(cs)
-            if not cmm:
-                i += 1
-                continue
-            ctor_tok = cmm.group(2)
-            args_list = self._dc_split_args(cmm.group(4))
-            if not args_list or args_list[0] != new_tok:
-                i += 1
-                continue
-            extra = args_list[1:]
-            idx += 1
-            # the cache store
-            sm = re.match(r'^(.+?\.<>9__\w+) = (\w+);$', inner[idx]) \
-                if idx < len(inner) else None
-            if not sm or sm.group(1) != cache or sm.group(2) != new_tok:
-                i += 1
-                continue
-            idx += 1
-            # trailing dead spills + the optional arm-edge phi copy
-            final_copy = False
-            while idx < len(inner):
-                s3 = inner[idx]
-                if objB and self._DC_COPY_RX.match(s3) \
-                        and s3 == '%s = %s;' % (objB, new_tok):
-                    final_copy = True
-                    idx += 1
-                    break
-                lm = self._DC_DECL_RX.match(s3)
-                if lm and lm.group(2) and lm.group(2) != lhs:
-                    spill = lm.group(2)
-                    rhs = lm.group(3).strip()
-                    if self._dc_tok_count(out, spill) == 1 \
-                            and (not self._IMPURE.search(rhs)
-                                 or self._DC_PURE_RX.match(rhs)):
-                        idx += 1
-                        continue
-                ok = False
-                break
-            if not ok or idx != len(inner) or (objB and not final_copy):
-                i += 1
-                continue
-            # global single-definition / no-escape guards
-            if objB:
-                if self._dc_is_assign(out, objB) != 2:
-                    i += 1
-                    continue
-                if self._dc_tok_count(out[:i + 1], objB):
-                    i += 1
-                    continue
-            if self._dc_is_assign(out, lhs) != 1:
+            new_tok, new_ty, extra, hoist = r
+            # ---- global single-definition / no-escape guards (kept region only)
+            kept = out[:p] + out[close + 1:]
+            if self._dc_is_assign(kept, lhs) != 1:
                 i += 1
                 continue
             if self._dc_tok_count(out, new_tok) != self._dc_tok_count(inner, new_tok):
                 i += 1
                 continue
-            if self._dc_tok_count(out, ctor_tok) != self._dc_tok_count(inner, ctor_tok):
-                i += 1
-                continue
-            ctor_lhs_tok = cmm.group(2)
-            if self._dc_tok_count(out, ctor_lhs_tok) != 1:
-                i += 1
-                continue
-            # rewrite
+            if objB:
+                if self._dc_tok_count(out[:i + 1], objB):
+                    i += 1
+                    continue
+                # exactly one assignment to objB outside the arm: the pre-head alias.
+                outside = [t for t in range(n)
+                           if not (p <= t <= close)
+                           and self._dc_is_assign([out[t]], objB)]
+                if len(outside) != 1 or outside[0] != objb_line:
+                    i += 1
+                    continue
+            # ---- rewrite: hoisted spills + one `??` line + kept pre-head lines,
+            # dropping [head .. closing brace].
             type_prefix = dm.group(1) or ''
             new_decl = '%s%s = %s ?? (%s = new %s(%s));' % (
                 type_prefix, lhs, cache, cache, new_ty, ', '.join(extra))
-            tail_start = close + 1
-            out = out[:i] + [new_decl] + out[tail_start:]
+            kept_pre = [out[t] for t in range(i + 1, p) if t != objb_line]
+            out = out[:i] + hoist + [new_decl] + kept_pre + out[close + 1:]
             n = len(out)
             if objB:
                 rx = self._dc_tokens(objB)
@@ -491,6 +463,310 @@ class _DataflowMixin:
                         else mm.group(0), l2)
             i += 1
         return out
+
+    # -- helpers for _delegate_cache_fold -------------------------------------
+    @staticmethod
+    def _dc_alias_line(sk: str, lhs: str):
+        """If `sk` is the objB alias for lhs -- `objB = lhs;` or the typed
+        `T objB = lhs;` the current emitter renders -- return objB, else None."""
+        m = re.match(r'^(?:[\w.<>,\[\] ]+ )?(\w+) = %s;$' % re.escape(lhs), sk)
+        if m and m.group(1) != lhs:
+            return m.group(1)
+        return None
+
+    def _dc_match_brace(self, out: List[str], q: int) -> int:
+        """Index of the `}` matching the `{` at q, else -1."""
+        depth = 1
+        k = q + 1
+        while k < len(out):
+            s = out[k].strip()
+            depth += s.count('{') - s.count('}')
+            if depth <= 0:
+                return k
+            k += 1
+        return -1
+
+    @staticmethod
+    def _dc_head_line(s: str, lhs: str) -> bool:
+        for rx in _DataflowMixin._DC_HEAD_RX:
+            m = rx.match(s)
+            if m and m.group(1) == lhs:
+                return True
+        return False
+
+    @staticmethod
+    def _dc_prehead_tol(sk: str, lhs: str) -> bool:
+        """A tolerated pre-head statement: a single ordinary `...;` line that
+        does NOT assign `lhs`, is not control flow, and carries no brace. The
+        objB alias copy is handled separately. Such lines are left in place;
+        they never read `cache` and (being assignments to other locals) do not
+        change the delegate identity."""
+        if not sk.endswith(';'):
+            return False
+        if any(ch in sk for ch in '{}'):
+            return False
+        head = sk.split(None, 1)[0]
+        if head in ('return', 'goto', 'if', 'while', 'for', 'foreach', 'switch',
+                    'break', 'continue', 'throw', 'else', 'do', 'using', 'lock'):
+            return False
+        # must not assign lhs:  `... <lhs> = ` at statement head
+        if re.match(r'^(?:[\w.<>,\[\] ]+ )?%s = ' % re.escape(lhs), sk):
+            return False
+        return True
+
+    def _dc_normalize_arm(self, arm_lines: List[str]) -> List[str]:
+        """Reduce one card-barrier arm to its surviving "real" statements.
+
+        Every leading typed temporary whose RHS is a proven pure value/load is
+        inlined into its single later use and dropped; a fresh temp (`T x = <call>;`)
+        whose only other occurrence is a `dst = x;` is dropped and that copy is
+        rewritten to `dst = <call>;` (the SAME call text both arms re-load). Call
+        temps used elsewhere or side-effecting statements are kept untouched."""
+        work = [l.strip() for l in arm_lines if l.strip()]
+        changed = True
+        guard = 0
+        while changed and guard < 200:
+            guard += 1
+            changed = False
+            # only declared temporaries in THIS arm are candidates; a bare
+            # `x = ...;` store targets an outer variable the fold needs to keep,
+            # so it must never be collapsed.
+            declared = set()
+            for w in work:
+                mm = self._DC_LDECL_RX.match(w)
+                if mm and mm.group(1) and mm.group(1).strip():
+                    declared.add(mm.group(2))
+            for j, line in enumerate(work):
+                if self._DC_SPIN_RX.match(line):
+                    # the class-init spin is always an empty `{ }` body; drop it
+                    # together with its brace pair so the arms stay comparable.
+                    del work[j]
+                    if j < len(work) and work[j] == '{' \
+                            and j + 1 < len(work) and work[j + 1] == '}':
+                        del work[j:j + 2]
+                    changed = True
+                    break
+                m = self._DC_LDECL_RX.match(line)
+                if not m or not (m.group(1) and m.group(1).strip()):
+                    continue
+                tok = m.group(2)
+                rhs = m.group(3).strip()
+                rx = self._dc_tokens(tok)
+                hits = [x for x in range(len(work)) if rx.search(work[x]) and x != j]
+                pure = bool(self._DC_INLINE_RX.match(rhs)
+                            or self._DC_PURE_RX.match(rhs))
+                # (a) pure value/load temp: inline its RHS into the single use.
+                if pure and len(hits) == 1:
+                    work[hits[0]] = rx.sub(lambda mm: rhs, work[hits[0]])
+                    work.pop(j)
+                    changed = True
+                    break
+                if pure and not hits:
+                    work.pop(j)
+                    changed = True
+                    break
+                # (b) fresh temp forwarding into exactly one `dst = tok;`
+                if len(hits) == 1:
+                    hm = re.match(r'^(\w+) = %s;$' % re.escape(tok), work[hits[0]])
+                    if hm and hm.group(1) != tok and hm.group(1) not in declared:
+                        work[hits[0]] = '%s = %s;' % (hm.group(1), rhs)
+                        work.pop(j)
+                        changed = True
+                        break
+        return work
+
+    def _dc_barrier_consume(self, inner, idx, prehead, new_tok, lhs, objB):
+        """If inner[idx] heads an equivalent `if (data_X == 0){A}else{B}` card
+        barrier, consume it iff BOTH arms reduce to the same SET of assignments
+        and every such assignment is already established by the kept pre-head
+        lines (or is `objB = lhs`). Return the index just past the barrier, else
+        None (decline)."""
+        s = inner[idx]
+        if not self._DC_BARRIER_RX.match(s):
+            return None
+        if idx + 1 >= len(inner) or inner[idx + 1] != '{':
+            return None
+        depth = 1
+        j = idx + 2
+        while j < len(inner):
+            if inner[j] == '{':
+                depth += 1
+            elif inner[j].startswith('}'):
+                depth -= 1
+                if depth == 0:
+                    break
+            j += 1
+        if j >= len(inner):
+            return None
+        close_a = j
+        arm_a = inner[idx + 2:close_a]
+        if close_a + 2 >= len(inner) or inner[close_a + 1] != 'else' \
+                or inner[close_a + 2] != '{':
+            return None
+        depth = 1
+        j = close_a + 3
+        while j < len(inner):
+            if inner[j] == '{':
+                depth += 1
+            elif inner[j].startswith('}'):
+                depth -= 1
+                if depth == 0:
+                    break
+            j += 1
+        if j >= len(inner):
+            return None
+        close_b = j
+        arm_b = inner[close_a + 3:close_b]
+        na = self._dc_normalize_arm(arm_a)
+        nb = self._dc_normalize_arm(arm_b)
+        if not na or sorted(na) != sorted(nb):
+            return None
+        # every assignment in the (equal) arms must already hold from the
+        # pre-head region -- otherwise dropping the barrier would drop a real
+        # store, so decline.
+        redundant = set(self._dc_assign_key(x) for x in prehead)
+        if objB:
+            redundant.add('%s = %s;' % (objB, lhs))
+        # `lhs = newtok` is the fold's own result (`lhs = CACHE ?? ...`); after
+        # the newtok->lhs map it reads `lhs = lhs`, a no-op, so accept it too.
+        redundant.add('%s = %s;' % (lhs, lhs))
+        newrx = self._dc_tokens(new_tok)
+        for stmt in na:
+            norm = self._dc_assign_key(newrx.sub(lambda mm: lhs, stmt))
+            if norm not in redundant:
+                return None
+        return close_b + 1
+
+    def _dc_assign_key(self, s: str) -> str:
+        """Canonical `lhs = rhs;` text with any leading type prefix dropped, so
+        a kept `T x = e;` matches an arm's bare `x = e;`."""
+        m = self._DC_LDECL_RX.match(s.strip())
+        if m:
+            return '%s = %s;' % (m.group(2), m.group(3).strip())
+        return s.strip()
+
+    def _dc_parse_delegate_arm(self, inner, lhs, cache, objB, out, prehead):
+        """Parse the delegate-cache arm -> (new_tok, new_ty, extra, hoist) or None."""
+        idx = 0
+        # (0) optional degenerate cctor artifact
+        if idx < len(inner) and inner[idx].startswith('if (') \
+                and '.initialized' in inner[idx]:
+            m4 = re.match(
+                r'^if \(!?\(?\s*(.+?\.initialized)\s*(?:==|!=)\s*([\w.]+)\s*\)?\)$',
+                inner[idx])
+            if not m4 or m4.group(2) not in ('0', lhs):
+                return None
+            if idx + 1 >= len(inner) or inner[idx + 1] != '{':
+                return None
+            depth = 1
+            j = idx + 2
+            while j < len(inner):
+                if inner[j] == '{':
+                    depth += 1
+                elif inner[j].startswith('}'):
+                    depth -= 1
+                    if depth == 0:
+                        break
+                j += 1
+            if j >= len(inner):
+                return None
+            body = inner[idx + 2:j]
+            for bl in body:
+                bm = self._DC_LDECL_RX.match(bl)
+                brhs = bm.group(3).strip() if bm else ''
+                if not bm or not self._DC_NEW_RX.match(bl) \
+                        or self._dc_split_args(
+                            self._DC_NEW_RX.match(bl).group(4)) != []:
+                    return None
+                # the cctor artifact's `new` object is dead (single occurrence)
+                if self._dc_tok_count(out, bm.group(2)) != 1:
+                    return None
+            idx = j + 1
+        # (1) leading pure single-use spills (hoisted above the folded line)
+        hoist = []
+        lead = []
+        while idx < len(inner):
+            lm = self._DC_LDECL_RX.match(inner[idx])
+            if not lm or not (lm.group(1) and lm.group(1).strip()):
+                break
+            tok = lm.group(2)
+            rhs = lm.group(3).strip()
+            if tok == lhs or not self._DC_INLINE_RX.match(rhs):
+                break
+            if self._DC_NEW_RX.match(inner[idx]):
+                break
+            lead.append((tok, rhs, inner[idx]))
+            idx += 1
+        # (2) the allocation
+        if idx >= len(inner):
+            return None
+        nm = self._DC_NEW_RX.match(inner[idx])
+        if not nm:
+            return None
+        new_tok = nm.group(2)
+        new_ty = nm.group(3)
+        argtext = nm.group(4)
+        idx += 1
+        if argtext.strip():
+            extra = self._dc_split_args(argtext)
+            if not extra or not self._DC_BTARGET_RX.search(' '.join(extra)):
+                return None
+        else:
+            # old shared-ctor mode: `d = sub_...(newtok, a1, a2);`
+            if idx >= len(inner):
+                return None
+            cmm = self._DC_CTOR_RX.match(self._dc_strip_cmts(inner[idx]))
+            if not cmm:
+                return None
+            args = self._dc_split_args(cmm.group(4))
+            if not args or args[0] != new_tok:
+                return None
+            extra = args[1:]
+            idx += 1
+        # (3) the cache store
+        if idx >= len(inner):
+            return None
+        sm = re.match(r'^(.+?\.<>9__\w+) = (\w+);$', inner[idx])
+        if not sm or sm.group(1) != cache or sm.group(2) != new_tok:
+            return None
+        idx += 1
+        # (4) trailing: equivalent card barrier / objB phi copy / dead spills
+        while idx < len(inner):
+            s3 = inner[idx]
+            if objB and s3 == '%s = %s;' % (objB, new_tok):
+                idx += 1
+                continue
+            jj = self._dc_barrier_consume(inner, idx, prehead, new_tok, lhs, objB)
+            if jj is not None:
+                idx = jj
+                continue
+            lm = self._DC_LDECL_RX.match(s3)
+            if lm and lm.group(1) and lm.group(1).strip() and lm.group(2) != lhs:
+                spill = lm.group(2)
+                rhs = lm.group(3).strip()
+                if self._dc_tok_count(out, spill) == 1 \
+                        and self._DC_INLINE_RX.match(rhs):
+                    idx += 1
+                    continue
+            return None
+        # (5) leading pure temps: inline each into `extra` (single use inside the
+        #     arm; its RHS re-materialises in the `new` call), dropping the line.
+        joined = ' '.join(extra)
+        for tok, rhs, line in lead:
+            if not self._dc_tokens(tok).search(joined):
+                continue
+            # the temp appears exactly twice in the arm: its decl and this use.
+            if self._dc_tok_count(inner, tok) != 2:
+                return None
+            joined, nsub = self._dc_tokens(tok).subn(lambda mm: rhs, joined)
+            if nsub != 1:
+                return None
+        if lead:
+            extra = self._dc_split_args(joined)
+            if not extra:
+                return None
+        return new_tok, new_ty, extra, hoist
+
 
     def _drop_dead_lastdef(self, lines: List[str]) -> List[str]:
         """fix 55 (batch 48): drop a local's LAST definition when no
