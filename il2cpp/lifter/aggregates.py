@@ -278,6 +278,87 @@ class _AggregatesMixin:
                     result.append((begin - offset + sub, val, voff, count))
         return result or [(0, origin, offset, width)]
 
+    def _packed_subfield(self, value, byte_off, read_width, stack_composite=True):
+        """Resolve a NARROW read of a packed aggregate to its proved member.
+
+        Fix 198. Two native shapes are byte-for-byte today's output unless
+        proven here:
+
+          * A-1 -- a 16-bit bool spill composed into a stack word: the
+            movzx/word read carries `_parts` byte tiles; a `shr ax,8`
+            selects the HIGH byte's tile. Resolving it returns that tile's
+            captured value instead of the symbolic `word >> 8` (which folded
+            to `1 >> 8` == 0). Only the SHR consumer asks for this path
+            (`stack_composite=True`); a CMP consumer passes False.
+          * A-2 -- the second (or first) 4-byte member of a closed generic
+            value type passed by value in one GPR (ValueTuple<int,int>):
+            reading a strict sub-width of the register, or shifting the
+            whole register, selects the member that occupies exactly those
+            bytes.
+
+        Return the same `value` object when nothing is proved, so a caller
+        can decline by identity. `byte_off` is the byte offset of the read
+        within the aggregate; `read_width` its byte width.
+        """
+        if value is None or read_width <= 0 or byte_off < 0:
+            return value
+        # Stack-composite path (A-1): byte tiles already composed by
+        # `_stack_piece`. Restrict to the EXACT 16-bit word the compiler
+        # writes as (constant low byte, real bool high byte) and reads back
+        # whole then shifts right 8. Any wider composite is a genuine struct
+        # tile whose `>> N` is an ordinary field read; resolving only one
+        # side of a symmetric comparison would split it, so decline there.
+        parts = getattr(value, '_parts', None)
+        if stack_composite and parts:
+            width = 0
+            for tlo, _po, _pof, pw in parts:
+                if tlo + pw > width:
+                    width = tlo + pw
+            if width == 2 and read_width == 1 and byte_off in (0, 1):
+                piece = self._piece_value(value, byte_off, 1, None)
+                if piece is not None and piece.text and piece.text not in ('?', '_'):
+                    pte = (self.il._type_enum(piece.ty)
+                           if isinstance(piece.ty, tuple) else None)
+                    # never substitute a float lane into an integer shift/read
+                    if pte not in (0x0c, 0x0d):
+                        return piece
+            return value
+        # Packed value type in a register (A-2). Only a closed generic value
+        # type is admitted -- the ValueTuple family this class of artifact
+        # names -- so unrelated struct/pointer narrow reads keep today's
+        # spelling and the proof stays inside the aggregate's own layout.
+        if not isinstance(value.ty, tuple):
+            return value
+        ty = value.ty
+        if (ty[1] >> 29) & 1:                 # byref: an address, not a value
+            return value
+        if self.il._type_enum(ty) != 0x15:    # closed generic value type only
+            return value
+        td = self._td_of(ty)
+        if td is None or not self.meta.typedefs[td].is_valuetype:
+            return value
+        if self.il._closed_type_key(ty) is None:
+            return value
+        path = getattr(self.il, '_sf_field_path', None)
+        if path is None or not self._piece_layout_proven(ty):
+            return value
+        size = self.il._sf_field_size(ty, 0)
+        if size is None or not (0 < read_width < size):
+            return value
+        if byte_off + read_width > size:
+            return value
+        got = path(ty, byte_off + 0x10, 0, set())
+        if got is None:
+            return value
+        name, ft = got
+        if '.' in name:                       # nested descent, not one member
+            return value
+        if self.il._type_enum(ft) in (0x11, 0x15):
+            return value
+        if self.il._sf_field_size(ft, 0) != read_width:
+            return value
+        return Expr(value.text + '.' + name, ft, self._ty_kind(ft))
+
     def _stack_store(self, start, width, value):
         # Memory facts live with register facts, so CFG merges cannot reuse
         # another path's packed bytes. Overlapping stores retain only the

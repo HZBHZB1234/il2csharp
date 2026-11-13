@@ -3,7 +3,7 @@ from il2cpp.lifter.stackscalars import recover_stack_scalars
 from il2cpp.lifter.stackrefs import recover_stack_references
 from il2cpp.common import csharp_type_name, u64
 from il2cpp.csharp import param_modifier
-from il2cpp.expr import Expr, _BARE_HINT_RX, _BARE_TOKEN_RX, _INT_TY, _byref_arg_render, _is_unresolved_gp, _mentions, _merge_arr_proof, _recv_fold
+from il2cpp.expr import Expr, _BARE_HINT_RX, _BARE_TOKEN_RX, _INT_TY, _byref_arg_render, _is_unresolved_gp, _mentions, _merge_arr_proof, _param_abi_keep, _recv_fold
 from il2cpp.text import _int_lit, disp_add, strip_outer
 from il2cpp.x64 import ARG_XMM, KLASS_ELEMENT_CLASS, KLASS_INITIALIZED, KLASS_STATIC_FIELDS, KLASS_VTABLE
 
@@ -142,7 +142,12 @@ class _ValuesMixin:
         base = ri
         for pi, p in enumerate(self.meta.method_params(m2)):
             pt = self.il.types[p.type] if 0 <= p.type < len(self.il.types) else None
-            pt = self._class_type_subst(pt)
+            # fix 199: this is an ABI-CLASS question, so it reads the
+            # DECLARATION's byref bit, which a closed substitution would
+            # otherwise erase (`ref float` then lands in the XMM slot and
+            # reads a stale float register as its address). The type half
+            # is not used here, so no ParamAttributes can leak into a type.
+            pt = _param_abi_keep(pt, self._class_type_subst(pt))
             if pt is None:
                 break
             bits = pt[1]
@@ -196,15 +201,28 @@ class _ValuesMixin:
         # entirely on that shape rather than guess.
         trust = rty is None or self.il._type_enum(rty) != 0x15
         for pi, p in enumerate(self.meta.method_params(m2)):
-            pt = self.il.types[p.type] if 0 <= p.type < len(self.il.types) else None
-            pt = self._class_type_subst(pt)
-            if pt is None:
+            raw = self.il.types[p.type] if 0 <= p.type < len(self.il.types) else None
+            # fix 199: a declared parameter answers TWO different questions,
+            # and a closed substitution used to answer both with one tuple.
+            #   `pt`   -- TYPE IDENTITY: what the argument points at, used
+            #             for every hint/fold below.
+            #   `pabi` -- ABI FACTS of the declaration (byref bit 29 +
+            #             ParamAttributes in the low 16 bits), which decide
+            #             the GPR/XMM class and the `ref`/`out` spelling.
+            # `out TValue` (1216, 0x20130002) substituted to the bare
+            # pointee (22770, 0x120000) used to lose the ABI half, so
+            # is_byref read False and the argument kept its raw `&`
+            # (mi 119774/119776, BatonPassManager mi 2000). ParamAttributes
+            # must never leak back into a recorded TYPE, hence the split.
+            pt = self._class_type_subst(raw)
+            pabi = _param_abi_keep(raw, pt)
+            if pt is None or pabi is None:
                 break
             e = None
             ai = -1
             # byref (bit 29 or enum 0x10) is pointer-class even when its
             # pointee is float: the machine passes an address in a GPR
-            bits = pt[1]
+            bits = pabi[1]
             is_float = (bits >> 16) & 0xFF in (0x0c, 0x0d)                 and not ((bits >> 29) & 1) and ((bits >> 16) & 0xFF) != 0x10
             # fix 53 (todo lead #7, mirrors 42b/_positional_args): register
             # index == parameter position, one shared counter -- NOT a
@@ -281,7 +299,13 @@ class _ValuesMixin:
                             self.meta.typedefs[etd], 'is_enum', False):
                         args[ai] = '(%s)(%s)' % (self.il.type_name(pt), at)
                         continue
-            if at.startswith('&') and hasattr(self.il, '_sf_field_size'):
+            if at.startswith('&') and hasattr(self.il, '_sf_field_size') \
+                    and not ((bits >> 29) & 1):
+                # fix 199: the by-value struct fold asks `_byval_struct(pt)`
+                # about the CLOSED type, which no longer carries the
+                # declaration's byref bit -- so the declared bit has to be
+                # consulted here. A byref argument is an address the callee
+                # keeps, never a struct home to materialize.
                 aggregate = self._copied_struct_arg(at, pt)
                 if aggregate is not None:
                     args[ai] = aggregate
@@ -324,9 +348,15 @@ class _ValuesMixin:
                 # argument right after `(` could ever become `ref`, and
                 # all 21,955 such renders in b47_out1 were 'argument 0'
                 # regardless of the signature.
+                #
+                # fix 199: `is_byref` and the modifier are the DECLARED
+                # parameter's facts (`pabi`), not the closed type's. Asking
+                # the substituted type made `out TValue` read as a plain
+                # VAR and the `&` survived unchanged.
                 rep = _byref_arg_render(
                     at, bool(((bits >> 29) & 1) or (bits >> 16) & 0xFF == 0x10),
-                    self._byval_struct(pt), trust, param_modifier(pt) or 'ref ')
+                    self._byval_struct(pt), trust,
+                    param_modifier(pabi) or 'ref ')
                 if rep is not None:
                     args[ai] = rep
                 continue
@@ -334,7 +364,9 @@ class _ValuesMixin:
             # though its C# spelling has no ampersand. Forward it only with
             # both the callee and the live expression proving byref, never
             # from the target signature alone (a stale scalar may sit here).
-            mod = param_modifier(pt)
+            # fix 199: `mod` is the declaration's (`pabi`); `pt` is only the
+            # type the argument names.
+            mod = param_modifier(pabi)
             if trust and mod and self._is_entry_byref(e) and e.text == at:
                 args[ai] = mod + at
                 continue
@@ -1469,6 +1501,21 @@ class _ValuesMixin:
             return ty
         ordinal = self.meta.generic_parameters[gi][4]
         return args[ordinal] if 0 <= ordinal < len(args) and args[ordinal] else ty
+
+    # fix 199: a DECLARED parameter row's ABI facts live in its own
+    # Il2CppType -- the low 16 bits are ParamAttributes and bit 29 is
+    # byref-ness. `_class_type_subst` replaces the WHOLE tuple with the
+    # call's closed class argument, so `out TValue` (1216, 0x20130002)
+    # becomes the bare pointee (22770, 0x120000) and every consumer that
+    # asked the SUBSTITUTED type "is this byref / is it out" answered no:
+    # Dictionary.TryGetValue printed `TryGetValue(id, &obj3)` -- an
+    # uncompilable raw `&` -- where the declaration says `out value`
+    # (mi 119774/119776; BatonPassManager mi 2000's ternary twin).
+    #
+    # Substitution supplies TYPE IDENTITY only; `_param_abi_keep` (in
+    # il2cpp/expr.py, a free function so the SimpleNamespace test doubles
+    # that stub `_class_type_subst` alone keep working) re-attaches the
+    # declaration's own passing convention.
 
     def _byval_struct(self, ty):
         """fix 54: True when `ty` is a non-byref VALUETYPE -- including a

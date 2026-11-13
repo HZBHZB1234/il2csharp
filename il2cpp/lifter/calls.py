@@ -2,7 +2,7 @@ from il2cpp.prelude import *  # noqa: F401,F403
 from il2cpp.csharp import param_modifier
 from il2cpp.common import csharp_type_name
 from il2cpp.expr import acc_get, acc_lhs, acc_set
-from il2cpp.expr import Expr, _BARE_TOKEN_RX, _R4_TY, _R8_TY, _REFARG_RX, _USE_BIND_MIN, _byref_arg_render, _is_unresolved_gp, _recv_fold, _recv_shaped
+from il2cpp.expr import Expr, _BARE_TOKEN_RX, _R4_TY, _R8_TY, _REFARG_RX, _USE_BIND_MIN, _byref_arg_render, _is_unresolved_gp, _param_abi_keep, _recv_fold, _recv_shaped
 from il2cpp.runtime.meta import IMM_OPS
 from il2cpp.text import _int_lit, _deref_spans_all, _norm_twin, _paren_spans_all, _term_up, disp_add, reg_name, rty_has_value, strip_outer
 from il2cpp.x64 import ARG_REGS, ARG_XMM, KLASS_VTABLE, VOLATILE
@@ -2430,7 +2430,28 @@ class _CallsMixin:
         Drop the slot's cached value so later reads reload instead of
         reusing the pre-call constant. Same slot walk as _hint_arg_types
         (GPR positions only -- byref is pointer-class, never float); the
-        sret early-return fold does not reach here and keeps old behavior."""
+        sret early-return fold does not reach here and keeps old behavior.
+
+        fix 199: the width used to come from `_sf_field_size(pointee)` and
+        silently did nothing when that returned None. For `out TValue` the
+        pointee is the open VAR, whose width is only knowable through the
+        call's own closed instantiation, so `_stack_store` never ran and
+        the post-call `mov rax,[rsp+30h]` re-read the pre-call 0 --
+        `GetData` returned null on every path (mi 119774/119776). The
+        width now resolves through `_call_class_args` when that
+        instantiation is provable (`_sf_field_size_closed`).
+
+        An UNPROVABLE width still declines the store, exactly as before.
+        A blanket pointer-sized fallback was tried and reverted: it fires
+        at sites whose real pointee is narrower or whose home is not the
+        one the callee writes, and the extra `!mem:` fact then makes the
+        post-call reload materialize a SECOND copy of the call
+        (`bool f = d.TryGetValue(k, out x); if (!(d.TryGetValue(k, out x)))`
+        -- mi 19/20 DrawTransparentDepthRendererFeature). A decline costs
+        the fix at that site; the fallback bought a duplicated side effect.
+        `_sf_subst` already returns None for MVAR, for a missing/short
+        argument list and for a still-open argument, so the open-generic
+        and shared-body cases keep today's behavior here too."""
         if not hasattr(self.il, '_sf_field_size'):
             return
         m2 = self.meta.methods[mi]
@@ -2440,6 +2461,9 @@ class _CallsMixin:
         ri = 0 if m2.is_static else 1
         if self.il.returns_sret(rty):
             ri += 1
+        # the call's closed class arguments (a generic MethodSpec's own, or
+        # a receiver's GENERICINST) -- the only proof that can close a VAR.
+        subst = getattr(self, '_call_class_args', None)
         for pi, p in enumerate(self.meta.method_params(m2)):
             pt = self.il.types[p.type] if 0 <= p.type < len(self.il.types) else None
             if pt is None:
@@ -2465,7 +2489,14 @@ class _CallsMixin:
             if name is None:
                 continue
             pointee = (pt[0], pt[1] & ~(1 << 29))
-            size = self.il._sf_field_size(pointee, 0)
+            # the closed-instantiation resolver falls back to the plain
+            # span authority, so a host without it (a unit-test double)
+            # keeps exactly the pre-fix width path.
+            closed = getattr(self.il, '_sf_field_size_closed', None)
+            if closed is not None:
+                size = closed(pointee, 0, subst)
+            else:
+                size = self.il._sf_field_size(pointee, 0)
             if size is not None:
                 self._stack_store(off, size, None)
             self.stack_values.pop(name, None)
@@ -3768,7 +3799,9 @@ class _CallsMixin:
                         continue
                     pt2 = self.il.types[p2.type] \
                         if 0 <= p2.type < len(self.il.types) else None
-                    pt2 = self._class_type_subst(pt2)
+                    # fix 199: declared-parameter ABI survives the closed
+                    # substitution (see _param_abi_keep)
+                    pt2 = _param_abi_keep(pt2, self._class_type_subst(pt2))
                     if pt2 is None:
                         break
                     aggregate2 = self._copied_struct_arg(rest[ai2], pt2) \

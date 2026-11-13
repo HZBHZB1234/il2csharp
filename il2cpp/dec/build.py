@@ -381,6 +381,19 @@ class _BuildMixin:
         lines = drop_duplicate_raw_stores(lines)
         lines = drop_gc_cardmark_barriers(lines)
         lines = drop_dead_cardmark_fragments(lines)
+        # fix 200b: the guard pass above runs BEFORE the two card-marker
+        # passes, because it must not depend on them. But a class-init
+        # guard's body very often consists ONLY of Boehm write-barrier
+        # residue (`while (... >> 12 & 63) { }` plus the card-index
+        # fragment lines), and the card-marker passes have just emptied
+        # it -- so the guard was non-empty when it ran and is empty now.
+        # Re-run the SAME pass here to close it. This is a second call,
+        # not a reorder: reordering would change output for methods the
+        # current order deliberately shuffles (see docs/quality.md), while
+        # this can only ever drop a guard whose body the earlier lines just
+        # proved is empty. Idempotent, so calling it twice is harmless when
+        # the first call already dropped everything.
+        lines = drop_empty_init_guards(lines)
         try:
             params = {safe_ident(p.name) for p in self.L.meta.method_params(m)}
         except Exception:
@@ -1007,6 +1020,17 @@ _EMPTY_INIT_GUARD_RXS = (
     # read through an `int*` cast: 158 Unitask sites after fix 171.
     re.compile(r'^\s*if \(\(\((?:int|byte)\*\)\(\(byte\*\)[\w.]+ '
                r'\+ 0xe0\)\)\[0\] (?:==|!=) (?:\w+)\)\s*$'),
+    # fix 200: the same guard when the class-init flag load was never
+    # resolved to a class pointer and still renders as a raw `data_NNN`
+    # placeholder (349 sites tree-wide on the live Limbus build).  Same
+    # native `cmp byte [flag],0 / jne`, same "an EMPTY body means the
+    # guard proves nothing" argument, so the same drop applies.  Match
+    # ONLY the bare `!= 0` / `== 0` comparand, and `drop_empty_init_guards`
+    # itself still requires an empty body with no `else`: a `data_NNN`
+    # that is a real GC-enabled flag guards real stores, so it has a body
+    # and is kept.  The `do { ... } while (data_X == 0);` retry is a
+    # `while` tail, a different keyword this pattern cannot reach.
+    re.compile(r'^\s*if \(data_[0-9A-Fa-f]{6,} (?:!=|==) 0\)\s*$'),
 )
 
 

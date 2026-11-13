@@ -356,6 +356,40 @@ _REFARG_RX = re.compile(
     r'(?:\[[^\[\]]*\])?$')
 
 
+# fix 199: on a METHOD PARAMETER row, the low 16 bits of an Il2CppType are
+# ParamAttributes and bit 29 is byref-ness. On a field row the same bits are
+# FieldAttributes and on a return type they mean nothing, so this mask is
+# only ever applied to a declared parameter -- `_param_abi_keep` below.
+_PARAM_ABI_MASK = (1 << 29) | 0xFFFF
+
+
+def _param_abi_keep(declared, substituted):
+    """Re-attach a DECLARED parameter's ABI facts to its closed type.
+
+    fix 199: a generic parameter's closed substitution replaces the whole
+    Il2CppType tuple, which silently drops the byref bit and the
+    ParamAttributes -- they describe how the CALLER passes the argument
+    (an address, an out-slot), so no type argument can legitimately change
+    them. `out TValue` (1216, 0x20130002) became the bare pointee
+    (22770, 0x120000), `is_byref` read False, and Dictionary.TryGetValue
+    rendered `TryGetValue(id, &obj3)` -- uncompilable, and with the out
+    value dropped the method appeared to always return null
+    (mi 119774/119776; BatonPassManager mi 2000's ternary twin).
+
+    Pass a METHOD PARAMETER row as `declared`; any other type row carries
+    different low bits. Returns `substituted` unchanged when it is not a
+    different tuple or the declaration has no ABI facts to keep.
+    """
+    if not isinstance(declared, tuple) or not isinstance(substituted, tuple):
+        return substituted
+    if substituted is declared:
+        return substituted
+    abi = declared[1] & _PARAM_ABI_MASK
+    if not abi:
+        return substituted
+    return (substituted[0], substituted[1] | abi)
+
+
 def _byref_arg_render(at, is_byref, is_byval_struct, trust, modifier='ref '):
     """fix 54 (batch 48): how a `&X` call argument should render given
     what the callee DECLARES at that position. Returns the replacement

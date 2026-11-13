@@ -1561,6 +1561,31 @@ class _FieldsMixin:
             return None if lay is None else lay[1]
         return None
 
+    def _sf_field_size_closed(self, fty, depth, args):
+        """`_sf_field_size` after closing an open VAR through `args`.
+
+        fix 199: an `out TValue` pointee IS the open generic parameter, so
+        the span authority above answers None and every caller that needed
+        a width silently did nothing -- `_kill_byref_slots` then left the
+        pre-call 0 in the out home and `GetData` returned null on every
+        path (mi 119774/119776). The closed instantiation supplies the
+        width the open parameter cannot.
+
+        Decline-by-default is the whole rule: `_sf_subst` returns None for
+        MVAR (class arguments can never bind a method parameter), for a
+        missing or short argument list, and for an argument that is itself
+        still open -- so no provable instantiation means no width, exactly
+        as before this fix. Kept as a separate entry point so
+        `_sf_field_size`'s own two-positional contract is untouched.
+        """
+        if fty is not None and args and depth < 6 \
+                and self._type_enum(fty) in (0x13, 0x1e):
+            sub = self._sf_subst(fty, args)
+            if sub is not None and sub != fty:
+                return self._sf_field_size_closed(sub, depth + 1, args)
+            return None
+        return self._sf_field_size(fty, depth)
+
     def _sf_field_path(self, fty, key, depth, seen):
         """descend into a FIELD's type at header-relative `key` ->
         (dotted path, type tuple). The fix-73 recursion, generalized:

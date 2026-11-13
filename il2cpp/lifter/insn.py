@@ -22,6 +22,16 @@ else:
     _WIDE_FLOAT_MN = frozenset()
 
 
+def _is_abs_mask(raw):
+    """True when 16 constant bytes are four little-endian 0x7FFFFFFF words.
+
+    Fix 198 A-3: that is the compiler's per-lane sign-bit-clear mask, the
+    inlined `Mathf.Abs`. Anything else (a real NaN constant pool, an
+    unrelated immediate, a short read) declines so today's spelling stands.
+    """
+    return raw is not None and len(raw) == 16 and bytes(raw) == b'\xff\xff\xff\x7f' * 4
+
+
 def _unary_txt(op, text, prec):
     """Fix 132e: `op text` for a prefix unary operator (`-` / `~`).
 
@@ -812,6 +822,26 @@ class _InsnMixin:
             op = {Mnemonic.ADD: '+', Mnemonic.SUB: '-', Mnemonic.IMUL: '*', Mnemonic.AND: '&',
                   Mnemonic.OR: '|', Mnemonic.XOR: '^', Mnemonic.SHL: '<<', Mnemonic.SHR: '>>',
                   Mnemonic.SAR: '>>'}[mn]
+            # fix 198: a logical shift right of a packed aggregate selects the
+            # component occupying those bytes -- a 16-bit bool spill read back
+            # (`movzx eax,word; shr ax,8` -> the high byte's captured bool) or
+            # the second field of a by-value packed value type (`shr rdx,20h`
+            # on a ValueTuple<int,int> -> .Item2). Only a byte-aligned shift of
+            # a register whose aggregate component is proved folds; anything
+            # else keeps today's `x >> N` spelling.
+            if mn == Mnemonic.SHR and A(1) in IMM_OPS:
+                sh = (imm_of(ins, 1) or 0) & 0xFF
+                if 0 < sh and sh % 8 == 0 and a is not None:
+                    nbytes = sh // 8
+                    reg_bytes = _reg_size(ins.op0_register)
+                    if reg_bytes == 0:
+                        reg_bytes = 8
+                    if reg_bytes in (2, 4, 8) and nbytes < reg_bytes:
+                        sub = self._packed_subfield(a, nbytes, reg_bytes - nbytes)
+                        if sub is not a:
+                            self.set_reg(dst, sub)
+                            self.flags = (sub, Expr('0', None, 'int'))
+                            return
             # `imul r,idx,S; add r, arr` -- the scaled index lands in
             # the base slot; keep the composite ARRAY-typed so a later
             # [r + D] deref folds to `(arr + idx*S)[k]` element syntax
@@ -1200,6 +1230,21 @@ class _InsnMixin:
                 be = self._read_mem(ins, asm)
             op = {Mnemonic.XORPS: '^', Mnemonic.XORPD: '^', Mnemonic.PXOR: '^',
                   Mnemonic.ANDPS: '&', Mnemonic.ANDNPS: '&', Mnemonic.ORPS: '|'}[mn]
+            # fix 198: `andps xmm, [0x7FFFFFFF x4]` clears the sign bit of each
+            # float lane -- the compiler's inlined Mathf.Abs. The 16-byte pool
+            # constant reads as `(float2)(float.NaN, float.NaN)` (0x7FFFFFFF is
+            # a NaN bit pattern) and `expr & NaN` is nonsense. Fold to
+            # `Mathf.Abs(expr)` only when the loaded constant is exactly four
+            # 0x7FFFFFFF words; any other mask keeps today's spelling.
+            if mn == Mnemonic.ANDPS and a is not None and a.text \
+                    and str(a.text) not in ('?', '_') and A(1) == OpKind.MEMORY:
+                if _is_abs_mask(getattr(be, '_bytes', None)):
+                    self._hint_tok(a, _R4_TY)
+                    fe = self._mk('Mathf.Abs(%s)' % a.text, _R4_TY, 'float')
+                    fe._no_bind = True
+                    self.set_reg(dst, fe)
+                    self.flags = (fe, Expr('0', None, 'int'))
+                    return
             # the packed logicals are float-class even though they operate
             # on raw bits; self-xor is the compiler's float zero
             if mn in (Mnemonic.XORPS, Mnemonic.XORPD, Mnemonic.PXOR) \
@@ -1363,6 +1408,12 @@ class _InsnMixin:
                     self.flags = (a, Expr(str(v), None, 'int'))
                 else:
                     be = self.reg(reg_name(ins.op1_register))
+                    # fix 198: a 32-bit CMP of a by-value packed value type
+                    # compares the member in those low bytes.
+                    if mn == Mnemonic.CMP and be is not None:
+                        w = _reg_size(ins.op1_register)
+                        if w in (4, 8):
+                            be = self._packed_subfield(be, 0, w)
                     self.flags = (a, be)
                     self._note_cast_narrow(ins, be)
                 return
@@ -1379,6 +1430,15 @@ class _InsnMixin:
             else:
                 be = None
             self._copying = False
+            # fix 198: `cmp edx,[field]` on a by-value packed value type in a
+            # GPR compares the member occupying the low bytes (`ValueTuple<
+            # int,int>` low 32 -> .Item1); resolve a register side only when
+            # the other side is a real memory field, else keep today's text.
+            if mn == Mnemonic.CMP and A(1) == OpKind.MEMORY:
+                if a is not None and A(0) == OpKind.REGISTER:
+                    w = _reg_size(ins.op0_register)
+                    if w in (4, 8):
+                        a = self._packed_subfield(a, 0, w)
             if mn == Mnemonic.TEST:
                 if be is not None and a is not None and be.text == a.text:
                     self.flags = (a, Expr('0' if self._test_is_value(a) else 'null', None, 'int'))
