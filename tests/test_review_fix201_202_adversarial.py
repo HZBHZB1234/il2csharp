@@ -444,3 +444,65 @@ class Test202StalePreheadEstablishes:
         assert later_z, (
             "no assignment to z survives after Mutate(), so the guard no "
             "longer establishes z == 5: %r" % (out,))
+
+
+# ---------------------------------------------------------------------------
+# Round 3 -- counterexamples against the round-2 fixes (5825867)
+# ---------------------------------------------------------------------------
+
+class Test201ScopeVisibilityOfBareDecl:
+    """`_phantom_assign_decls_in_scope` proves the licensing `T x;` is visible
+    at the guard by requiring, for every line between the declaration and the
+    guard, that `depths[k] >= decl_depth`.  `depths[k]` is the depth BEFORE
+    line k, so the line that CLOSES the declaration's block still reports the
+    inner depth.  A block that opens, declares and closes entirely before the
+    guard therefore looks "still open", and the guard's `x` -- really a field
+    or parameter at that point -- has its real store deleted."""
+
+    def test_block_closed_before_guard(self):
+        lines = [
+            "if (a)",
+            "{",
+            "    Foo foo;",
+            "}",
+            "if (typeof(Foo).initialized == 0)",
+            "{",
+            "    foo = new Foo();",
+            "}",
+            "return 0;",
+        ]
+        out = drop_phantom_init_guards(lines)
+        assert out == lines, (
+            "store dropped although the licensing declaration's scope had "
+            "already closed before the guard: %r" % (out,))
+
+    def test_block_closed_before_guard_keeps_declaration(self):
+        lines = [
+            "if (a)",
+            "{",
+            "    Foo foo;",
+            "}",
+            "if (typeof(Foo).initialized == 0)",
+            "{",
+            "    foo = new Foo();",
+            "}",
+            "return 0;",
+        ]
+        out = drop_phantom_init_guards(lines)
+        assert any('Foo foo;' in l for l in out), (
+            "the declaration was deleted along with the guard: %r" % (out,))
+
+    def test_genuinely_enclosing_decl_still_drops(self):
+        """Control: the pass must keep working when the declaration really is
+        in an enclosing scope at the guard."""
+        lines = [
+            "Foo foo;",
+            "if (typeof(Foo).initialized == 0)",
+            "{",
+            "    foo = new Foo();",
+            "}",
+            "return 0;",
+        ]
+        out = drop_phantom_init_guards(lines)
+        assert out == ["return 0;"], (
+            "the legitimate phantom-guard drop stopped firing: %r" % (out,))

@@ -1242,20 +1242,26 @@ def _phantom_only_closers_after(lines, i):
 
 
 def _phantom_scope_depth(lines):
-    """Brace depth *before* each line, from the literal/comment-masked text.
+    """Brace depth *after* each line, from the literal/comment-masked text.
 
-    Used to prove that a bare `T x;` declaration sits in the SAME scope as
-    the assignment it is supposed to justify: a same-named declaration in a
-    sibling or nested block proves nothing (the guard's `x` would then be a
-    field or parameter, and the assignment a real store).
+    Used to prove that a bare `T x;` declaration is still visible at the
+    guard: the declaration's block must not have closed in between.
+
+    Post-line depth, not pre-line depth, is what makes that proof correct.
+    With pre-line depth the line that CLOSES the declaration's block still
+    reports the inner depth, so a scope that opened and closed entirely
+    before the guard looked like it was still open, and a `x = new T();`
+    guard was dropped even though `x` resolved to a field/parameter there
+    (adversarial review round 3, R3-1: latent -- 0 of 18,491 changed sites
+    on the 178,524-file corpus, but the proof was unsound).
     """
     depths = []
     d = 0
     in_bc = False
     for ln in lines:
-        depths.append(d)
         masked, in_bc = mask_spans(ln, in_bc)
         d += masked.count('{') - masked.count('}')
+        depths.append(d)
     return depths
 
 
