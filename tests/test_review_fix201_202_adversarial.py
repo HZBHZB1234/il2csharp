@@ -11,11 +11,12 @@ Committed revisions under review:
   4a509c2  Fix 202: fold the delegate cache idiom (__9__N_M) into ??
 """
 
+import re
+
 import pytest
 
 from il2cpp.dec.build import drop_phantom_init_guards
 from il2cpp.dec.dataflow import _DataflowMixin
-
 
 # ---------------------------------------------------------------------------
 # fix 201 -- brace counting is not literal/comment aware
@@ -284,3 +285,162 @@ class Test202PreheadSideEffectRedundancy:
             "spliced): %r" % (out,))
         assert any('data_1a2b' in l for l in out) or n_adv == 2, (
             "barrier dissolved without splicing an arm: %r" % (out,))
+
+
+# ---------------------------------------------------------------------------
+# Round 2 -- counterexamples against the HARDENED passes (61675ac)
+# ---------------------------------------------------------------------------
+
+class Test201CtorTailNotTheMethodExit:
+    """`_phantom_only_closers_after` proves "nothing but closing braces
+    follows the allocator", which it reads as "the method ends here".  That
+    is not the same fact.  When the guard sits inside a loop body, the
+    following `}` closes the LOOP, not the method, and the `return;` it
+    deletes is a real exit from an otherwise non-terminating loop."""
+
+    def test_ctor_tail_inside_while_true(self):
+        lines = [
+            "while (true)",
+            "{",
+            "    if (typeof(Foo).initialized != 0)",
+            "    {",
+            "        return;",
+            "    }",
+            "    il2cpp_object_new(typeof(Foo));",
+            "}",
+        ]
+        out = drop_phantom_init_guards(lines)
+        assert any('return;' in l for l in out), (
+            "the only exit of an infinite loop was deleted: %r" % (out,))
+
+    def test_ctor_tail_keeps_allocator_when_loop_continues(self):
+        """Even if the `return;` were droppable, the allocator statement is
+        the loop body's work; emptying the body turns a bounded-looking loop
+        into a spin."""
+        lines = [
+            "while (true)",
+            "{",
+            "    if (typeof(Foo).initialized != 0)",
+            "    {",
+            "        return;",
+            "    }",
+            "    il2cpp_object_new(typeof(Foo));",
+            "}",
+        ]
+        out = drop_phantom_init_guards(lines)
+        assert out == lines, (
+            "guard inside a loop was dropped: %r" % (out,))
+
+
+class Test201SiblingScopeDecl:
+    """`_phantom_assign_decls_in_scope` accepts a bare `T x;` at a brace depth
+    <= the guard's own.  A SIBLING block at that same depth satisfies it, yet
+    its `x` is a different variable: at the guard, `x` resolves to a field or
+    parameter, so the assignment is a real store."""
+
+    def test_sibling_block_same_depth(self):
+        lines = [
+            "if (b)",
+            "{",
+            "    if (typeof(Foo).initialized == 0)",
+            "    {",
+            "        foo = new Foo();",
+            "    }",
+            "}",
+            "if (c)",
+            "{",
+            "    Foo foo;",
+            "}",
+            "return 0;",
+        ]
+        out = drop_phantom_init_guards(lines)
+        assert out == lines, (
+            "store dropped because a SIBLING block declares a same-named "
+            "local: %r" % (out,))
+
+    def test_sibling_decl_not_deleted(self):
+        lines = [
+            "if (b)",
+            "{",
+            "    if (typeof(Foo).initialized == 0)",
+            "    {",
+            "        foo = new Foo();",
+            "    }",
+            "}",
+            "if (c)",
+            "{",
+            "    Foo foo;",
+            "}",
+            "return 0;",
+        ]
+        out = drop_phantom_init_guards(lines)
+        assert any('Foo foo;' in l for l in out), (
+            "a declaration in a scope the guard does not own was deleted: %r"
+            % (out,))
+
+
+class Test202StalePreheadEstablishes:
+    """`_dc_barrier_consume`'s collapse path checks that the arm's key appears
+    among the PRE-HEAD statements' keys.  It never checks that the key still
+    HOLDS at the barrier.  A call between the pre-head line and the barrier
+    can rewrite the target, so the arm's store is not redundant and deleting
+    the barrier loses the only assignment that re-establishes it."""
+
+    def test_call_between_prehead_and_barrier(self):
+        lines = [
+            "Predicate<X> p1 = T.<>c.<>9__3_0;",
+            "z = 5;",
+            "Mutate();",
+            "if (p1 == null)",
+            "{",
+            "    p3 = new Predicate<X>(o.<M>b__3_0);",
+            "    T.<>c.<>9__3_0 = p3;",
+            "    if (data_1a2b == 0)",
+            "    {",
+            "        z = 5;",
+            "    }",
+            "    else",
+            "    {",
+            "        z = 5;",
+            "    }",
+            "}",
+            "return p1;",
+        ]
+        out = _fold(lines)
+        assert any('data_1a2b' in l for l in out), (
+            "a barrier that re-establishes z after Mutate() was dissolved: %r"
+            % (out,))
+
+    def test_prehead_key_must_dominate_barrier(self):
+        """Minimal statement of the same rule: after the fold the program
+        must still guarantee `z == 5` on the path through the guard."""
+        lines = [
+            "Predicate<X> p1 = T.<>c.<>9__3_0;",
+            "z = 5;",
+            "Mutate();",
+            "if (p1 == null)",
+            "{",
+            "    p3 = new Predicate<X>(o.<M>b__3_0);",
+            "    T.<>c.<>9__3_0 = p3;",
+            "    if (data_1a2b == 0)",
+            "    {",
+            "        z = 5;",
+            "    }",
+            "    else",
+            "    {",
+            "        z = 5;",
+            "    }",
+            "}",
+            "return p1;",
+        ]
+        out = _fold(lines)
+        # The only surviving assignments to z are the pre-head ones, so the
+        # post-barrier value is whatever Mutate() left, not 5.
+        z_after_mutate = [i for i, l in enumerate(out)
+                          if 'Mutate()' in l]
+        assert z_after_mutate, "precondition: Mutate() must survive"
+        later_z = [l for l in out[z_after_mutate[0] + 1:]
+                   if re.match(r'^\s*z = ', l)]
+        assert later_z, (
+            "no assignment to z survives after Mutate(), so the guard no "
+            "longer establishes z == 5: %r" % (out,))

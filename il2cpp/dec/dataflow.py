@@ -650,9 +650,40 @@ class _DataflowMixin:
         # redundant and one invocation was silently dropped.)
         #
         # The PRE-head region is permissive on purpose: it is only the
-        # justification, and nothing there is deleted, so a call-bearing store
-        # legitimately establishes its key.  All strictness is on the arm side.
-        redundant = set(self._dc_assign_key(x) for x in prehead)
+        # justification, and nothing there is deleted.  But a key must still
+        # HOLD at the barrier -- merely appearing somewhere earlier is not
+        # enough (adversarial review round 2: `z = 5; Mutate();` established
+        # the key `z = 5;`, then Mutate() rewrote the target, so deleting the
+        # barrier's re-establishing store lost it).
+        #
+        # The split is by what the assignment targets:
+        #   * a DECLARATION (`T x = ...;`) introduces a fresh local that no
+        #     call can rebind (the lifter never takes the address of these
+        #     spill/phi temps), so its key survives the rest of the region;
+        #   * a BARE `z = ...;` writes a field or an outer variable, which an
+        #     intervening call or a later same-root store may change -- such a
+        #     key is only counted when nothing after it can invalidate it.
+        redundant = set()
+        for t, pl in enumerate(prehead):
+            dm2 = self._DC_LDECL_RX.match(pl.strip())
+            is_decl = bool(dm2 and dm2.group(1) and dm2.group(1).strip())
+            key = self._dc_assign_key(pl)
+            if is_decl:
+                redundant.add(key)
+                continue
+            root = self._dc_root(self._dc_store_lhs(pl) or '')
+            stale = False
+            for u in range(t + 1, len(prehead)):
+                later = prehead[u]
+                if self._impure(later):
+                    stale = True
+                    break
+                lroot = self._dc_root(self._dc_store_lhs(later) or '')
+                if root is not None and lroot == root:
+                    stale = True
+                    break
+            if not stale:
+                redundant.add(key)
         if objB:
             redundant.add('%s = %s;' % (objB, lhs))
         # `lhs = newtok` is the fold's own result (`lhs = CACHE ?? ...`); after

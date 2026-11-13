@@ -1261,6 +1261,46 @@ def _phantom_scope_depth(lines):
 
 
 
+_PHANTOM_LOOP_HDR_RX = re.compile(r'^(?:while|for|foreach|do)\b')
+
+
+def _phantom_in_loop(lines):
+    """Per line: True when that line sits inside a loop body.
+
+    The constructor-tail rule deletes a `return;` on the strength of
+    "nothing but closing braces follows the allocator", which it reads as
+    "the method ends here".  That inference only holds when the closing
+    brace ends a plain block that falls through to the method end.  Inside
+    a loop body the same `}` LOOPS BACK, so the deleted `return;` was the
+    loop's only exit and removing it turns a terminating loop into a spin
+    (adversarial review round 2).  Blocks that merely fall through -- if,
+    else, try, lock, using, switch -- stay eligible.
+    """
+    out = []
+    stack = []
+    pending = None
+    in_bc = False
+    for ln in lines:
+        masked, in_bc = mask_spans(ln, in_bc)
+        s = masked.strip()
+        out.append('loop' in stack)
+        if _PHANTOM_LOOP_HDR_RX.match(s):
+            pending = 'loop'
+        elif (s.startswith('if') or s.startswith('else')
+              or s.startswith('try') or s.startswith('lock')
+              or s.startswith('using') or s.startswith('switch')):
+            if pending != 'loop':
+                pending = 'block'
+        for ch in masked:
+            if ch == '{':
+                stack.append(pending or 'block')
+                pending = None
+            elif ch == '}':
+                if stack:
+                    stack.pop()
+    return out
+
+
 def _phantom_locals_are_dead(names, toks, bare_decl_lines, start, end):
     """True when every named local is mentioned nowhere outside [start, end).
 
@@ -1285,23 +1325,37 @@ def _phantom_locals_are_dead(names, toks, bare_decl_lines, start, end):
 
 
 
-def _phantom_assign_decls_in_scope(names, bare_decl_lines, depths, guard_depth):
-    """Every `x = new T();` local has a `T x;` visible at the guard.
+def _phantom_assign_decls_in_scope(names, bare_decl_lines, depths, guard_index):
+    """Every `x = new T();` local has a `T x;` that is visible AT the guard.
 
     A bare declaration in a sibling or nested block does NOT prove that the
     guard's `x` is that local -- in C# the guard's `x` would then resolve to
     a field or parameter of the same name, and the assignment would be a
-    real store.  "Visible" here means the declaration sits in an ENCLOSING
-    scope, i.e. at a brace depth no deeper than the guard head's own (the
-    lifter hoists such declarations to the method top, so the real shape is
-    depth 0).  A declaration at the guard body's own depth belongs to some
-    other block and declines.
+    real store.  "Visible at the guard" needs three facts, not a depth
+    comparison (adversarial review round 2: a SIBLING block sits at the same
+    depth as the guard and used to satisfy a `<=` test):
+
+      * the declaration appears BEFORE the guard, and
+      * its block is still open at the guard -- the brace depth never drops
+        below the declaration's own depth anywhere between the two, and
+      * therefore the declaration's block is the guard's block or one that
+        encloses it, which is exactly when C# makes the name visible.
+
+    A declaration after the guard, or in a block that has already closed,
+    declines.
     """
     for form, nm in names:
         if form != 'assign':
             continue
-        if not any(depths[k] <= guard_depth
-                   for k in bare_decl_lines.get(nm, ())):
+        ok = False
+        for d in bare_decl_lines.get(nm, ()):
+            if d >= guard_index:
+                continue
+            dd = depths[d]
+            if all(depths[k] >= dd for k in range(d + 1, guard_index)):
+                ok = True
+                break
+        if not ok:
             return False
     return True
 
@@ -1329,6 +1383,7 @@ def drop_phantom_init_guards(lines):
             bare_decls.add(m.group('nm'))
             bare_decl_lines.setdefault(m.group('nm'), set()).add(k)
     depths = _phantom_scope_depth(lines)
+    in_loop = _phantom_in_loop(lines)
     drop = [False] * n
     i = 0
     while i < n:
@@ -1356,7 +1411,7 @@ def drop_phantom_init_guards(lines):
                             and _phantom_locals_are_dead(
                                 names, toks, bare_decl_lines, i, end)
                             and _phantom_assign_decls_in_scope(
-                                names, bare_decl_lines, depths, depths[i])):
+                                names, bare_decl_lines, depths, i)):
                         for k in range(i, end):
                             drop[k] = True
                         # The `x = new T();` form left a `T x;` declaration
@@ -1388,13 +1443,14 @@ def drop_phantom_init_guards(lines):
                 body, end = got
                 stmts = [b.strip() for b in body if b.strip()]
                 k = _phantom_next_stmt(lines, end)
-                # `_phantom_only_closers_after` is the whole proof: the
-                # allocator is the very next statement after the guard and
-                # nothing but closing braces follows it, so the only thing
-                # this `return;` can ever skip is that no-op allocation.
-                # Removing the pair leaves both paths ending the method, at
-                # any nesting level.  One following statement declines.
+                # `_phantom_only_closers_after` says "nothing but closing
+                # braces follows the allocator", but that is NOT the same
+                # fact as "the method ends here": inside a LOOP body the
+                # following `}` loops back, so the `return;` being deleted is
+                # the loop's only exit.  A plain block that falls through to
+                # the method end stays eligible.  (Adversarial review round 2.)
                 if (stmts == ['return;'] and k is not None
+                        and not in_loop[i]
                         and _phantom_only_closers_after(lines, k + 1)):
                     m = _PHANTOM_OBJNEW_TAIL_RX.match(lines[k].strip())
                     if m is not None and m.group('ty') == tail.group('ty'):
