@@ -378,6 +378,13 @@ class _BuildMixin:
             # and skips them: the output stays valid C#.
             return lines
         lines = drop_empty_init_guards(lines)
+        # fix 201: the same guard, but with a body that is not empty --
+        # only the class initializer's own phantom allocation.  Runs right
+        # after the empty-body pass and before the card-marker passes so a
+        # guard body made of allocation + card residue is NOT touched here
+        # (it still has residue at this point, so the body classifier
+        # declines and the card passes then decide, exactly as today).
+        lines = drop_phantom_init_guards(lines)
         lines = drop_duplicate_raw_stores(lines)
         lines = drop_gc_cardmark_barriers(lines)
         lines = drop_dead_cardmark_fragments(lines)
@@ -394,6 +401,13 @@ class _BuildMixin:
         # proved is empty. Idempotent, so calling it twice is harmless when
         # the first call already dropped everything.
         lines = drop_empty_init_guards(lines)
+        # fix 201b: the same closing call for the phantom-allocation pass.
+        # A guard body of `new T();` plus Boehm card residue was declined
+        # above (the residue was still present), and the card passes have
+        # just removed that residue, so the body is now exactly the phantom
+        # allocation and the same proof applies.  Second call, not a
+        # reorder, for the same reason as fix 200b.
+        lines = drop_phantom_init_guards(lines)
         try:
             params = {safe_ident(p.name) for p in self.L.meta.method_params(m)}
         except Exception:
@@ -1049,6 +1063,273 @@ def drop_empty_init_guards(lines):
         out.append(lines[i])
         i += 1
     return out
+
+
+# ---------------------------------------------------------------------------
+# fix 201: a class-init guard whose body is only a PHANTOM allocation.
+#
+# IL2CPP emits, ahead of any static access to a class, the runtime guard
+#
+#     if (typeof(X).initialized == 0) { <run the class initializer> }
+#
+# and the initializer's own tail is `il2cpp_object_new(typeof(X))` -- the
+# allocator call the runtime makes for the type.  The lifter folds that
+# allocator call into a `new X()` Expr (lifter/calls.py: an
+# `il2cpp_object_new` call whose argument is a `typeof` becomes
+# `Expr('new X()')` with `_alloc` set), so a guard body whose only content
+# was the allocator renders as an ALLOCATION THAT THE SOURCE NEVER WROTE:
+#
+#     if (typeof(UnityEngine.Object).initialized == 0)
+#     {
+#         UnityEngine.Object object1 = new UnityEngine.Object();
+#     }
+#
+# `new UnityEngine.Object()` is not legal source anyway (Object has no
+# public parameterless constructor), and the value is never read: the
+# allocation exists only so the native `call il2cpp_object_new` has a
+# destination register.  Dropping the whole guard is therefore
+# behaviour-preserving for the decompiled program, and it removes the
+# single largest noise class left in the tree -- 23,400 lines across 4,642
+# files on the live Limbus build (measured by applying this pass to the
+# final198_200 tree: `if (typeof(X).initialized == 0)` 24,616 -> 19,196).
+#
+# Everything here is decline-by-default.  A guard is dropped ONLY when all
+# of the following hold:
+#   * the head is one of the class-init spellings and compares `== 0`
+#     (the "not initialized yet" arm; the `!= 0` early-return twin is the
+#     separate constructor-tail rule below);
+#   * the body is a brace block holding ONLY phantom allocations --
+#     `T x = new T();`, `x = new T();`, or `il2cpp_object_new(typeof(T));`
+#     -- with no nested block, no call, no store, no control flow;
+#   * every allocation's type text is exactly the guard's `typeof` text,
+#     so the body really is the guard's own class initializer and not a
+#     real `new` the source wrote under an unrelated guard;
+#   * every named local is never mentioned anywhere else in the METHOD
+#     (a mention is any token occurrence, read or write, so a use in a
+#     nested block, a `return x;`, a capture or a later `x = ...` all
+#     decline); the one exception is the `x = new T();` form's own bare
+#     `T x;` declaration, which is required by the rule below and is
+#     dropped with the guard once nothing else names `x`;
+#   * an `x = new T();` body additionally requires a bare `T x;`
+#     declaration somewhere in the method, which is what proves `x` is a
+#     local and not an unqualified static field write;
+#   * no `else` follows the block.
+# Anything else keeps today's output byte-for-byte.  In particular a
+# `data_NNN` guard is NEVER touched here: that spelling is the Boehm GC
+# card-table flag, a real barrier whose stores the card passes own.  The
+# raw `((byte*)typeof(X) + 0xe0)[0]` spellings are fix 200's family and are
+# likewise not claimed here.
+_PHANTOM_GUARD_RXS = (
+    # the `typeof(X).initialized == 0` spelling (fix-134 and later)
+    re.compile(r'^(?P<ind>\s*)if \(typeof\((?P<ty>[^()]*)\)\.initialized '
+               r'== 0\)\s*$'),
+    # the same guard negated by the emitter's `!(...)` de-rewrite
+    re.compile(r'^(?P<ind>\s*)if \(!\(typeof\((?P<ty>[^()]*)\)\.initialized '
+               r'!= 0\)\)\s*$'),
+)
+# the `!= 0` early-return twin, only for the constructor-tail rule
+_PHANTOM_TAIL_GUARD_RXS = (
+    re.compile(r'^(?P<ind>\s*)if \(typeof\((?P<ty>[^()]*)\)\.initialized '
+               r'!= 0\)\s*$'),
+    re.compile(r'^(?P<ind>\s*)if \(!\(typeof\((?P<ty>[^()]*)\)\.initialized '
+               r'== 0\)\)\s*$'),
+)
+_PHANTOM_DECL_NEW_RX = re.compile(
+    r'^(?P<ty>[\w.<>\[\], ]+?) (?P<nm>\w+) = new '
+    r'(?P<nt>[\w.<>\[\], ]+?)\(\);\s*$')
+_PHANTOM_ASSIGN_NEW_RX = re.compile(
+    r'^(?P<nm>\w+) = new (?P<nt>[\w.<>\[\], ]+?)\(\);\s*$')
+_PHANTOM_OBJNEW_RX = re.compile(
+    r'^il2cpp_object_new\(typeof\((?P<ty>[^()]*)\)\);\s*$')
+# The same call as the emitter inlines a trailing `return;` onto it
+# (`il2cpp_object_new(typeof(X)); return;`).  Only the constructor-tail rule
+# may use this spelling -- inside a body a `return` is control flow and must
+# keep the guard.
+_PHANTOM_OBJNEW_TAIL_RX = re.compile(
+    r'^il2cpp_object_new\(typeof\((?P<ty>[^()]*)\)\);(?: return;)?\s*$')
+# `T x;` -- a bare local declaration.  The type must not be a statement
+# keyword, so `return x;` / `throw x;` / `goto L;` cannot masquerade as one.
+_PHANTOM_BARE_DECL_RX = re.compile(
+    r'^(?!return\b|throw\b|goto\b|else\b|case\b|using\b|new\b)'
+    r'(?P<ty>[\w.<>\[\], ]+?) (?P<nm>\w+);\s*$')
+_PHANTOM_TOK_RX = re.compile(r'(?<![\w.@])([A-Za-z_]\w*)(?![\w])')
+
+
+def _phantom_guard_body(body):
+    """Classify a guard body: (kind, names, type_texts) or None.
+
+    `kind` is a set of 'decl'/'assign'/'objnew'.  Returns None the moment a
+    statement is anything but a phantom allocation -- that is the decline
+    path and it keeps the caller's output unchanged.
+    """
+    kinds, names, tys = set(), [], []
+    for raw in body:
+        s = raw.strip()
+        if not s:
+            continue
+        m = _PHANTOM_OBJNEW_RX.match(s)
+        if m is not None:
+            kinds.add('objnew')
+            tys.append(m.group('ty'))
+            continue
+        m = _PHANTOM_DECL_NEW_RX.match(s)
+        if m is not None:
+            kinds.add('decl')
+            names.append(('decl', m.group('nm')))
+            tys.append(m.group('nt'))
+            continue
+        m = _PHANTOM_ASSIGN_NEW_RX.match(s)
+        if m is not None:
+            kinds.add('assign')
+            names.append(('assign', m.group('nm')))
+            tys.append(m.group('nt'))
+            continue
+        return None
+    if not kinds:
+        return None
+    return kinds, names, tys
+
+
+def _phantom_block(lines, i):
+    """(body_lines, end_exclusive) of the brace block opening at lines[i]."""
+    n = len(lines)
+    if i >= n or lines[i].strip() != '{':
+        return None
+    depth = 0
+    body = []
+    j = i
+    while j < n:
+        s = lines[j].strip()
+        depth += s.count('{') - s.count('}')
+        if depth == 0:
+            return body, j + 1
+        if j > i:
+            body.append(lines[j])
+        j += 1
+    return None
+
+
+def _phantom_next_stmt(lines, i):
+    for k in range(i, len(lines)):
+        if lines[k].strip():
+            return k
+    return None
+
+
+def _phantom_locals_are_dead(names, toks, bare_decl_lines, start, end):
+    """True when every named local is mentioned nowhere outside [start, end).
+
+    `names` is a list of `(form, name)` pairs, `form` being 'decl' for the
+    self-declaring `T x = new T();` or 'assign' for `x = new T();`.  The
+    only mention allowed outside the block is the assignment form's own
+    bare `T x;` declaration -- that declaration is what proves `x` is a
+    local rather than an unqualified static field, so counting it as a use
+    would make the rule unsatisfiable.  A declaration-form local gets no
+    such licence: it declares itself, so any other mention of the name
+    (including a second declaration) is a real use or a re-declaration and
+    declines.
+    """
+    for form, nm in names:
+        decls = bare_decl_lines.get(nm, set()) if form == 'assign' else set()
+        for k, tl in enumerate(toks):
+            if start <= k < end or k in decls:
+                continue
+            if nm in tl:
+                return False
+    return True
+
+
+def drop_phantom_init_guards(lines):
+    """Drop class-init guards whose whole body is a phantom allocation.
+
+    See the block comment above for the exact proof.  Idempotent, and
+    independent of `drop_empty_init_guards`: a guard it declines keeps
+    today's text, so the two passes compose in either order.
+    """
+    n = len(lines)
+    # one token-set per line, so "is this local mentioned anywhere else in
+    # the method" is a set membership test instead of a regex sweep per
+    # candidate name (a 116k-statement body has thousands of candidates).
+    toks = [set(_PHANTOM_TOK_RX.findall(ln)) for ln in lines]
+    bare_decls = set()
+    bare_decl_lines = {}
+    for k, ln in enumerate(lines):
+        m = _PHANTOM_BARE_DECL_RX.match(ln.strip())
+        if m is not None:
+            bare_decls.add(m.group('nm'))
+            bare_decl_lines.setdefault(m.group('nm'), set()).add(k)
+    drop = [False] * n
+    i = 0
+    while i < n:
+        head = None
+        for rx in _PHANTOM_GUARD_RXS:
+            head = rx.match(lines[i])
+            if head is not None:
+                break
+        if head is not None:
+            got = _phantom_block(lines, i + 1)
+            if got is not None:
+                body, end = got
+                cls = _phantom_guard_body(body)
+                nxt = _phantom_next_stmt(lines, end)
+                if (cls is not None
+                        and not (nxt is not None
+                                 and lines[nxt].strip().startswith('else'))):
+                    kinds, names, tys = cls
+                    gty = head.group('ty')
+                    if (all(t == gty for t in tys)
+                            and ('assign' not in kinds
+                                 or all(nm in bare_decls
+                                        for form, nm in names
+                                        if form == 'assign'))
+                            and _phantom_locals_are_dead(
+                                names, toks, bare_decl_lines, i, end)):
+                        for k in range(i, end):
+                            drop[k] = True
+                        # The `x = new T();` form left a `T x;` declaration
+                        # behind whose only remaining mention was the
+                        # assignment just removed; `_phantom_locals_are_dead`
+                        # proved nothing else names it, so the declaration is
+                        # dead too.  Only the declaration line itself -- a
+                        # second declaration of the same name would have been
+                        # a mention and declined above.
+                        for form, nm in names:
+                            if form == 'assign':
+                                for k in bare_decl_lines.get(nm, ()):
+                                    drop[k] = True
+                        i = end
+                        continue
+        # constructor tail: `if (typeof(X).initialized != 0) { return; }`
+        # whose very next statement is the guard's own phantom allocator and
+        # whose method ends right after it.  Only this exact shape: the
+        # early return plus the allocator are the whole remaining body, so
+        # removing them leaves the same source-level constructor.
+        tail = None
+        for rx in _PHANTOM_TAIL_GUARD_RXS:
+            tail = rx.match(lines[i])
+            if tail is not None:
+                break
+        if tail is not None:
+            got = _phantom_block(lines, i + 1)
+            if got is not None:
+                body, end = got
+                stmts = [b.strip() for b in body if b.strip()]
+                k = _phantom_next_stmt(lines, end)
+                # the allocator must be the method body's LAST statement --
+                # the emitter appends the closing brace, so "nothing after
+                # it" is what "the constructor ends here" means.
+                if (stmts == ['return;'] and k is not None
+                        and _phantom_next_stmt(lines, k + 1) is None):
+                    m = _PHANTOM_OBJNEW_TAIL_RX.match(lines[k].strip())
+                    if m is not None and m.group('ty') == tail.group('ty'):
+                        for kk in range(i, k + 1):
+                            drop[kk] = True
+                        i = k + 1
+                        continue
+        i += 1
+    if not any(drop):
+        return list(lines)
+    return [ln for k, ln in enumerate(lines) if not drop[k]]
 
 
 # A GC write-barrier field store and its managed twin:
