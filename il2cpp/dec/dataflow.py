@@ -424,7 +424,7 @@ class _DataflowMixin:
             if r is None:
                 i += 1
                 continue
-            new_tok, new_ty, extra, hoist = r
+            new_tok, new_ty, extra, hoist, kept_stmts = r
             # ---- global single-definition / no-escape guards (kept region only)
             kept = out[:p] + out[close + 1:]
             if self._dc_is_assign(kept, lhs) != 1:
@@ -450,7 +450,7 @@ class _DataflowMixin:
             new_decl = '%s%s = %s ?? (%s = new %s(%s));' % (
                 type_prefix, lhs, cache, cache, new_ty, ', '.join(extra))
             kept_pre = [out[t] for t in range(i + 1, p) if t != objb_line]
-            out = out[:i] + hoist + [new_decl] + kept_pre + out[close + 1:]
+            out = out[:i] + hoist + [new_decl] + kept_pre + kept_stmts + out[close + 1:]
             n = len(out)
             if objB:
                 rx = self._dc_tokens(objB)
@@ -556,7 +556,15 @@ class _DataflowMixin:
                 pure = bool(self._DC_INLINE_RX.match(rhs)
                             or self._DC_PURE_RX.match(rhs))
                 # (a) pure value/load temp: inline its RHS into the single use.
+                # The inline is only sound when nothing between the definition
+                # and that use could change what the RHS denotes -- otherwise
+                # two arms that read a field at different times would normalize
+                # to the same text and the barrier would be judged "equivalent"
+                # and dropped, silently changing which value the program reads.
+                # (Adversarial review, 2026-11-13.)
                 if pure and len(hits) == 1:
+                    if self._dc_intervening_hazard(work, j, hits[0], rhs):
+                        continue
                     work[hits[0]] = rx.sub(lambda mm: rhs, work[hits[0]])
                     work.pop(j)
                     changed = True
@@ -621,9 +629,29 @@ class _DataflowMixin:
         nb = self._dc_normalize_arm(arm_b)
         if not na or sorted(na) != sorted(nb):
             return None
-        # every assignment in the (equal) arms must already hold from the
-        # pre-head region -- otherwise dropping the barrier would drop a real
-        # store, so decline.
+        # The two arms are textually equivalent after normalization.  That alone
+        # does NOT license deleting the barrier: an arm may contain a real
+        # INVOCATION (`obj21 = obj12.Find(obj11);`, or a bare `state.Advance();`)
+        # whose execution must survive.  Two forms, in this order:
+        #
+        #   (a) COLLAPSE: every arm statement is a call-free store that the
+        #       pre-head region already established -> the whole barrier goes.
+        #   (b) KEEP-ONE-ARM: otherwise, if no arm statement can have an effect
+        #       the other arm's absence would lose -- i.e. both arms are the
+        #       same statements in the same order -- emit ONE copy of the arm
+        #       and drop the `if (data_X == 0) / else` shell.  The barrier's
+        #       condition is a GC card-table flag that never selects managed
+        #       behaviour, so one arm is exactly what the source had; but the
+        #       invocation is still performed, so nothing is deleted.
+        #
+        # Anything else declines and keeps today's text.
+        # (Adversarial review, 2026-11-13: form (a) used to accept ANY pre-head
+        # statement as "already established", so a repeated call counted as
+        # redundant and one invocation was silently dropped.)
+        #
+        # The PRE-head region is permissive on purpose: it is only the
+        # justification, and nothing there is deleted, so a call-bearing store
+        # legitimately establishes its key.  All strictness is on the arm side.
         redundant = set(self._dc_assign_key(x) for x in prehead)
         if objB:
             redundant.add('%s = %s;' % (objB, lhs))
@@ -631,11 +659,24 @@ class _DataflowMixin:
         # the newtok->lhs map it reads `lhs = lhs`, a no-op, so accept it too.
         redundant.add('%s = %s;' % (lhs, lhs))
         newrx = self._dc_tokens(new_tok)
+        collapse = True
         for stmt in na:
-            norm = self._dc_assign_key(newrx.sub(lambda mm: lhs, stmt))
-            if norm not in redundant:
-                return None
-        return close_b + 1
+            norm = self._dc_pure_store(newrx.sub(lambda mm: lhs, stmt))
+            if norm is None or norm not in redundant:
+                collapse = False
+                break
+        if collapse:
+            return close_b + 1, []
+        # (b) KEEP-ONE-ARM was attempted and REVERTED: splicing a normalized arm
+        # into the enclosing block reintroduced references to tokens that only
+        # existed inside the (now removed) barrier scope -- measured on
+        # AbilityEffect_ContemptSight.OnRefreshState (mi 35376), where the
+        # spliced `predicate2 = obj24;` named a token declared only inside the
+        # arm that was dropped, producing an UNDECLARED `obj24` in the output.
+        # A text pass cannot prove that a spliced statement's every token is
+        # still in scope, so the honest answer is to decline and keep the
+        # barrier.  (Adversarial review + captain measurement, 2026-11-13.)
+        return None
 
     def _dc_assign_key(self, s: str) -> str:
         """Canonical `lhs = rhs;` text with any leading type prefix dropped, so
@@ -644,6 +685,66 @@ class _DataflowMixin:
         if m:
             return '%s = %s;' % (m.group(2), m.group(3).strip())
         return s.strip()
+
+    def _dc_pure_store(self, s):
+        """The canonical `lhs = rhs;` key of a CALL-FREE store, else None.
+
+        This is the only shape a card-barrier arm may contribute as "already
+        established by the pre-head region".  A bare call statement
+        (`state.Advance();`) is not a store at all, and an assignment whose RHS
+        invokes something (`dst = Next();`) re-executes that call when the
+        barrier is dropped -- both must decline, or dissolving the barrier
+        deletes a real invocation.  (Adversarial review, 2026-11-13.)
+        """
+        m = self._DC_LDECL_RX.match(s.strip())
+        if m is None:
+            return None
+        rhs = m.group(3).strip()
+        if '(' in rhs:
+            return None
+        return '%s = %s;' % (m.group(2), rhs)
+
+    @staticmethod
+    def _dc_store_lhs(s):
+        """The assignment target path of a statement, or None.
+
+        A leading type prefix is dropped by taking the last space-separated
+        token before ` = `, so `List<X> l2 = ...` yields `l2` while
+        `state.x = ...` yields `state.x`.
+        """
+        i = s.find(' = ')
+        if i < 0:
+            return None
+        parts = s[:i].strip().split()
+        return parts[-1] if parts else None
+
+    @staticmethod
+    def _dc_root(path):
+        m = re.match(r'[A-Za-z_@<>][\w<>]*', path)
+        return m.group(0) if m else None
+
+    def _dc_intervening_hazard(self, work, lo, hi, rhs):
+        """True when a statement strictly between `lo` and `hi` could change
+        what `rhs` denotes, so inlining `rhs` from `lo` to `hi` is unsound.
+
+        A call has unknown effects on anything it can reach, and a store whose
+        target path starts at `rhs`'s root rewrites part of the path.  Either
+        one declines the inline; this is what stops the fold from fabricating
+        two "equal" arms that actually read a field at different times.
+        """
+        root = self._dc_root(rhs)
+        if root is None:
+            return True
+        for k in range(lo + 1, hi):
+            s = work[k]
+            if '(' in s:
+                return True
+            lhs = self._dc_store_lhs(s)
+            if lhs is not None and (lhs == root
+                                    or lhs.startswith(root + '.')
+                                    or lhs.startswith(root + '[')):
+                return True
+        return False
 
     def _dc_parse_delegate_arm(self, inner, lhs, cache, objB, out, prehead):
         """Parse the delegate-cache arm -> (new_tok, new_ty, extra, hoist) or None."""
@@ -684,6 +785,7 @@ class _DataflowMixin:
             idx = j + 1
         # (1) leading pure single-use spills (hoisted above the folded line)
         hoist = []
+        kept_stmts = []   # arm statements a kept (not collapsed) barrier contributes
         lead = []
         while idx < len(inner):
             lm = self._DC_LDECL_RX.match(inner[idx])
@@ -738,7 +840,7 @@ class _DataflowMixin:
                 continue
             jj = self._dc_barrier_consume(inner, idx, prehead, new_tok, lhs, objB)
             if jj is not None:
-                idx = jj
+                idx = jj[0]
                 continue
             lm = self._DC_LDECL_RX.match(s3)
             if lm and lm.group(1) and lm.group(1).strip() and lm.group(2) != lhs:
@@ -765,7 +867,7 @@ class _DataflowMixin:
             extra = self._dc_split_args(joined)
             if not extra:
                 return None
-        return new_tok, new_ty, extra, hoist
+        return new_tok, new_ty, extra, hoist, kept_stmts
 
 
     def _drop_dead_lastdef(self, lines: List[str]) -> List[str]:

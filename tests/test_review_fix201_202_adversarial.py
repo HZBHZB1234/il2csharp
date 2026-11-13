@@ -1,0 +1,286 @@
+"""Adversarial review of fix 201 (drop_phantom_init_guards) and fix 202
+(_delegate_cache_fold).
+
+Every test here is a COUNTEREXAMPLE: an input on which the committed pass
+deletes or dissolves something semantically real.  A test that fails is a
+defect report, not a broken test -- the assertions encode the CORRECT
+(conservative) behaviour.
+
+Committed revisions under review:
+  d2e667a  Fix 201: drop class-init guards whose body is only a phantom allocation
+  4a509c2  Fix 202: fold the delegate cache idiom (__9__N_M) into ??
+"""
+
+import pytest
+
+from il2cpp.dec.build import drop_phantom_init_guards
+from il2cpp.dec.dataflow import _DataflowMixin
+
+
+# ---------------------------------------------------------------------------
+# fix 201 -- brace counting is not literal/comment aware
+# ---------------------------------------------------------------------------
+
+def _balance(lines):
+    return sum(l.count('{') - l.count('}') for l in lines)
+
+
+class Test201BraceCountingBlindToLiterals:
+    """`_phantom_block` counts raw `{`/`}` per line, so a brace inside a
+    string, char literal or comment ends the guard block early.  The body
+    then looks like "only phantom allocations" because the REAL statements
+    after the literal fall outside the (truncated) body, and the drop runs
+    over [head .. truncated close], deleting real code and unbalancing the
+    method."""
+
+    def test_close_brace_in_string_literal(self):
+        lines = [
+            "if (typeof(Foo).initialized == 0)",
+            "{",
+            "    Foo obj1 = new Foo();",
+            '    Debug.Log("}");',
+            "}",
+            "return 1;",
+        ]
+        out = drop_phantom_init_guards(lines)
+        # Correct behaviour: decline.  The body holds a real call.
+        assert out == lines, (
+            "guard with a real call after a string literal was dropped: %r"
+            % (out,))
+        assert _balance(out) == _balance(lines)
+
+    def test_close_brace_in_char_literal(self):
+        lines = [
+            "if (typeof(Foo).initialized == 0)",
+            "{",
+            "    Foo obj1 = new Foo();",
+            "    char c = '}';",
+            "    DoThing(c);",
+            "}",
+            "return 1;",
+        ]
+        out = drop_phantom_init_guards(lines)
+        assert out == lines, (
+            "guard with a real call after a char literal was dropped: %r"
+            % (out,))
+        assert _balance(out) == _balance(lines)
+
+    def test_close_brace_in_block_comment(self):
+        lines = [
+            "if (typeof(Foo).initialized == 0)",
+            "{",
+            "    Foo obj1 = new Foo();",
+            "    DoThing(); /* } */",
+            "    DoOther();",
+            "}",
+            "return 1;",
+        ]
+        out = drop_phantom_init_guards(lines)
+        assert out == lines, (
+            "guard with two real calls, one behind a comment brace, was "
+            "dropped: %r" % (out,))
+        assert _balance(out) == _balance(lines)
+
+    def test_open_brace_in_string_literal_late(self):
+        """The mirror case: a `{` inside a literal inflates depth, so the
+        matching `}` is never found and the block scan runs past the guard.
+        Here it happens to decline, but the truncated/accepted split must
+        never depend on literal content."""
+        lines = [
+            "if (typeof(Foo).initialized == 0)",
+            "{",
+            "    Foo obj1 = new Foo();",
+            '    Log("{");',
+            "}",
+            "Use(obj1);",
+        ]
+        out = drop_phantom_init_guards(lines)
+        assert out == lines
+
+
+# ---------------------------------------------------------------------------
+# fix 201 -- token scan is not literal/comment aware
+# ---------------------------------------------------------------------------
+
+class Test201TokenMentionBlindToLiterals:
+    """`_phantom_locals_are_dead` uses `_PHANTOM_TOK_RX` over raw line text,
+    so a mention inside a string/comment counts as a live use and the guard
+    is declined -- the SAFE direction.  The UNSAFE direction is the one
+    below: a real read the token regex cannot see."""
+
+    def test_verbatim_identifier_read_is_seen_as_mention(self):
+        """`@obj1` is the same C# identifier as `obj1`; the token regex
+        rejects it (`(?<![\\w.@])`), so the read is invisible and the guard
+        holding the only definition is dropped, leaving a use of an
+        undeclared name."""
+        lines = [
+            "if (typeof(Foo).initialized == 0)",
+            "{",
+            "    Foo obj1 = new Foo();",
+            "}",
+            "return @obj1;",
+        ]
+        out = drop_phantom_init_guards(lines)
+        assert out == lines, (
+            "guard dropped although `@obj1` reads the local: %r" % (out,))
+
+
+# ---------------------------------------------------------------------------
+# fix 201 -- the `x = new T();` form only needs a bare `T x;` ANYWHERE
+# ---------------------------------------------------------------------------
+
+class Test201BareDeclProvesLocal:
+    """The rule for the assign form is "a bare `T x;` exists somewhere in the
+    method".  A bare declaration in a DIFFERENT, nested scope does not prove
+    that the guard's `x` is that local: in C# the guard's `x` is then a
+    field/parameter of the same name, and the assignment is a real store."""
+
+    def test_bare_decl_in_other_scope(self):
+        lines = [
+            "if (typeof(Foo).initialized == 0)",
+            "{",
+            "    foo = new Foo();",
+            "}",
+            "if (b)",
+            "{",
+            "    Foo foo;",
+            "}",
+            "return 0;",
+        ]
+        out = drop_phantom_init_guards(lines)
+        assert out == lines, (
+            "a store to a same-named field was dropped because a shadowing "
+            "bare declaration exists in a sibling scope: %r" % (out,))
+
+    def test_bare_decl_dropped_leaves_empty_block(self):
+        """The same defect, reduced: the surviving `if (b) { }` shows the
+        deletion also removed the declaration that the (now deleted) guard
+        body was NOT the only mention of."""
+        lines = [
+            "if (typeof(Foo).initialized == 0)",
+            "{",
+            "    foo = new Foo();",
+            "}",
+            "if (b)",
+            "{",
+            "    Foo foo;",
+            "}",
+            "return 0;",
+        ]
+        out = drop_phantom_init_guards(lines)
+        assert any('Foo foo;' in l for l in out), (
+            "the bare declaration `Foo foo;` was deleted although it sits in "
+            "a scope the guard does not own: %r" % (out,))
+
+
+# ---------------------------------------------------------------------------
+# fix 202 -- arm normalization inlines across intervening stores
+# ---------------------------------------------------------------------------
+
+def _fold(lines):
+    return _DataflowMixin()._delegate_cache_fold(list(lines))
+
+
+class Test202ArmNormalizationFabricatesEquality:
+    """`_dc_normalize_arm` inlines a declared temp's RHS into its single later
+    use WITHOUT checking that the inlined text still denotes the same value at
+    that point.  Two arms that load the field at DIFFERENT times therefore
+    normalize to the same text, the barrier is judged "equivalent" and
+    dropped -- silently changing which value the program reads."""
+
+    def test_inline_across_intervening_store(self):
+        arm_a = [
+            "int t = state.x;",   # reads state.x BEFORE the store
+            "state.x = 7;",
+            "dst = t;",
+        ]
+        arm_b = [
+            "state.x = 7;",
+            "dst = state.x;",     # reads state.x AFTER the store
+        ]
+        d = _DataflowMixin()
+        na = d._dc_normalize_arm(arm_a)
+        nb = d._dc_normalize_arm(arm_b)
+        assert sorted(na) != sorted(nb), (
+            "two semantically different arms normalized equal: %r vs %r"
+            % (na, nb))
+
+    def test_barrier_dropped_when_arms_differ(self):
+        """End-to-end: the barrier's two arms read `state.x` at different
+        times, yet the whole barrier is deleted."""
+        lines = [
+            "Predicate<X> p1 = T.<>c.<>9__3_0;",
+            "state.x = 7;",
+            "state.x = 9;",
+            "dst = state.x;",
+            "if (p1 == null)",
+            "{",
+            "    p3 = new Predicate<X>(o.<M>b__3_0);",
+            "    T.<>c.<>9__3_0 = p3;",
+            "    if (data_1a2b == 0)",
+            "    {",
+            "        int t = state.x;",
+            "        state.x = 7;",
+            "        dst = t;",
+            "    }",
+            "    else",
+            "    {",
+            "        state.x = 7;",
+            "        dst = state.x;",
+            "    }",
+            "}",
+            "return p1;",
+        ]
+        out = _fold(lines)
+        assert any('data_1a2b' in l for l in out), (
+            "a card barrier whose arms read a field at different times was "
+            "dissolved: %r" % (out,))
+
+
+class Test202PreheadSideEffectRedundancy:
+    """`_dc_barrier_consume` treats any pre-head statement as already
+    established, so an arm whose only statement is a repeated CALL is
+    considered redundant and the barrier is dropped -- deleting one real
+    invocation of that call."""
+
+    def test_prehead_call_repeated_in_arms(self):
+        lines = [
+            "Predicate<X> p1 = T.<>c.<>9__3_0;",
+            "state.Advance();",
+            "if (p1 == null)",
+            "{",
+            "    p3 = new Predicate<X>(o.<M>b__3_0);",
+            "    T.<>c.<>9__3_0 = p3;",
+            "    if (data_1a2b == 0)",
+            "    {",
+            "        state.Advance();",
+            "    }",
+            "    else",
+            "    {",
+            "        state.Advance();",
+            "    }",
+            "}",
+            "return p1;",
+        ]
+        out = _fold(lines)
+        # The invariant that matters is RUNTIME effects, not statement text.
+        # In the input, `state.Advance()` runs once before the guard and then
+        # once more, because `if (data_...) / else` selects exactly ONE arm --
+        # 2 executions across 3 statement texts.
+        #
+        # The pass must therefore either
+        #   (a) KEEP the barrier unchanged (3 texts, still 2 executions), or
+        #   (b) dissolve it while emitting exactly ONE arm's copy (2 texts,
+        #       2 executions).
+        # What it must never do is dissolve the barrier and emit NEITHER arm,
+        # which leaves 1 execution and silently deletes a real invocation --
+        # the original defect.  The current, shipped behaviour is (a): a text
+        # pass cannot prove a spliced arm's tokens stay in scope, so it
+        # declines.  Accept both correct shapes and reject only the lossy one.
+        n_adv = sum(l.count('state.Advance()') for l in out)
+        assert n_adv in (2, 3), (
+            "an invocation was deleted (expected 2 executions: pre-head + one "
+            "arm; texts 3 when the barrier is kept, 2 when one arm is "
+            "spliced): %r" % (out,))
+        assert any('data_1a2b' in l for l in out) or n_adv == 2, (
+            "barrier dissolved without splicing an arm: %r" % (out,))

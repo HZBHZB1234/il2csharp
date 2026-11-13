@@ -3,7 +3,7 @@ from il2cpp.cfg import Block, _objop_fold
 from il2cpp.lifter import Lifter
 from il2cpp.metadata import MethodDef, TypeDef
 from il2cpp.stmt_text import _cond_dewrap
-from il2cpp.text import imm_of, reg_name
+from il2cpp.text import imm_of, reg_name, mask_spans
 from il2cpp.initguard import metadata_init_guards, is_init_barrier
 from il2cpp.names import safe_ident
 from il2cpp.expr import unwrap_accessor_markers
@@ -1089,9 +1089,10 @@ def drop_empty_init_guards(lines):
 # allocation exists only so the native `call il2cpp_object_new` has a
 # destination register.  Dropping the whole guard is therefore
 # behaviour-preserving for the decompiled program, and it removes the
-# single largest noise class left in the tree -- 23,400 lines across 4,642
-# files on the live Limbus build (measured by applying this pass to the
-# final198_200 tree: `if (typeof(X).initialized == 0)` 24,616 -> 19,196).
+# single largest noise class left in the tree -- 5,853 files changed on the
+# live Limbus Assembly-CSharp build, measured by applying this pass to the
+# final198_200 tree: `if (typeof(X).initialized == 0)` 27,153 -> 19,646 and
+# `il2cpp_object_new(typeof(...))` 2,541 -> 884.
 #
 # Everything here is decline-by-default.  A guard is dropped ONLY when all
 # of the following hold:
@@ -1152,7 +1153,7 @@ _PHANTOM_OBJNEW_TAIL_RX = re.compile(
 _PHANTOM_BARE_DECL_RX = re.compile(
     r'^(?!return\b|throw\b|goto\b|else\b|case\b|using\b|new\b)'
     r'(?P<ty>[\w.<>\[\], ]+?) (?P<nm>\w+);\s*$')
-_PHANTOM_TOK_RX = re.compile(r'(?<![\w.@])([A-Za-z_]\w*)(?![\w])')
+_PHANTOM_TOK_RX = re.compile(r'(?<![\w.])(@?)([A-Za-z_]\w*)(?![\w])')
 
 
 def _phantom_guard_body(body):
@@ -1191,16 +1192,24 @@ def _phantom_guard_body(body):
 
 
 def _phantom_block(lines, i):
-    """(body_lines, end_exclusive) of the brace block opening at lines[i]."""
+    """(body_lines, end_exclusive) of the brace block opening at lines[i].
+
+    Brace counting runs on the literal/comment-masked text (`mask_spans`),
+    exactly like the sweep and brace gates: a `}` inside a string, char
+    literal or block comment must not end the block early, or the body
+    would look phantom-only because the real statements fell outside the
+    truncated span.
+    """
     n = len(lines)
     if i >= n or lines[i].strip() != '{':
         return None
     depth = 0
     body = []
+    in_bc = False
     j = i
     while j < n:
-        s = lines[j].strip()
-        depth += s.count('{') - s.count('}')
+        masked, in_bc = mask_spans(lines[j], in_bc)
+        depth += masked.count('{') - masked.count('}')
         if depth == 0:
             return body, j + 1
         if j > i:
@@ -1214,6 +1223,42 @@ def _phantom_next_stmt(lines, i):
         if lines[k].strip():
             return k
     return None
+
+
+def _phantom_only_closers_after(lines, i):
+    """True when every non-blank line from `i` on is just a closing brace.
+
+    Inside the lifter the body list ends at the last statement, so the
+    constructor-tail rule sees nothing after its allocator.  On an already
+    emitted tree the same body carries the method's own `}` (and, for a
+    nested position, the enclosing block's).  Both mean "the method body
+    ends here", which is the fact the tail rule needs.
+    """
+    for k in range(i, len(lines)):
+        s = lines[k].strip()
+        if s and s != '}':
+            return False
+    return True
+
+
+def _phantom_scope_depth(lines):
+    """Brace depth *before* each line, from the literal/comment-masked text.
+
+    Used to prove that a bare `T x;` declaration sits in the SAME scope as
+    the assignment it is supposed to justify: a same-named declaration in a
+    sibling or nested block proves nothing (the guard's `x` would then be a
+    field or parameter, and the assignment a real store).
+    """
+    depths = []
+    d = 0
+    in_bc = False
+    for ln in lines:
+        depths.append(d)
+        masked, in_bc = mask_spans(ln, in_bc)
+        d += masked.count('{') - masked.count('}')
+    return depths
+
+
 
 
 def _phantom_locals_are_dead(names, toks, bare_decl_lines, start, end):
@@ -1239,6 +1284,28 @@ def _phantom_locals_are_dead(names, toks, bare_decl_lines, start, end):
     return True
 
 
+
+def _phantom_assign_decls_in_scope(names, bare_decl_lines, depths, guard_depth):
+    """Every `x = new T();` local has a `T x;` visible at the guard.
+
+    A bare declaration in a sibling or nested block does NOT prove that the
+    guard's `x` is that local -- in C# the guard's `x` would then resolve to
+    a field or parameter of the same name, and the assignment would be a
+    real store.  "Visible" here means the declaration sits in an ENCLOSING
+    scope, i.e. at a brace depth no deeper than the guard head's own (the
+    lifter hoists such declarations to the method top, so the real shape is
+    depth 0).  A declaration at the guard body's own depth belongs to some
+    other block and declines.
+    """
+    for form, nm in names:
+        if form != 'assign':
+            continue
+        if not any(depths[k] <= guard_depth
+                   for k in bare_decl_lines.get(nm, ())):
+            return False
+    return True
+
+
 def drop_phantom_init_guards(lines):
     """Drop class-init guards whose whole body is a phantom allocation.
 
@@ -1250,7 +1317,10 @@ def drop_phantom_init_guards(lines):
     # one token-set per line, so "is this local mentioned anywhere else in
     # the method" is a set membership test instead of a regex sweep per
     # candidate name (a 116k-statement body has thousands of candidates).
-    toks = [set(_PHANTOM_TOK_RX.findall(ln)) for ln in lines]
+    # `@x` is the same C# identifier as `x`, so the verbatim prefix is
+    # captured and dropped here -- a read spelled `@obj1` must count as a
+    # mention of `obj1` or the guard holding its only definition would go.
+    toks = [{m.group(2) for m in _PHANTOM_TOK_RX.finditer(ln)} for ln in lines]
     bare_decls = set()
     bare_decl_lines = {}
     for k, ln in enumerate(lines):
@@ -1258,6 +1328,7 @@ def drop_phantom_init_guards(lines):
         if m is not None:
             bare_decls.add(m.group('nm'))
             bare_decl_lines.setdefault(m.group('nm'), set()).add(k)
+    depths = _phantom_scope_depth(lines)
     drop = [False] * n
     i = 0
     while i < n:
@@ -1283,7 +1354,9 @@ def drop_phantom_init_guards(lines):
                                         for form, nm in names
                                         if form == 'assign'))
                             and _phantom_locals_are_dead(
-                                names, toks, bare_decl_lines, i, end)):
+                                names, toks, bare_decl_lines, i, end)
+                            and _phantom_assign_decls_in_scope(
+                                names, bare_decl_lines, depths, depths[i])):
                         for k in range(i, end):
                             drop[k] = True
                         # The `x = new T();` form left a `T x;` declaration
@@ -1315,11 +1388,14 @@ def drop_phantom_init_guards(lines):
                 body, end = got
                 stmts = [b.strip() for b in body if b.strip()]
                 k = _phantom_next_stmt(lines, end)
-                # the allocator must be the method body's LAST statement --
-                # the emitter appends the closing brace, so "nothing after
-                # it" is what "the constructor ends here" means.
+                # `_phantom_only_closers_after` is the whole proof: the
+                # allocator is the very next statement after the guard and
+                # nothing but closing braces follows it, so the only thing
+                # this `return;` can ever skip is that no-op allocation.
+                # Removing the pair leaves both paths ending the method, at
+                # any nesting level.  One following statement declines.
                 if (stmts == ['return;'] and k is not None
-                        and _phantom_next_stmt(lines, k + 1) is None):
+                        and _phantom_only_closers_after(lines, k + 1)):
                     m = _PHANTOM_OBJNEW_TAIL_RX.match(lines[k].strip())
                     if m is not None and m.group('ty') == tail.group('ty'):
                         for kk in range(i, k + 1):

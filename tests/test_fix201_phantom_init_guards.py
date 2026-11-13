@@ -307,6 +307,63 @@ def test_body_with_a_return_is_kept():
     assert run(src) == src
 
 
+def test_ctor_tail_drops_at_method_top_level():
+    """The pipeline hands this pass a method body, so depth 0 is the ctor."""
+    src = [
+        'this.Mul = 1.0f;',
+        'if (typeof(UnityEngine.Object).initialized != 0)',
+        '{',
+        '    return;',
+        '}',
+        'il2cpp_object_new(typeof(UnityEngine.Object));',
+    ]
+    assert run(src) == ['this.Mul = 1.0f;']
+
+
+def test_ctor_tail_kept_when_a_statement_follows_in_its_block():
+    """Anything other than a closing brace after the allocator declines."""
+    src = [
+        'if (this.Ready)',
+        '{',
+        '    if (typeof(UnityEngine.Object).initialized != 0)',
+        '    {',
+        '        return;',
+        '    }',
+        '    il2cpp_object_new(typeof(UnityEngine.Object));',
+        '    this.x = 1;',
+        '}',
+    ]
+    assert run(src) == src
+
+
+def test_ctor_tail_drops_in_a_nested_block_ending_the_method():
+    """`return` here can only skip the no-op allocator, so both go."""
+    src = [
+        'if (this.Ready)',
+        '{',
+        '    if (typeof(UnityEngine.Object).initialized != 0)',
+        '    {',
+        '        return;',
+        '    }',
+        '    il2cpp_object_new(typeof(UnityEngine.Object));',
+        '}',
+    ]
+    assert run(src) == ['if (this.Ready)', '{', '}']
+
+
+def test_ctor_tail_kept_when_a_statement_follows():
+    src = [
+        'if (typeof(UnityEngine.Object).initialized != 0)',
+        '{',
+        '    return;',
+        '}',
+        'il2cpp_object_new(typeof(UnityEngine.Object));',
+        '}',
+        'this.x = 1;',
+    ]
+    assert run(src) == src
+
+
 def test_ctor_tail_with_real_body_is_kept():
     src = [
         'if (typeof(UnityEngine.Object).initialized != 0)',
