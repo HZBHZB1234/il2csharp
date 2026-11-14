@@ -387,8 +387,13 @@ def iface_lifter(code):
     lift = lifter(il=il)
     lift.meta = NS(
         typedefs=[NS(flags=0x20, method_count=4, method_start=0)],
+        # r5-3 (F2): the row name must be a PLAIN identifier. A dotted
+        # metadata name is an explicit-interface-qualified default
+        # implementation row, which both dispatchers now decline (the
+        # sibling `_iface_resolve_target` always did); the old `IFoo.Bar`
+        # placeholder silently exercised the forbidden shape.
         methods=[NS(return_type=0, is_static=False, param_count=0,
-                    name='IFoo.Bar')],
+                    name='Bar')],
     )
     lift.bin = NS(read=lambda va, n: code if va == target and n == len(code) else None)
     return lift, target
@@ -454,8 +459,9 @@ def dispatch_helper_lifter(body):
     lift = lifter(il=il)
     lift.meta = NS(
         typedefs=[NS(flags=0x20, method_count=4, method_start=0)],
+        # r5-3 (F2): plain row name -- see `iface_lifter` above.
         methods=[NS(return_type=0, is_static=False, param_count=0,
-                    name='IFoo.Bar')],
+                    name='Bar')],
     )
     lift.bin = NS(
         read=lambda va, n: body if va == target and n == len(body) else None,

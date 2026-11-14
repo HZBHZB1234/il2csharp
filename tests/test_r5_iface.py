@@ -121,6 +121,9 @@ def _stub(arity=1, flags=IFACE_FLAGS, method_count=4, methods=None,
     lift._iface_arity = lambda target: arity
     lift._td_of = lambda ty: IFACE_TD if isinstance(ty, tuple) and ty[0] == IFACE_TD else None
     lift._generic_class_args = lambda ty: None
+    # the nullary resolver's byte-template arm reads the helper body when the
+    # structural arity is not 0; an unreadable body must decline, not raise.
+    lift.bin = NS(read=lambda va, n: None)
     return lift
 
 
@@ -316,3 +319,104 @@ def test_short_argument_list_declines():
         0x180013b50, [_slot(2), _iface_expr(), _recv()]) is None
     assert lift._param_interface_dispatch(0x180013b50, [None, _iface_expr(),
                                                         _recv(), None]) is None
+
+
+# ------------------------------- r5-3 F1: the receiver must be an object
+#
+# Proving R8 IS the receiver does not prove its spelling can carry a managed
+# call. The lifter flattens an untyped value to an address expression, and
+# `(((byte*)obj43 + 0x0)[0]).GetStatus(default)` is CS1061 (a call on a
+# `byte`) -- measured on the unitask tree, 21 of 38 resolved lines. The raw
+# `sub_` form printed the same expression as a legal ARGUMENT, so declining
+# is both honest and recompilable.
+
+BAD_RECEIVERS = (
+    '((byte*)obj43 + 0x0)[0]',      # flattened memory dereference
+    '*(obj5 + 0x8)',                # explicit deref
+    '&s_30',                        # an address, not a value
+    '0',                            # a bare literal
+    '16',                           # a folded pointer constant
+    '0x20',                         # ... in hex
+    '?',                            # unspellable rendering
+    '_',                            # the lost-value placeholder
+    '',                             # nothing rendered at all
+    'null',                         # a constant, not an object
+    'typeof(IUniTaskSource)',       # a klass token
+)
+
+
+@pytest.mark.parametrize('text', BAD_RECEIVERS)
+def test_unprovable_receiver_declines_at_both_dispatchers(text):
+    lift = _stub()
+    recv = Expr(text, None, 'obj')
+    assert lift._param_interface_dispatch(
+        0x180013b50, [_slot(2), _iface_expr(), recv, None]) is None
+    nullary = _stub(arity=0)
+    assert nullary._nullary_interface_dispatch(
+        0x1800031d0, [_slot(3), _iface_expr(), recv]) is None
+
+
+def test_unprovable_receiver_that_is_the_entry_seed_declines():
+    lift = _stub()
+    seed = Expr('v103', None, 'float')
+    seed._unk = True                       # never written since entry
+    assert lift._param_interface_dispatch(
+        0x180013b50, [_slot(2), _iface_expr(), seed, None]) is None
+    nullary = _stub(arity=0)
+    assert nullary._nullary_interface_dispatch(
+        0x1800031d0, [_slot(3), _iface_expr(), seed]) is None
+
+
+CLEAN_RECEIVERS = (
+    'awaiter2',                     # the bare tracked token
+    'uniTask1',                     # ... another
+    'this.task',                    # a dotted member
+    'obj22[num2]',                  # an array element (a real index)
+    '((System.Object)obj7)',        # an explicit managed cast
+    'obj30?.GetValueOrDefault()',   # a call result
+)
+
+
+@pytest.mark.parametrize('text', CLEAN_RECEIVERS)
+def test_managed_receiver_spellings_still_resolve(text):
+    lift = _stub()
+    got = lift._param_interface_dispatch(
+        0x180013b50, [_slot(2), _iface_expr(), Expr(text, RECV_TY, 'obj'), None])
+    assert got is not None and got[1].text == text
+
+
+# ------------------------ r5-3 F2/F3: the row itself must be nameable
+
+
+def test_qualified_default_implementation_row_declines():
+    # `IUniTaskSource`'s own default-implementation rows carry the explicit
+    # interface qualifier in their metadata name; naming one would render
+    # `recv.System.Threading.Tasks.Sources.IValueTaskSource.GetStatus(x)`.
+    name = 'System.Threading.Tasks.Sources.IValueTaskSource.GetStatus'
+    rows = {METHOD_START + 2: _row(METHOD_START + 2, name, INT_TI, [SHORT_TI])}
+    lift = _stub(methods=rows)
+    assert lift._param_interface_dispatch(0x180013b50, _args(None)) is None
+    nullary_rows = {METHOD_START + 3: _row(METHOD_START + 3, name + 'Bare',
+                                          INT_TI, [])}
+    nullary = _stub(methods=nullary_rows, arity=0)
+    assert nullary._nullary_interface_dispatch(
+        0x1800031d0, [_slot(3), _iface_expr(), _recv()]) is None
+
+
+def test_compiler_generated_row_name_declines():
+    for name in ('<Clone>$', '<>n__FabricatedMethod', '<get_Value>b__0_0'):
+        rows = {METHOD_START + 2: _row(METHOD_START + 2, name, INT_TI, [SHORT_TI])}
+        lift = _stub(methods=rows)
+        assert lift._param_interface_dispatch(0x180013b50, _args(None)) is None, name
+        nullary_rows = {METHOD_START + 3: _row(METHOD_START + 3, name, INT_TI, [])}
+        nullary = _stub(methods=nullary_rows, arity=0)
+        assert nullary._nullary_interface_dispatch(
+            0x1800031d0, [_slot(3), _iface_expr(), _recv()]) is None, name
+
+
+def test_plain_interface_member_names_still_resolve():
+    for name in ('GetResult', 'GetStatus', 'get_Item', 'OnCompleted'):
+        rows = {METHOD_START + 2: _row(METHOD_START + 2, name, INT_TI, [SHORT_TI])}
+        lift = _stub(methods=rows)
+        assert lift._param_interface_dispatch(0x180013b50, _args(None)) is not None
+

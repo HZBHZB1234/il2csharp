@@ -1,3 +1,22 @@
+"""Call-site lifting: Win64 argument registers, shared bodies, helper seams.
+
+Two conventions this module owns are easy to mistake for cosmetics:
+
+`_` is the *lost-value* marker, not a name and not a discard. It means
+"this argument position exists -- the callee consumes it -- but the
+expression the caller wrote could not be recovered" (the packed-SIMD lane
+extraction behind the interface dispatchers is the standard cause). Every
+trim/flatten path compares against `_`, and `_render_args` is the single
+place that spells it on the way out, as `default`: legal C# anywhere, and
+the same token the raw `sub_` spelling printed in that slot.
+
+An interface-offset dispatcher resolves a member only when every one of
+its four registers is proved: the slot literal, the inline `typeof(I)`
+klass, a receiver spelling that can carry a managed call (`_iface_recv_ok`,
+mirroring `_iface_resolve_target`'s `_unk` discipline), and a MethodDef row
+whose own name is a plain identifier. Anything short of that keeps the
+honest `sub_` marker byte for byte.
+"""
 from il2cpp.prelude import *  # noqa: F401,F403
 from il2cpp.csharp import param_modifier
 from il2cpp.common import csharp_type_name
@@ -23,6 +42,64 @@ def _fp32_arg_ok(text):
         if '?' not in t:
             return True
         return re.search(r'(?<![\w?])\?(?![?])', t) is None
+    except Exception:
+        return False
+
+
+# r5-3 (F1): a RECEIVER may only be spelled as something a managed instance
+# call can be made on. The interface dispatchers prove that R8 IS the
+# receiver, but not that its rendered text is an OBJECT EXPRESSION: the
+# flattened address spellings the lifter produces for an untyped value
+# (`((byte*)obj43 + 0x0)[0]`, `*(obj5 + 0x8)`, `&s_30`) parse as C# yet name
+# a `byte`/pointer, so `recv.GetStatus(x)` is CS1061 -- a recompilability
+# regression, and one the syntax gates cannot see. Those sites keep the
+# `sub_` marker, whose raw call printed the same expression as a legal
+# argument.
+_IFACE_RECV_PTR_RX = re.compile(r'\*|\)\[0\]$')
+
+
+def _iface_recv_ok(receiver):
+    """True only when `receiver` can spell a managed instance-call receiver.
+
+    Mirrors `_iface_resolve_target`'s discipline (`_unk` declines) and adds
+    the shape half: an address (`&…`), a literal, a placeholder/unknown
+    rendering, and a pointer/dereference composite all decline, so the site
+    keeps its byte-identical `sub_` text instead of printing a call on a
+    value that is not an object.
+
+    The Expr's `kind` is deliberately NOT consulted: the register copy that
+    seats R8 is a `movq r8,xmm6`, so a perfectly good managed receiver
+    routinely carries the stale XMM kind `float` (`awaiter2` arrives that
+    way), while a `byte`-deref receiver can carry any kind at all. The
+    rendered spelling is the only discriminator that separates the two.
+    Never raises.
+    """
+    try:
+        if receiver is None or getattr(receiver, '_unk', False):
+            return False
+        text = (receiver.text or '').strip()
+        if not _recv_shaped(text):
+            return False
+        return _IFACE_RECV_PTR_RX.search(text) is None
+    except Exception:
+        return False
+
+
+def _iface_member_name_ok(name):
+    """True only for a MethodDef name that can be a C# member of the type.
+
+    r5-3 (F2/F3): the interface's OWN default-implementation rows carry an
+    explicit-interface-qualified metadata name
+    (`System.Threading.Tasks.Sources.IValueTaskSource.GetStatus`) and
+    compiler-generated rows carry `<Clone>$`. Naming either one renders a
+    member chain the receiver has no member for, or text that is not an
+    identifier at all. `_iface_resolve_target` already refuses the dotted
+    form; both dispatchers must apply the same rule, and a leading `.`
+    (ctor-style metadata spelling) is still allowed.
+    """
+    try:
+        nm = name or ''
+        return '.' not in nm.lstrip('.') and '<' not in nm and '>' not in nm
     except Exception:
         return False
 
@@ -2048,6 +2125,11 @@ class _CallsMixin:
         slot, iface, receiver = arg_exprs[:3]
         if slot is None or iface is None or receiver is None:
             return None
+        # r5-3 (F1): same receiver proof as the parameterized twin -- R8 is
+        # the receiver, but only a spellable object expression can carry the
+        # member call.
+        if not _iface_recv_ok(receiver):
+            return None
         offset = _int_lit(slot.text)
         if offset is None or not 0 <= offset <= 0xffff \
                 or iface.kind != 'klass' or not iface.text.startswith('typeof('):
@@ -2074,6 +2156,10 @@ class _CallsMixin:
         method = self.meta.methods[mi]
         if method.is_static or method.param_count \
                 or not 0 <= method.return_type < len(self.il.types):
+            return None
+        # r5-3 (F2/F3): the row must be nameable (no dotted
+        # explicit-interface-qualified name, no compiler-generated `<...>`).
+        if not _iface_member_name_ok(method.name):
             return None
         rty = self.il.types[method.return_type]
         # `IEnumerable<T>.GetEnumerator()` returns `IEnumerator<T>`: close
@@ -2156,6 +2242,11 @@ class _CallsMixin:
         r9e = arg_exprs[3]
         if slot is None or iface is None or receiver is None:
             return None
+        # r5-3 (F1): the receiver must be something a managed member call can
+        # be made on. Proving that R8 holds the receiver does not prove its
+        # spelling is an object expression.
+        if not _iface_recv_ok(receiver):
+            return None
         offset = _int_lit(slot.text)
         if offset is None or not 0 <= offset <= 0xffff \
                 or iface.kind != 'klass' or not iface.text.startswith('typeof('):
@@ -2171,6 +2262,11 @@ class _CallsMixin:
         mi = td.method_start + offset
         method = self.meta.methods[mi]
         if method.is_static or not 0 <= method.return_type < len(self.il.types):
+            return None
+        # r5-3 (F2/F3): the row itself must be nameable -- a dotted
+        # explicit-interface-qualified name or a compiler-generated `<...>`
+        # name is not a member of the receiver's type.
+        if not _iface_member_name_ok(method.name):
             return None
         # Zero-parameter targets never consult the parameter table
         # (the landed arity-0 path predates it); consistency between
