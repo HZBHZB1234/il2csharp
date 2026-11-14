@@ -415,7 +415,15 @@ def call_sequence(body):
 
 def member_sequence(body):
     seq = []
-    for m in re.finditer(r'[?.]\s*([A-Za-z_]\w*)(?!\s*\()', body):
+    # The trailing `(?![A-Za-z0-9_])` is load-bearing. Without it the
+    # `(?!\s*\()` call filter BACKTRACKS instead of rejecting: `\w*` gives
+    # back one character and the lookahead then inspects that character
+    # instead of the paren. `.RaiseEvent(` therefore matched as
+    # `.RaiseEven`, so every call-shaped member lost its last letter and
+    # `member_f1` was being measured against truncated names (unitask
+    # 0.3262 with the bug vs 0.4605 without). Forcing the identifier to be
+    # maximal first makes the call filter behave as written.
+    for m in re.finditer(r'[?.]\s*([A-Za-z_]\w*)(?![A-Za-z0-9_])(?!\s*\()', body):
         name = m.group(1)
         if name in CALL_KEYWORDS or name.isdigit():
             continue

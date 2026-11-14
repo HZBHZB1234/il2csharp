@@ -183,3 +183,39 @@ def test_census_counts_decompiler_tells(tmp_path):
     assert files == 1
     assert tells.get('sub_call', 0) == 0
     assert 'byte_ptr' not in tells
+
+def test_member_sequence_does_not_truncate_a_call_member():
+    """`(?!\\s*\\()` must reject a call, not backtrack into a shorter name.
+
+    `[?.]\\s*([A-Za-z_]\\w*)(?!\\s*\\()` matched `.RaiseEvent(` as
+    `.RaiseEven` because `\\w*` gave one character back and the lookahead
+    then saw that character instead of the paren. Every call-shaped member
+    lost its last letter, so `member_f1` was compared against truncated
+    names (unitask 0.3262 with the bug, 0.4605 without).
+    """
+    from tools.source_compare import member_sequence
+
+    # a call is excluded; the identifier is not shortened into a false match
+    assert member_sequence("this.RaiseEvent(2);") == []
+    assert member_sequence("obj.Method();") == []
+    assert member_sequence("a?.Baz(1)") == []
+    # a plain member read is still captured at full length
+    assert member_sequence("this.RaiseEvent") == ["RaiseEvent"]
+    assert member_sequence("x.Foo(); y.Bar") == ["Bar"]
+    # receiver chains: each non-call link stays whole
+    assert member_sequence("a.b.c()") == ["b"]
+    assert member_sequence("a.b.c") == ["b", "c"]
+    # a space before the paren is still a call
+    assert member_sequence("this.RaiseEvent (2)") == []
+
+
+def test_member_f1_does_not_credit_a_truncated_call_name():
+    """The truncated spelling must not inflate agreement with the source."""
+    from tools.source_compare import member_sequence, _f1
+
+    src = member_sequence("this.RaiseEvent = null;")
+    out = member_sequence("this.RaiseEvent(2);")
+    assert src == ["RaiseEvent"]
+    assert out == []                       # not ["RaiseEven"]
+    _p, _r, f1 = _f1(src, out)
+    assert f1 == 0.0
