@@ -2115,7 +2115,7 @@ class _CallsMixin:
             return False
 
     def _param_interface_dispatch(self, target, arg_exprs):
-        """(mi, receiver, rty[, r9arg]) for a forwarded interface call.
+        """(mi, receiver, rty[, r9arg...]) for a forwarded interface call.
 
         The A-family twin of `_nullary_interface_dispatch`: same slot /
         typeof / receiver triple in RCX/RDX/R8, plus the managed
@@ -2127,12 +2127,34 @@ class _CallsMixin:
         GPR-class, width and spelling gates. Byref parameters,
         non-GPR R9 values and unclosable returns keep the honest
         `sub_` fallback. A different runtime keeps `sub_` too.
+
+        The forwarded argument's VALUE and the callee's IDENTITY are
+        separate proofs, and only the second one is required here
+        (fix r5-2). IL2CPP inlines `awaiter.GetResult()` as a packed
+        128-bit struct read whose token lane is extracted with
+        `pextrw r9d,xmm6,4` / `psrldq xmm7,8; movq r9,xmm7`; the
+        lifter has no Expr model for that extraction, so R9 ends up
+        holding nothing at all -- either the modelled write produced no
+        value, or the register still carries the entry/post-clobber
+        seed unknown. The identity proof does not consume the value:
+        the slot literal indexes the interface's own MethodDef table,
+        RDX names the interface, R8 is the receiver, and the helper's
+        forwarded arity plus the target's declared parameter list fix
+        the argument COUNT. Such a site therefore still resolves, and
+        the lost value is spelled with the `_` placeholder -- byte for
+        byte the `default` the raw `sub_` call already printed in that
+        position, so no value claim is added. A placeholder is only
+        accepted when the parameter's declared class is a word-sized
+        GPR one (a float/struct parameter cannot travel in R9, so an
+        unprovable value there would be a guess), and an argument the
+        lifter DID produce but could not spell (`?`/`_`/empty) or that
+        fails its own type proof still declines.
         """
         if target is None or len(arg_exprs) < 4:
             return None
         slot, iface, receiver = arg_exprs[:3]
         r9e = arg_exprs[3]
-        if slot is None or iface is None or receiver is None or r9e is None:
+        if slot is None or iface is None or receiver is None:
             return None
         offset = _int_lit(slot.text)
         if offset is None or not 0 <= offset <= 0xffff \
@@ -2176,28 +2198,49 @@ class _CallsMixin:
                     0x0a, 0x0b, 0x0e, 0x0f, 0x12, 0x14, 0x1b, 0x1c, 0x1d)
         _STK_TES = {0x08: 4, 0x09: 4, 0x0a: 8, 0x0b: 8, 0x0e: 8, 0x0f: 8,
                     0x12: 8, 0x14: 8, 0x1b: 8, 0x1c: 8, 0x1d: 8}
+        # fix r5-2: is the forwarded argument a nameable value? Two states
+        # say "the argument exists, its expression does not": the register
+        # holds no value at all (R9 is None -- the modelled write produced
+        # nothing), and the entry/post-clobber seed unknown (`_unk`). A
+        # rendered-to-nothing spelling (`?`, `_`, '') is NOT that: it is a
+        # value the lifter did produce and could not spell, and those
+        # keep the landed decline.
+        _r9_lost = False
         if method.param_count >= 1:
-            try:
-                r9t = (r9e.text or '').strip()
-            except Exception:
-                return None
-            if not r9t or r9t in ('_', '?'):
-                return None
-            if getattr(r9e, 'kind', None) not in ('obj', 'int', 'ptr', 'arr', 'str', 'local'):
-                # A merged `default`-poisoned local keeps the exact
-                # declared type under kind '?': accept it only when the
-                # type closes to the parameter's own type (mi 104027
-                # `action1` vs `System.Action`), never on text alone.
-                if getattr(r9e, 'kind', None) != '?' \
-                        or not self._iface_ty_match(getattr(r9e, 'ty', None), _pts[0]):
+            if r9e is None:
+                _r9_lost = True
+            else:
+                try:
+                    r9t = (r9e.text or '').strip()
+                except Exception:
                     return None
-            if method.param_count >= 2:
+                if not r9t or r9t in ('_', '?'):
+                    return None
+                if getattr(r9e, '_unk', False):
+                    _r9_lost = True
+            if _r9_lost:
                 try:
                     _te0 = self.il._type_enum(_pts[0])
                 except Exception:
                     return None
                 if _te0 not in _GPR_TES:
                     return None
+            else:
+                if getattr(r9e, 'kind', None) not in ('obj', 'int', 'ptr', 'arr', 'str', 'local'):
+                    # A merged `default`-poisoned local keeps the exact
+                    # declared type under kind '?': accept it only when the
+                    # type closes to the parameter's own type (mi 104027
+                    # `action1` vs `System.Action`), never on text alone.
+                    if getattr(r9e, 'kind', None) != '?' \
+                            or not self._iface_ty_match(getattr(r9e, 'ty', None), _pts[0]):
+                        return None
+                if method.param_count >= 2:
+                    try:
+                        _te0 = self.il._type_enum(_pts[0])
+                    except Exception:
+                        return None
+                    if _te0 not in _GPR_TES:
+                        return None
         _stack_args = []
         if method.param_count >= 2:
             try:
@@ -2289,9 +2332,12 @@ class _CallsMixin:
                 return None
         if method.param_count == 0:
             return mi, receiver, rty
+        # fix r5-2: a `None` here is the forwarded argument whose
+        # expression the lifter lost (`_r9_lost` above); `_call` renders
+        # it as the `_` placeholder, exactly as the raw call did.
         if method.param_count == 1:
-            return mi, receiver, rty, r9e
-        return (mi, receiver, rty, r9e) + tuple(_stack_args)
+            return mi, receiver, rty, (None if _r9_lost else r9e)
+        return (mi, receiver, rty, (None if _r9_lost else r9e)) + tuple(_stack_args)
 
     def _wb_operands(self, args, arg_exprs):
         """`il2cpp_codegen_write_barrier(&field, value)` -> (lvalue text,
@@ -3432,7 +3478,15 @@ class _CallsMixin:
                 rty = iface_rty
                 name = self.il.method_simple_name(mi)
                 if len(_pif) > 3:
-                    args, arg_exprs = [recv.text] + [a.text for a in _pif[3:]], [recv] + list(_pif[3:])
+                    # fix r5-2: a `None` extra is a forwarded argument the
+                    # lifter could not express; the `_` placeholder is the
+                    # same token `_render_args` already turned into
+                    # `default` for the raw call, and the parameter count
+                    # still fixes the arity.
+                    _extra = list(_pif[3:])
+                    args = [recv.text] + [('_' if a is None else a.text)
+                                          for a in _extra]
+                    arg_exprs = [recv] + _extra
                 else:
                     args, arg_exprs = [recv.text], [recv]
                 iface_identity = True
