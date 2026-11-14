@@ -5,7 +5,7 @@ from il2cpp.lifter.simdproof import movd_int32_field
 from il2cpp.expr import Expr, _ARR_BIAS_RX, _BARE_TOKEN_RX, _BOOL_TY, _INT_TY, _R4_TY, _R8_TY, _USE_BIND_MIN, _recv_fold, _recv_shaped
 from il2cpp.names import repr_f32, repr_f64
 from il2cpp.runtime.meta import IMM_OPS, meta_lit_repr
-from il2cpp.text import _ATOM_PREC, _BIN_PREC, _bin_txt, _fold_bin, _int_lit, _term_up, disp_add, imm_of, reg_name, sdisp, strip_outer
+from il2cpp.text import _ATOM_PREC, _BIN_PREC, _bin_txt, _fold_bin, _has_top_ternary, _int_lit, _term_up, disp_add, imm_of, reg_name, sdisp, strip_outer
 from il2cpp.x64 import ARG_REGS, RMW_OPS, STORE_MNEMONICS, VOLATILE, _CMOV_AS_J, _SFPF, _reg_size, flag_cond, _UNSIGNED_FLAGS, narrow_cmp_width, narrow_unsigned_cmp
 try:
     _MN_NAME = {getattr(Mnemonic, n): n for n in ('MOV', 'MOVZX', 'MOVSX', 'MOVSXD', 'CMP', 'TEST')}
@@ -69,7 +69,212 @@ def _unary_txt(op, text, prec):
     except Exception:
         return op + '(' + t + ')'
 
+def _next_in_block(insns, ins):
+    """The instruction after `ins` inside `insns`, else None.
+
+    `_insn` receives the current instruction only, and the structured pass
+    always hands in index 0 (`dec/analyze.py`), so the position is
+    recovered by identity rather than trusted from the `idx` argument. A
+    compare that is the LAST instruction of its block returns None: nothing
+    in this block proves what will read the pair, so the caller declines.
+    """
+    if not insns or ins is None:
+        return None
+    for j, w in enumerate(insns):
+        if w.ip == ins.ip:
+            return insns[j + 1] if j + 1 < len(insns) else None
+    return None
+
+
+def _top_loose_op(t):
+    """True when `t` has a bracket-depth-0 operator that binds LOOSER than `==`.
+
+    C# precedence below equality: `& ^ |`, `&& ||`, `??`, `=`, `,`. A
+    top-level TERNARY is exempt: `strip_outer` already refuses to unwrap a
+    layer that protects one, so `(c ? a : b) == null` survives the branch
+    builder intact. Every other redundant layer is stripped, so a folded
+    operand built from one of the operators above would lose the parentheses
+    `_recv_fold` added and the condition would re-parse as
+    `a OP (b == null)` instead of `(a OP b) == null`.
+    Mirrors `_has_top_ternary`'s quote/bracket scan (`?.`/`??`/nullable `?`
+    are not the ternary operator; `==`, `!=`, `<=`, `>=` are not assignment).
+    """
+    if not t or _has_top_ternary(t):
+        return False
+    depth = 0
+    quote = None
+    n = len(t)
+    for i, c in enumerate(t):
+        if quote is not None:
+            if c == quote:
+                quote = None
+            continue
+        if c in '"\'':
+            quote = c
+        elif c in '([{':
+            depth += 1
+        elif c in ')]}':
+            depth -= 1
+        elif depth == 0:
+            nxt = t[i + 1:i + 2]
+            prv = t[i - 1:i]
+            if c == '?':
+                if nxt != '.':                # `??`, `??=`, not `?.`
+                    return True
+            elif c in '|&^':
+                return True                   # including `||` / `&&`
+            elif c == '=' and nxt != '=' and prv not in ('=', '!', '<', '>'):
+                return True                   # assignment, not a comparison
+            elif c == ',':
+                return True
+    return False
+
+
 class _InsnMixin:
+    # The consumers whose operator is an EQUALITY: only these may render a
+    # fake-null operand pair (`_unity_null_operands`). A `<`/`>`/parity/sign
+    # reader would print `X < null`, so it keeps today's raw pointer test.
+    _UNITY_NULL_JCC = frozenset((Mnemonic.JE, Mnemonic.JNE))
+    _UNITY_NULL_SET = frozenset((Mnemonic.SETE, Mnemonic.SETNE))
+    _UNITY_NULL_CMOV = frozenset((Mnemonic.CMOVE, Mnemonic.CMOVNE))
+
+    def _unity_null_operands(self, lhs, rhs):
+        """`X.m_CachedPtr` against zero -> the truthful `(X, null)` pair.
+
+        Returns a replacement operand pair for the comparison this
+        instruction set up, or None to keep today's raw pointer test.
+
+        The proof is not this function's business: `lhs` must be a
+        `_CachedPtrRead`, i.e. an instance-field read that `_field_expr`
+        resolved to the exact `UnityEngine.Object::m_CachedPtr` metadata
+        row -- that tag is what proves the receiver is a UnityEngine.Object
+        descendant (and so that the managed null test is equivalent, because
+        op_Equality compares either operand's GetCachedPtr()). `rhs` must be
+        the zero -- or the `null` an IntPtr `test r,r` already renders -- the
+        comparison was formed against; any other constant is genuine
+        native-pointer plumbing and keeps its text.
+
+        Only the OPERANDS are rewritten, so the operator stays whatever the
+        consumer chose: `== 0` reads `== null`, `!= 0` reads `!= null`. The
+        receiver is printed exactly once, in the position the field read
+        occupied: `_recv_fold` gives both spellings the same
+        parenthesisation, so a call receiver prints once and an already
+        parenthesised one keeps its parens. A BARE identifier receiver --
+        a temp or parameter whose C# type is decided downstream, and may be
+        the honest `object` -- gets an explicit `(UnityEngine.Object)`
+        conversion instead: see below.
+
+        The rewrite is LOCAL to this comparison. Two things would otherwise
+        leak it:
+          * the field read's USE COUNT. The fold-off pass renders it in the
+            condition and again wherever the same value is still live (the
+            `*_Injected` argument), so the binder freezes it to a temp; the
+            folded pass renders only the second use, which would drop that
+            temp and re-spell a sibling call's argument. `_note_use(lhs)`
+            re-counts the rendering this fold replaces, keeping the binding
+            decision -- and every sibling statement -- byte-identical.
+          * the CONDITION TEXT. Passes downstream key on `NAME == null`
+            (`dec/analyze.py:narrow_null_edge` rewrites every register
+            holding NAME to `0` on the null edge, which is what put a bogus
+            `0` in 4.4k `ThrowNullReferenceException(...)` arguments). A
+            plain/dotted receiver therefore keeps ONE paren layer that the
+            consumer's single `strip_outer` cannot remove, so no text-keyed
+            pass recognises it as the compared name.
+        """
+        if lhs is None or rhs is None:
+            return None
+        recv = getattr(lhs, '_cprecv', None)
+        if recv is None:
+            return None
+        if (rhs.text or '') not in ('0', 'null'):
+            return None
+        rt = (recv.text or '').strip()
+        if not rt or rt in ('?', '_', 'null') or rt.startswith('&'):
+            # no text, an unproven value, or an ADDRESS: a native pointer
+            # into a stack home is not a managed object reference, so the
+            # null test would not mean what the pointer test means.
+            return None
+        core = strip_outer(rt)
+        if re.search(r'\bsub_[0-9a-fA-F]+\s*\(', rt):
+            # An unresolved call's declared return type is a guess (this
+            # emitter spells the unknown ones `object`), so the null test
+            # could be a reference test. Keep the pointer spelling.
+            return None
+        if _top_loose_op(core):
+            # `strip_outer` protects only a top-level TERNARY, and it strips
+            # every other redundant layer: a receiver like `a && b` would
+            # reach the branch as `a && b == null`, i.e. `a && (b == null)`.
+            # Measured 0 of 377 real folds, so this is a trap, not a loss:
+            # decline and keep today's text.
+            return None
+        if re.match(r'^[\w$]+$', core) and core not in ('this', 'base'):
+            # A bare identifier is a temp/parameter whose C# DECLARED type
+            # is decided downstream -- and that type is honestly `object`
+            # whenever the value's only proof is a merge (measured: 2,473
+            # such receivers in the Limbus tree). `object x; x == null` is a
+            # REFERENCE test, not `Object.op_Equality`, so the plain null
+            # test would be confidently wrong there. The explicit conversion
+            # names exactly the operator the native code inlined and is
+            # exact for every reference-typed spelling of the receiver --
+            # and it is what makes the fold a recompilability fix for those
+            # receivers rather than a new defect.
+            text = '((UnityEngine.Object)%s)' % rt
+        elif re.match(r'^[\w.]+$', rt):
+            # A plain name / dotted chain (`this.mat`, `camera.transform`,
+            # `this`) is exactly the shape `narrow_null_edge` and the
+            # `_NULLCOND_RX` family match on. ONE explicit paren layer keeps
+            # the pair invisible to them: the consumers render the operand
+            # as-is, and the branch builder's single `strip_outer` cannot
+            # unwrap a layer that is not the outermost one.
+            text = '(%s)' % rt
+        else:
+            # `base`, a member access or a call/cast expression all carry a
+            # metadata-spelled UnityEngine.Object descendant type, so the
+            # plain null test already binds to Object.op_Equality; call text
+            # is already parenthesised by `_recv_fold`, which shields it.
+            text = _recv_fold(rt)
+        # Re-count the rendering this fold replaces, so the binder freezes
+        # the field read exactly as the fold-off pass would (a sibling
+        # `*_Injected` argument keeps reading its temp instead of re-reading
+        # the field). `_note_use` reads per-pass state that a
+        # `Lifter.__new__`-built instance -- the unit stubs, and ~80 in-tree
+        # tests -- does not have, so supply the defaults rather than
+        # duck-typing around the call.
+        d = self.__dict__
+        d.setdefault('dry', False)
+        d.setdefault('_copying', False)
+        d.setdefault('_cur_ip', None)
+        d.setdefault('out', [])
+        self._note_use(lhs)
+        return (Expr(text, None, 'obj'), Expr('null', None, 'null'))
+
+    def _unity_null_fold(self, insns, ins):
+        """Fold the fake-null equality tests to `X == null` / `X != null`.
+
+        The operator is chosen by the CONSUMING instruction, not by the
+        CMP/TEST that formed the operands, so the fold is only applied when
+        that consumer is provably an equality: the immediately following
+        JE/JNE, SETE/SETNE or CMOVE/CMOVNE in the same block. A raw-pointer
+        order, parity or sign reader keeps today's text, and a compare with
+        no adjacent consumer (end of block) declines because nothing there
+        proves which operator will read the pair.
+        """
+        fl = self.flags
+        if not fl:
+            return
+        nxt = _next_in_block(insns, ins)
+        if nxt is None:
+            return
+        mn = nxt.mnemonic
+        if nxt.flow_control == FlowControl.CONDITIONAL_BRANCH:
+            if mn not in self._UNITY_NULL_JCC:
+                return
+        elif mn not in self._UNITY_NULL_SET and mn not in self._UNITY_NULL_CMOV:
+            return
+        pair = self._unity_null_operands(fl[0], fl[1])
+        if pair is not None:
+            self.flags = pair
+
     def _lane_value(self, origin, offset, expected):
         """A modeled SIMD lane must be spellable as a binary operand.
 
@@ -1416,6 +1621,7 @@ class _InsnMixin:
                             be = self._packed_subfield(be, 0, w)
                     self.flags = (a, be)
                     self._note_cast_narrow(ins, be)
+                self._unity_null_fold(insns, ins)
                 return
             a = self.reg(reg_name(ins.op0_register)) if A(0) == OpKind.REGISTER else None
             if A(1) in IMM_OPS:
@@ -1448,6 +1654,7 @@ class _InsnMixin:
                 self.flags = (a, be or Expr('0', None, 'int'))
                 self._cmp_width = narrow_cmp_width(ins)
                 self._cmp_next_ip = ins.next_ip
+            self._unity_null_fold(insns, ins)
             return
         if mn in (Mnemonic.SETA, Mnemonic.SETAE, Mnemonic.SETB, Mnemonic.SETBE, Mnemonic.SETG,
                   Mnemonic.SETGE, Mnemonic.SETL, Mnemonic.SETLE, Mnemonic.SETE, Mnemonic.SETNE):

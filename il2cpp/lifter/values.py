@@ -2,10 +2,32 @@ from il2cpp.prelude import *  # noqa: F401,F403
 from il2cpp.lifter.stackscalars import recover_stack_scalars
 from il2cpp.lifter.stackrefs import recover_stack_references
 from il2cpp.common import csharp_type_name, u64
-from il2cpp.csharp import param_modifier
+from il2cpp.csharp import FA_LITERAL, FA_STATIC, field_attrs, param_modifier
 from il2cpp.expr import Expr, _BARE_HINT_RX, _BARE_TOKEN_RX, _INT_TY, _byref_arg_render, _is_unresolved_gp, _mentions, _merge_arr_proof, _param_abi_keep, _recv_fold
 from il2cpp.text import _int_lit, disp_add, strip_outer
 from il2cpp.x64 import ARG_XMM, KLASS_ELEMENT_CLASS, KLASS_INITIALIZED, KLASS_STATIC_FIELDS, KLASS_VTABLE
+
+
+class _CachedPtrRead(Expr):
+    """A proved `UnityEngine.Object::m_CachedPtr` instance-field read.
+
+    Unity's `Object.op_Equality` is `GetCachedPtr() == IntPtr.Zero` on
+    either operand, so `X.m_CachedPtr == 0` and `X == null` are the same
+    test whenever X is a UnityEngine.Object descendant. The proof that a
+    site IS that read -- the exact metadata field row, resolved in
+    `_cached_ptr_field` -- rides the VALUE the way `_newarr` does, and the
+    receiver Expr it was read from rides with it (`_cprecv`), so the
+    consumer can print that receiver exactly once in the same position.
+
+    A subclass rather than an `Expr` flag because `Expr.__slots__` is
+    closed and every copy outside this module (`_copy_expr`, `_pointee_of`,
+    the phi merge) rebuilds a plain `Expr`: a value that is no longer
+    exactly this field read -- a temp, a merge, a stored and reloaded
+    pointer -- cannot inherit the proof, which is the decline-by-default
+    direction.
+    """
+    __slots__ = ('_cprecv',)
+
 
 class _ValuesMixin:
     def _stack_arg_texts(self, count, *, callee=False):
@@ -889,6 +911,16 @@ class _ValuesMixin:
                     if fname == 'invoke_impl' and self._delegate_invoke_method(ty) is not None:
                         fe.kind = 'delegate_impl'
                         fe.recv = base
+                    if size == 8 and not _ptr_base \
+                            and self._is_cached_ptr_read(td_idx, disp, ftype_idx):
+                        # Unity fake-null provenance: the value IS
+                        # `Object::m_CachedPtr`, so a zero test on it is a
+                        # managed null test. Text, type and kind stay
+                        # byte-identical; only a proved comparison site
+                        # (`insn._unity_null_fold`) consumes the tag.
+                        cp = _CachedPtrRead(fe.text, fe.ty, fe.kind)
+                        cp._cprecv = base
+                        fe = cp
                     self._note_auto_prop(fe, td_idx, fname)
                     return fe
                 if _vt and (disp + 0x10) in chain:
@@ -992,6 +1024,104 @@ class _ValuesMixin:
             if off == disp:
                 return td.field_start + k
         return None
+
+    # ---- Unity fake-null (`Object.m_CachedPtr`) ----------------------
+    # Identity of the row this fold proves, spelled by metadata alone: a
+    # TypeDef namespace/name and the IL2CPP type enum of `System.IntPtr`.
+    # No layout offset, no rendered field text and no assembly name is
+    # ever compared here.
+    UNITY_OBJECT_NS = 'UnityEngine'
+    UNITY_OBJECT_NAME = 'Object'
+    INTPTR_TYPE_ENUM = 0x18
+
+    def _cached_ptr_field(self):
+        """`(owner td, field row, offset, field type)` for
+        `UnityEngine.Object::m_CachedPtr`, or None.
+
+        Every step is a metadata row identity:
+          * `UnityEngine.Object` is the UNIQUE TypeDef row whose namespace
+            is `UnityEngine` and whose name is `Object` (the same
+            unique-or-decline shape `_system_object_td` uses). A second
+            candidate row, or none, declines.
+          * that row's instance fields -- statics and literals excluded by
+            the same `field_attrs` gate `instance_field_chain` uses -- must
+            be exactly ONE: Unity's managed `Object` has no other instance
+            storage, so a second one means the row is not the one this fold
+            can prove.
+          * that field must be typed `System.IntPtr`, the value
+            `GetCachedPtr()` returns and `op_Equality` compares against
+            `IntPtr.Zero`.
+        The TypeDef scan is memoized per Lifter; the field row is
+        re-derived on every read, so metadata mutated in place (a retyped
+        field, a renamed row -- exactly what the negative tests do) declines
+        instead of hiding behind a stale answer.
+        """
+        owner = self.__dict__.get('_cp_owner', -1)
+        if owner == -1:
+            hits = [i for i, td in enumerate(self.meta.typedefs)
+                    if td.namespace == self.UNITY_OBJECT_NS
+                    and td.name == self.UNITY_OBJECT_NAME]
+            owner = hits[0] if len(hits) == 1 else None
+            self.__dict__['_cp_owner'] = owner
+        if owner is None:
+            return None
+        return self._cached_ptr_row(owner)
+
+    def _cached_ptr_row(self, owner):
+        """The owner's unique IntPtr instance-field row, or None."""
+        tds = self.meta.typedefs
+        if not (0 <= owner < len(tds)):
+            return None
+        td = tds[owner]
+        if td.namespace != self.UNITY_OBJECT_NS or td.name != self.UNITY_OBJECT_NAME:
+            # the row this Lifter proved no longer exists: re-scan next read
+            self.__dict__['_cp_owner'] = -1
+            return None
+        offs = None
+        try:
+            offs = self.il.field_offsets[owner]
+        except (IndexError, KeyError, TypeError):
+            offs = None
+        if not offs or td.is_valuetype:
+            return None
+        hits = []
+        for k in range(td.field_count):
+            fi = td.field_start + k
+            if k >= len(offs) or not (0 <= fi < len(self.meta.fields)):
+                return None
+            f = self.meta.fields[fi]
+            if field_attrs(self.il, f) & (FA_STATIC | FA_LITERAL):
+                continue
+            hits.append((fi, offs[k], f.type))
+        if len(hits) != 1:
+            return None
+        fi, off, ti = hits[0]
+        ty = self.il.types[ti] if 0 <= ti < len(self.il.types) else None
+        if ty is None or self.il._type_enum(ty) != self.INTPTR_TYPE_ENUM \
+                or self.il.type_name(ty) != 'System.IntPtr':
+            return None
+        return (owner, fi, off, ti)
+
+    def _is_cached_ptr_read(self, td_idx, disp, ftype_idx):
+        """Is `td_idx[disp]` exactly the `UnityEngine.Object::m_CachedPtr` row?
+
+        Three independent metadata facts must agree: the offset is that
+        field's own layout offset, the resolved field type row is that
+        field's own type row, and the receiver's TypeDef chain contains the
+        owner TypeDef -- i.e. the receiver is a UnityEngine.Object
+        descendant, which is what makes the managed null test equivalent
+        (op_Equality compares either operand's GetCachedPtr()). An offset
+        that happens to match on an unrelated type (.m_CachedPtr lives at
+        the first instance slot, 0x10, which EVERY class field can use)
+        fails the descendant and type-row checks.
+        """
+        u = self._cached_ptr_field()
+        if u is None or td_idx is None:
+            return False
+        if disp != u[2] or ftype_idx != u[3]:
+            return False
+        bases = self.il.base_chain_tds(td_idx)
+        return bool(bases) and u[0] in bases
 
     def _elem_type(self, ty):
         """Element type of an szarray/multidim type tuple."""
