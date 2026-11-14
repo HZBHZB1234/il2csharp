@@ -535,3 +535,108 @@ def test_a_non_comparison_consumer_leaves_the_value_intact():
     _fold(lift, tagged, Expr('0', None, 'int'), 'JA')
     assert tagged.text == 'x.m_CachedPtr'
     assert tagged.ty == CP_TY
+
+
+# ============================ 7. the PROOF CHANNEL (r5-4, replaces the shield)
+
+
+def test_the_fold_marks_the_comparison_operand_with_the_proof():
+    # The round-2 paren shield is gone; the proof now rides the operand as a
+    # `_UnityNullOperand` carrying the receiver, so `narrow_null_edge` can
+    # skip a PROVED comparison by provenance instead of by spelling. Delete
+    # the marker and this test goes red -- it is the channel's only portable
+    # guard on the lifter side.
+    from il2cpp.lifter.insn import _UnityNullOperand
+    lift = _stub()
+    got = _fold(lift, _tagged('this.mat'), Expr('0', None, 'int'), 'JE')
+    assert isinstance(got[0], _UnityNullOperand), type(got[0]).__name__
+    assert getattr(got[0], '_unull_recv', None) is not None
+    assert got[0]._unull_recv.text == 'this.mat'
+    assert got[1].text == 'null'
+
+
+def test_the_shield_is_gone_and_the_spelling_is_the_source_truth():
+    # No fold-introduced `if ((X)) == null` layer may remain: the plain
+    # receiver is spelled exactly as the source wrote it.
+    # (operand text, condition text after the branch builder's strip_outer)
+    for recv, op_text, cond_text in (
+            ('this.mat', 'this.mat', 'this.mat == null'),
+            ('camera.transform', 'camera.transform', 'camera.transform == null'),
+            ('this', 'this', 'this == null'),
+            ('obj5', '((UnityEngine.Object)obj5)',
+             '(UnityEngine.Object)obj5 == null')):
+        got = _fold(_stub(), _tagged(recv), Expr('0', None, 'int'), 'JE')
+        assert got[0].text == op_text, (recv, got[0].text)
+        cond = _jcc_condition(got)
+        assert cond == cond_text, (recv, cond)
+        assert '(' + op_text + ')' not in cond, (recv, cond)
+
+
+def test_the_proof_marker_dies_on_every_plain_expr_rebuild():
+    # The same lifetime discipline that makes the `_CachedPtrRead` proof
+    # sound: a rebuilt plain Expr must not carry the marker, so no copy,
+    # merge, fragment or stack round trip can suppress a rewrite.
+    from il2cpp.lifter.insn import _UnityNullOperand
+    lift = _stub()
+    got = _fold(lift, _tagged('x'), Expr('0', None, 'int'), 'JE')
+    marker = got[0]
+    assert getattr(marker, '_unull_recv', None) is not None
+    for rebuilt in (Expr(marker.text, marker.ty, marker.kind),):
+        assert not hasattr(rebuilt, '_unull_recv')
+    copy = Lifter._copy_expr(marker)
+    assert not hasattr(copy, '_unull_recv')
+
+
+def test_a_plain_expr_operand_is_never_recorded_as_proved():
+    # The dec-layer hook keys on the marker, not on the text: an operand pair
+    # that merely SPELLS `this.mat == null` carries no proof.
+    lift = _stub()
+    lift.flags = (Expr('this.mat', None, 'obj'), Expr('null', None, 'null'))
+    got = _fold(lift, lift.flags[0], lift.flags[1], 'JE')
+    assert not hasattr(got[0], '_unull_recv')
+
+
+def _fake_ins(kind, op0=None, mnemonic=None):
+    from types import SimpleNamespace as NS
+    from iced_x86 import FlowControl, Mnemonic, OpKind, Register
+    class _I:
+        pass
+    ins = _I()
+    ins.flow_control = FlowControl.CALL if kind == 'call' else FlowControl.NEXT
+    ins.op_count = 1 if op0 is not None else 0
+    ins.mnemonic = mnemonic if mnemonic is not None else Mnemonic.NOP
+    reg = {'RCX': Register.RCX, 'RDX': Register.RDX, 'XMM0': Register.XMM0,
+           'RBX': Register.RBX, 'RDI': Register.RDI}.get(op0)
+    ins.op0_register = reg if reg is not None else Register.NONE
+
+    def op_kind(i):
+        return OpKind.REGISTER if (i == 0 and op0 is not None) else OpKind.NONE
+    ins.op_kind = op_kind
+    return ins
+
+
+def test_may_narrow_null_edge_vetoes_only_unrewritten_abi_argument_registers():
+    # The guard's truth table (round-3 channel, `dec/analyze.py`). It is
+    # deliberately narrow: only an ABI argument register of an in-block call
+    # that the block does not rewrite first is vetoed.
+    from types import SimpleNamespace as NS
+    from iced_x86 import Mnemonic
+    from il2cpp.dec.analyze import _AnalyzeMixin
+    may = _AnalyzeMixin._may_narrow_null_edge
+
+    def blk(*insns):
+        return NS(insns=list(insns))
+
+    call = _fake_ins('call')
+    # 1. a non-argument register is always narrowed
+    assert may(None, blk(call), 'RBX') is True
+    # 2. no call in the block: nothing observes the argument
+    assert may(None, blk(_fake_ins('nop', 'RCX', Mnemonic.MOV)), 'RCX') is True
+    # 3. call in the block and the register is not rewritten first -> veto
+    assert may(None, blk(_fake_ins('nop', 'RDX', Mnemonic.MOV), call), 'RCX') is False
+    # 4. the block rewrites the register before the call -> narrow (the 0 is
+    #    then the honest spelling of the value the callee builds from)
+    assert may(None, blk(_fake_ins('nop', 'RCX', Mnemonic.MOV), call), 'RCX') is True
+    # 5. CMP/TEST/PUSH read the register but do not rewrite it
+    for mn in (Mnemonic.CMP, Mnemonic.TEST, Mnemonic.PUSH):
+        assert may(None, blk(_fake_ins('nop', 'RCX', mn), call), 'RCX') is False, mn

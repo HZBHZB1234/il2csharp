@@ -130,6 +130,28 @@ def _top_loose_op(t):
     return False
 
 
+class _UnityNullOperand(Expr):
+    """The left operand of a comparison the fake-null fold PROVED.
+
+    `X.m_CachedPtr == 0` renders as `X == null` with X the receiver, because
+    `UnityEngine.Object.op_Equality` compares exactly that cached pointer.
+    The proof (the `_CachedPtrRead` metadata row identity) lives on the
+    value; this marker carries it one step further -- onto the REWRITTEN
+    comparison -- so a consumer of the rendered condition can tell a proved
+    fake-null test from a text pattern it merely guessed at, without
+    matching any spelling.
+
+    How it travels: `dec/analyze.py:_analyze`'s conditional-branch handler
+    sees the marker on the operand pair and records a per-block fact
+    (`Block._cond_fold_proved`), which `narrow_null_edge` consults INSTEAD
+    of its `X == null` regex. `_restored_pair` re-creates the same class
+    when the pair is carried into a successor block, so the proof survives
+    re-rendering; every other `Expr(...)` copy site rebuilds a plain `Expr`
+    and therefore drops it, which is the decline-by-default direction.
+    """
+    __slots__ = ('_unull_recv',)
+
+
 class _InsnMixin:
     # The consumers whose operator is an EQUALITY: only these may render a
     # fake-null operand pair (`_unity_null_operands`). A `<`/`>`/parity/sign
@@ -173,13 +195,16 @@ class _InsnMixin:
             temp and re-spell a sibling call's argument. `_note_use(lhs)`
             re-counts the rendering this fold replaces, keeping the binding
             decision -- and every sibling statement -- byte-identical.
-          * the CONDITION TEXT. Passes downstream key on `NAME == null`
-            (`dec/analyze.py:narrow_null_edge` rewrites every register
-            holding NAME to `0` on the null edge, which is what put a bogus
-            `0` in 4.4k `ThrowNullReferenceException(...)` arguments). A
-            plain/dotted receiver therefore keeps ONE paren layer that the
-            consumer's single `strip_outer` cannot remove, so no text-keyed
-            pass recognises it as the compared name.
+          * the CONDITION TEXT. A downstream pass used to key on
+            `NAME == null` by regex (`dec/analyze.py:narrow_null_edge`) and
+            rewrite every register holding NAME to `0` on the null edge,
+            which put a bogus `0` in 4.4k `ThrowNullReferenceException`
+            arguments. The pair now carries the PROOF instead of an
+            armoured spelling: the returned operand is a
+            `_UnityNullOperand` holding the proved receiver, the branch
+            handler records that as a per-block fact, and
+            `narrow_null_edge` skips a proved comparison by provenance.
+            The rendered text stays the source-truthful `X == null`.
         """
         if lhs is None or rhs is None:
             return None
@@ -219,19 +244,12 @@ class _InsnMixin:
             # and it is what makes the fold a recompilability fix for those
             # receivers rather than a new defect.
             text = '((UnityEngine.Object)%s)' % rt
-        elif re.match(r'^[\w.]+$', rt):
-            # A plain name / dotted chain (`this.mat`, `camera.transform`,
-            # `this`) is exactly the shape `narrow_null_edge` and the
-            # `_NULLCOND_RX` family match on. ONE explicit paren layer keeps
-            # the pair invisible to them: the consumers render the operand
-            # as-is, and the branch builder's single `strip_outer` cannot
-            # unwrap a layer that is not the outermost one.
-            text = '(%s)' % rt
         else:
-            # `base`, a member access or a call/cast expression all carry a
-            # metadata-spelled UnityEngine.Object descendant type, so the
-            # plain null test already binds to Object.op_Equality; call text
-            # is already parenthesised by `_recv_fold`, which shields it.
+            # `this`, `base`, a member access or a call/cast expression all
+            # carry a metadata-spelled UnityEngine.Object descendant type, so
+            # the plain null test already binds to Object.op_Equality; call
+            # text is already parenthesised by `_recv_fold`, and a bare
+            # name / dotted chain needs no parens inside `X == null`.
             text = _recv_fold(rt)
         # Re-count the rendering this fold replaces, so the binder freezes
         # the field read exactly as the fold-off pass would (a sibling
@@ -246,7 +264,12 @@ class _InsnMixin:
         d.setdefault('_cur_ip', None)
         d.setdefault('out', [])
         self._note_use(lhs)
-        return (Expr(text, None, 'obj'), Expr('null', None, 'null'))
+        # The comparison itself carries the proof (see `_UnityNullOperand`):
+        # the branch handler records it per block and `narrow_null_edge`
+        # skips a proved comparison by provenance, not by its spelling.
+        op = _UnityNullOperand(text, None, 'obj')
+        op._unull_recv = recv
+        return (op, Expr('null', None, 'null'))
 
     def _unity_null_fold(self, insns, ins):
         """Fold the fake-null equality tests to `X == null` / `X != null`.

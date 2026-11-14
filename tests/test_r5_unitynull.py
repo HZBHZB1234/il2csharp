@@ -29,6 +29,7 @@ import pytest
 
 from il2cpp import Expr, Lifter
 from il2cpp.expr import _recv_fold
+from il2cpp.lifter.insn import _UnityNullOperand
 from il2cpp.lifter.values import _CachedPtrRead
 
 # IL2CPP type tuples: System.IntPtr, a static IntPtr (field attr 0x10 in the
@@ -222,10 +223,10 @@ _PLAIN_NULL_RX = re.compile(r'([\w.]+) (==|!=) null')
 
 
 @pytest.mark.parametrize('rhs_text,consumer,op,expected', [
-    ('0', 'JNE', '!=', '(this.mat) != null'),
-    ('0', 'JE', '==', '(this.mat) == null'),
-    ('null', 'JE', '==', '(this.mat) == null'),
-    ('null', 'JNE', '!=', '(this.mat) != null'),
+    ('0', 'JNE', '!=', 'this.mat != null'),
+    ('0', 'JE', '==', 'this.mat == null'),
+    ('null', 'JE', '==', 'this.mat == null'),
+    ('null', 'JNE', '!=', 'this.mat != null'),
 ])
 def test_four_fold_forms(rhs_text, consumer, op, expected):
     lift = _stub()
@@ -240,23 +241,50 @@ def test_equality_consumers_fold(consumer, op):
     lift = _stub()
     got = _compare_text(lift, _tagged('this.mat.m_CachedPtr', 'this.mat'),
                         Expr('0', None, 'int'), _mn(consumer), op)
-    assert got == '(this.mat) %s null' % op
+    assert got == 'this.mat %s null' % op
 
 
 @pytest.mark.parametrize('recv', ['this.mat', 'this', 'camera.transform'])
-def test_fold_text_is_shielded_from_the_null_edge_passes(recv):
-    """F1: `narrow_null_edge` rewrites every register holding the compared
-    NAME to `0` on the null edge, which put a bogus `0` in 4.4k
-    `ThrowNullReferenceException(...)` arguments. The one paren layer keeps
-    the rewritten pair out of every text-keyed pass while the consumer
-    still renders `(X) == null`, which parses identically."""
+def test_the_fold_carries_its_proof_instead_of_armouring_the_text(recv):
+    """The paren shield is retired. The rendered condition is the
+    source-truthful `X == null` -- exactly the text `narrow_null_edge`'s
+    regex matches -- and the protection is the PROOF on the operand value: a
+    `_UnityNullOperand` holding the metadata-proved receiver, which the
+    branch handler turns into a per-block fact the pass consults by
+    provenance."""
     lift = _stub()
     pair = _folded(lift, _tagged(recv + '.m_CachedPtr', recv),
                    Expr('0', None, 'int'), _mn('JE'))
     cond = '%s == %s' % (pair[0].text, pair[1].text)   # the analyze cond
-    assert cond == '(%s) == null' % recv
-    assert _PLAIN_NULL_RX.fullmatch(cond) is None      # narrow_null_edge
-    assert re.fullmatch(r'([\w.]+) != null', cond) is None   # _NULLCOND_RX
+    assert cond == '%s == null' % recv                 # no shield, no parens
+    # ... which is deliberately the shape the text pass WOULD match, so the
+    # proof has to travel with the value instead of hiding in the spelling.
+    assert _PLAIN_NULL_RX.fullmatch(cond) is not None
+    assert isinstance(pair[0], _UnityNullOperand)
+    assert pair[0]._unull_recv is not None
+    assert pair[0]._unull_recv.text.strip() == recv
+
+
+def test_the_proof_does_not_survive_a_plain_copy():
+    lift = _stub()
+    pair = _folded(lift, _tagged('this.mat.m_CachedPtr', 'this.mat'),
+                   Expr('0', None, 'int'), _mn('JE'))
+    copy = Lifter._copy_expr(pair[0])
+    assert type(copy) is Expr
+    assert not isinstance(copy, _UnityNullOperand)
+    assert getattr(copy, '_unull_recv', None) is None
+
+
+def test_a_carried_pair_recreates_the_marker():
+    """`_restored_pair` rebuilds the operand class rather than a plain
+    `Expr`, so a carried pair still tells the pass it was proved."""
+    mark = _UnityNullOperand('this.mat', None, 'obj')
+    mark._unull_recv = Expr('this.mat', None, 'obj')
+    carried = type(mark)(mark.text, mark.ty, mark.kind)
+    carried._unull_recv = mark._unull_recv
+    assert isinstance(carried, _UnityNullOperand)
+    assert carried.text == 'this.mat'
+    assert carried._unull_recv is mark._unull_recv
 
 
 def test_fold_recounts_the_rendering_it_replaces():
@@ -315,11 +343,11 @@ def test_already_parenthesised_receiver_keeps_its_parens():
         lhs.text == pair[0].text + '.m_CachedPtr'
 
 
-def test_plain_receiver_gets_the_shield_layer():
+def test_plain_receiver_needs_no_parens():
     lift = _stub()
     pair = _folded(lift, _tagged('this.mat.m_CachedPtr', 'this.mat'),
                    Expr('0', None, 'int'), _mn('JE'))
-    assert pair[0].text == '(this.mat)'
+    assert pair[0].text == 'this.mat'
 
 
 @pytest.mark.parametrize('recv', ['obj29', 'num1', '(obj29)', '((num6))'])
@@ -363,9 +391,8 @@ def test_typed_receiver_folds(recv):
     pair = _folded(lift, lhs, Expr('0', None, 'int'), _mn('JE'))
     assert pair[1].text == 'null'
     # the receiver appears exactly once, and keeps the spelling the field
-    # read gave it (plus the shield layer when it is a plain/dotted name)
-    assert pair[0].text.replace('(', '').replace(')', '') == \
-        _recv_fold(recv).replace('(', '').replace(')', '')
+    # read gave it (no shield layer any more: the proof rides the value)
+    assert pair[0].text == _recv_fold(recv)
 
 
 @pytest.mark.parametrize('recv', ['a && b', 'a || b', 'a ?? b',
@@ -498,3 +525,61 @@ def test_field_expr_declines_after_the_row_is_retyped():
     assert isinstance(lift._field_expr(base, CP_OFFSET, 8), _CachedPtrRead)
     lift.meta.fields[CP_FIELD_ROW].type = INT_TI
     assert not isinstance(lift._field_expr(base, CP_OFFSET, 8), _CachedPtrRead)
+
+
+# ------------------------------------ what narrow_null_edge may rewrite
+
+
+def _call_ins(ip=0x2000):
+    from iced_x86 import FlowControl
+    return NS(ip=ip, mnemonic=_mn('CALL'), flow_control=FlowControl.CALL)
+
+
+def _mov_ins(reg_name_, ip=0x1000):
+    """A write to one GPR (`mov <reg>, src`), as iced reports it."""
+    from iced_x86 import OpKind, Register
+    return NS(ip=ip, mnemonic=_mn('MOV'), flow_control=0, op_count=2,
+              op_kind=lambda k: OpKind.REGISTER if k == 0 else OpKind.REGISTER,
+              op0_register=getattr(Register, reg_name_))
+
+
+def _may_narrow(insns, reg):
+    from il2cpp import Decompiler
+    dec = Decompiler.__new__(Decompiler)
+    return dec._may_narrow_null_edge(NS(insns=insns), reg)
+
+
+def test_a_live_call_argument_register_is_never_narrowed():
+    """The pre-existing class: a guard helper's argument register is the
+    object the edge proved null, and the text-driven narrow printed
+    `ThrowNullReferenceException(0)`. No in-block write to the register, so
+    the call sees exactly the value being narrowed."""
+    insns = [_ins(0x1000, _mn('MOV')), _call_ins()]
+    for reg in ('RCX', 'RDX', 'R8', 'R9', 'XMM0', 'XMM3'):
+        assert _may_narrow(insns, reg) is False, reg
+
+
+def test_a_register_the_block_rewrites_is_still_narrowable():
+    """`mov rcx, rbx; call f` -- the narrowed copy is not the argument any
+    more, and `0` is the honest spelling of the null edge there."""
+    insns = [_mov_ins('RCX'), _call_ins()]
+    assert _may_narrow(insns, 'RCX') is True
+    assert _may_narrow(insns, 'RDX') is False     # untouched, still an arg
+
+
+def test_a_non_argument_register_is_still_narrowable():
+    insns = [_ins(0x1000, _mn('MOV')), _call_ins()]
+    for reg in ('RAX', 'RBX', 'RSI', 'RDI', 'XMM5'):
+        assert _may_narrow(insns, reg) is True, reg
+
+
+def test_without_a_call_every_register_is_narrowable():
+    insns = [_ins(0x1000, _mn('MOV')), _ins(0x1004, _mn('CMP'))]
+    for reg in ('RCX', 'RDX', 'R8', 'R9', 'XMM0'):
+        assert _may_narrow(insns, reg) is True, reg
+
+
+def test_an_indirect_call_also_protects_its_argument_registers():
+    from iced_x86 import FlowControl
+    insns = [NS(ip=0x2000, mnemonic=_mn('JMP'), flow_control=FlowControl.INDIRECT_CALL)]
+    assert _may_narrow(insns, 'RCX') is False

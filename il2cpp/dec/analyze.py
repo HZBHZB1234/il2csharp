@@ -4,13 +4,50 @@ from il2cpp.common import csharp_type_name
 from il2cpp.expr import Expr, _BARE_TOKEN_RX, _R8_TY, _mentions, _merge_arr_proof, _recv_fold, _recv_shaped
 from il2cpp.expr import _tile_proof_for as _dry_tile_proof
 from il2cpp.text import imm_of, reg_name
-from il2cpp.x64 import ARG_REGS, GPRS, flag_cond, narrow_unsigned_cmp
+from il2cpp.x64 import ARG_REGS, ARG_XMM, GPRS, flag_cond, narrow_unsigned_cmp
 from il2cpp.dec.stackframe import prove_block_entry_rsp
 from il2cpp.lifter.leafreturns import (
     recover_leaf_struct_return, recover_leaf_struct_zero_return,
 )
 
 class _AnalyzeMixin:
+    def _may_narrow_null_edge(self, b, reg) -> bool:
+        """May `narrow_null_edge` rewrite register `reg` to `0` here?
+
+        No when one of this block's calls consumes the register AS AN
+        ARGUMENT. The value being narrowed is the OBJECT REFERENCE a
+        null-guard helper reports (`ThrowNullReferenceException(X)`,
+        `ThrowArgumentNullException(X, name)`): the helpers throw
+        unconditionally, but the argument is the only record of which object
+        was checked, and rewriting it printed `ThrowNullReferenceException(0)`
+        in the baseline tree.
+
+        Direct calls read their arguments implicitly on Win64, so the
+        registers are decided by the ABI (`ARG_REGS` / `ARG_XMM`), not by the
+        instruction operands. The value must still be the one the call sees:
+        if the block writes the register first (the usual `mov rcx, rbx`
+        setup), the narrowed copy is not an argument any more -- narrowing it
+        is what the callee's argument is built from, and the pass's `0` is
+        the honest spelling of the null edge there.
+        """
+        if reg not in ARG_REGS and reg not in ARG_XMM:
+            return True
+        if not any(ins.flow_control in (FlowControl.CALL,
+                                        FlowControl.INDIRECT_CALL)
+                   for ins in b.insns):
+            return True
+        for ins in b.insns:
+            if ins.flow_control in (FlowControl.CALL,
+                                    FlowControl.INDIRECT_CALL):
+                continue
+            if getattr(ins, 'op_count', 0) >= 1 \
+                    and ins.op_kind(0) == OpKind.REGISTER \
+                    and reg_name(ins.op0_register) == reg \
+                    and getattr(ins, 'mnemonic', None) not in (
+                        Mnemonic.CMP, Mnemonic.TEST, Mnemonic.PUSH):
+                return True           # the register is rewritten in-block
+        return False
+
     def _analyze(self, m, td, blocks, bmap):
         L = self.L
         # Native CFG entry coordinates, never the offset left by the previous
@@ -68,6 +105,11 @@ class _AnalyzeMixin:
                 return (lt, rt)
             return None
 
+        # Blocks whose rendered jcc comparison is a PROVED fake-null fold
+        # (see the branch handler). Per-method, so a block id is a stable
+        # key; `Block` is slotted, so the fact lives here rather than on it.
+        _fold_proved_bids = set()
+
         def narrow_null_edge(b, preds):
             # Only a single incoming machine equality edge proves a value
             # is zero here. Do not infer facts from overloaded managed ==.
@@ -75,6 +117,20 @@ class _AnalyzeMixin:
                 return
             pred = preds[0]
             if not pred.term or pred.term[0] != 'jcc':
+                return
+            if pred.bid in _fold_proved_bids:
+                # PROOF-CARRYING SKIP. This edge's comparison is a fake-null
+                # FOLD the lifter proved: `X.m_CachedPtr` resolved to the
+                # exact `UnityEngine.Object` field row and the pair was
+                # rendered as the truthful managed null test `X == null`.
+                # `X` there is the object REFERENCE a sibling guard call
+                # still names, and the fold already states the test -- there
+                # is nothing to re-derive from the text and nothing to
+                # narrow (rewriting X to `0` is what turned 4,428
+                # `ThrowNullReferenceException(X)` arguments into `(0)`).
+                # The fact is recorded by the branch handler from the
+                # `_UnityNullOperand` marker on the operand value, so this
+                # never depends on how the condition was spelled.
                 return
             match = re.fullmatch(r'([\w.]+) (==|!=) null', pred.cond or '')
             if match is None:
@@ -84,6 +140,8 @@ class _AnalyzeMixin:
             if b.bid == null_edge:
                 for reg, value in list(L.regs.items()):
                     if value is not None and value.text == name:
+                        if not self._may_narrow_null_edge(b, reg):
+                            continue
                         L.regs[reg] = Expr('0', None, 'int')
 
         # JP does not consume UCOMISS flags. In the exact
@@ -161,6 +219,16 @@ class _AnalyzeMixin:
                                 ((lhs, rhs), getattr(L, '_flags_mn', None))
                     lt = lhs.text if lhs else '?'
                     rt = rhs.text if rhs else '?'
+                    if getattr(lhs, '_unull_recv', None) is not None \
+                            and rt == 'null':
+                        # A comparison the fake-null fold PROVED (the operand
+                        # is a `_UnityNullOperand` carrying the metadata-proved
+                        # receiver): record it on the block that renders this
+                        # jcc, so `narrow_null_edge` can skip the comparison by
+                        # provenance instead of re-deriving it from the text.
+                        # Set in both passes; the fact is per block, so it
+                        # survives the condition being re-rendered.
+                        _fold_proved_bids.add(b.bid)
                     op = L.CMP_OPS.get(mn)
                     narrow = narrow_unsigned_cmp(
                         getattr(L, '_cmp_width', None)
@@ -621,8 +689,21 @@ class _AnalyzeMixin:
             # flag write) restore None.
             if not fl:
                 return None
-            return tuple((e if (e is None or _top_call(e.text))
-                          else Expr(e.text, e.ty, e.kind)) for e in fl)
+
+            def _copy(e):
+                if e is None or _top_call(e.text):
+                    return e
+                c = Expr(e.text, e.ty, e.kind)
+                rec = getattr(e, '_unull_recv', None)
+                if rec is not None:
+                    # the fake-null FOLD proof rides the operand class, not
+                    # the spelling: re-create the marker so a carried pair
+                    # still tells `narrow_null_edge` it was proved.
+                    c = type(e)(e.text, e.ty, e.kind)
+                    c._unull_recv = rec
+                return c
+
+            return tuple(_copy(e) for e in fl)
 
         for bid in rpo:
             b = blocks[bid]
