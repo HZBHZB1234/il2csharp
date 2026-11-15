@@ -1,5 +1,7 @@
 from il2cpp.prelude import *  # noqa: F401,F403
 from il2cpp.cfg import _has_arrow, _in_string
+from il2cpp.csharp import FA_LITERAL, FA_STATIC, field_attrs, safe_ident, sanitize
+from il2cpp.runtime.fields import _storage_name
 from il2cpp.stmt_text import _fix_cond_line, _rsplit_op, _split_top
 from il2cpp.text import mask_spans as _mask_spans
 
@@ -600,6 +602,501 @@ class _TextPassMixin:
             i += 1
         return ''.join(out)
 
+    # ------------------------------------------------------------------
+    # static-field spelling: `typeof(X).f` -> `X.f`
+    #
+    # `typeof(X)` is a System.Type, so `typeof(X).f` is not a static-field
+    # access at all -- it is a MISSING MEMBER on Type, a binding error the
+    # tree-sitter gate cannot see. `sugar._fold_static_addrs` mints that
+    # spelling on purpose from `typeof(X).__static_fields + N`, and the
+    # klass-chain named-slot path mints the same shape for a named static;
+    # both are one defect one layer apart, so both are rewritten here --
+    # LAST, after every pass that keys on the old spelling (`_sfblob_dedupe`
+    # blob twins, `_TYPEOF_KSTORE_RX` stores), and only where the field's
+    # metadata identity is proved.
+    _SFSPELL_TYPE_RX = re.compile(r'^[A-Za-z_][\w]*(?:\.[A-Za-z_][\w]*)*$')
+    _SFSPELL_BLOB_RX = re.compile(
+        r'typeof\(([A-Za-z_][\w.]*)\)\.__static_fields'
+        r'\s*\+\s*(0x[0-9a-fA-F]+|\d+)')
+    _SFSPELL_MEMBER_RX = re.compile(r'typeof\(([A-Za-z_][\w.]*)\)\.([A-Za-z_][\w]*)')
+    _SFSPELL_LOCAL_RX = re.compile(
+        r'(?:^|[;{}(]\s*|\bout\s+|\bref\s+|\bin\s+)'
+        r'[A-Za-z_][\w.<>,\[\]?]*(?:<[^<>()]*>)?[\[\]?]*\s+'
+        r'([A-Za-z_][\w]*)\s*(?:=|;|\bin\b|\))')
+
+    def _sf_scope_names(self, lines):
+        """Identifiers in this body that could shadow a bare type spelling.
+
+        A local/parameter of the same name as the type would turn `X.f`
+        into a member access on that value (or an error), so the rewrite
+        keeps the `typeof` spelling there. Sources, all cheap: metadata
+        parameters, the lifter/dec type maps (they are keyed by every temp
+        the body can mention), and the declaration shapes the renderer
+        itself produced.
+
+        `~80 tests build a Decompiler with __new__` (CLAUDE.md): `self.L` and
+        the per-instance maps are not always there, and a missing one is not
+        an error -- it is simply less shadowing evidence, so the caller
+        declines instead of the rewrite running half-proved.
+        """
+        names = set()
+        L = getattr(self, 'L', None)
+        if L is None:
+            return names
+        m = getattr(L, '_current_method', None)
+        try:
+            for p in L.meta.method_params(m):
+                names.add(p.name)
+                try:
+                    names.add(safe_ident(sanitize(p.name)))
+                except Exception:
+                    pass
+        except Exception:
+            pass
+        for mp in ('_var_types', 'slot_types', '_type_hints'):
+            try:
+                names.update(getattr(L, mp, {}) or {})
+            except Exception:
+                pass
+        try:
+            names.update(self._var_types or {})
+        except Exception:
+            pass
+        for ln in lines:
+            if ' ' not in ln:
+                continue
+            masked, _ = _mask_line_spans(ln, False)
+            for mm in self._SFSPELL_LOCAL_RX.finditer(masked):
+                names.add(mm.group(1))
+        names.discard('')
+        return names
+
+    @staticmethod
+    def _nm(meta, cell):
+        """The text of a metadata name cell, without assuming its shape.
+
+        Real metadata hands the same conceptual "name" over in three forms:
+        an already-decoded `str` (the Live Limbus rows), `bytes`, or a
+        string-table INDEX into `meta.getstr`. `getstr` raises on a `str`, so
+        calling it unconditionally lost every member name and left the
+        shadowing check silently empty; passing the cell through lost every
+        int-indexed table. Decode bytes, pass str through, index ints -- one
+        helper, no guessing.
+        """
+        if isinstance(cell, str):
+            return cell
+        if isinstance(cell, (bytes, bytearray)):
+            return bytes(cell).decode('utf-8', 'replace')
+        try:
+            got = meta.getstr(cell)
+        except Exception:
+            return None
+        return got if isinstance(got, str) else None
+
+    def _td_idx_unique_by_name(self, full):
+        """The ONE TypeDef whose `(namespace, name)` spells `full`, else None.
+
+        `sugar._td_idx_by_name` keeps the FIRST row for a duplicated key
+        (`setdefault`), so a spelling two rows share resolves silently to one
+        of them -- and a rewrite proved against that row could name the other
+        type's field. This map kills a duplicate key outright (None), so the
+        proof declines instead of guessing. Built once per instance: TypeDef
+        indices are binary-local (CLAUDE.md).
+        """
+        L = getattr(self, 'L', None)
+        if L is None:
+            return None
+        cache = self.__dict__.setdefault('_sf_tdname_uniq', None)
+        if cache is None:
+            cache = {}
+            try:
+                meta = L.meta
+                for i, td in enumerate(meta.typedefs):
+                    ns = self._nm(meta, td.namespace) or ''
+                    nm = self._nm(meta, td.name) or ''
+                    key = (ns, nm)
+                    cache[key] = None if key in cache else i
+            except Exception:
+                cache = {}
+            self.__dict__['_sf_tdname_uniq'] = cache
+        if '.' in full:
+            ns, nm = full.rsplit('.', 1)
+        else:
+            ns, nm = '', full
+        return cache.get((ns, nm))
+
+    def _sf_blob_field(self, ty, off):
+        """Static-field name at blob offset `off` of `ty`, or None.
+
+        Routed through the UNIQUE TypeDef so a duplicated spelling cannot
+        resolve the offset against another type's static block.
+        """
+        td = self._td_idx_unique_by_name(ty)
+        if td is None:
+            return None
+        L = getattr(self, 'L', None)
+        if L is None:
+            return None
+        try:
+            k = int(off, 16) if isinstance(off, str) and off.startswith('0x') \
+                else int(off)
+        except Exception:
+            return None
+        try:
+            ent = L.il.static_off_path(td, k)
+        except Exception:
+            return None
+        return ent[0] if ent is not None else None
+
+    def _current_td_index(self):
+        """Index of the TypeDef this body belongs to, or None.
+
+        `_setup_entry` stores the TypeDef ROW in `L._current_td` while the
+        unit stubs (and some call sites) store the INDEX; assuming either one
+        silently disabled the shadowing gate for every method (indexing
+        `typedefs` with a row raises, and the exception path returned "no
+        evidence"). Resolve both shapes here, once, and cache the identity
+        scan per instance.
+        """
+        L = getattr(self, 'L', None)
+        if L is None:
+            return None
+        cur = getattr(L, '_current_td', None)
+        if cur is None:
+            return None
+        if isinstance(cur, int):
+            return cur
+        idx = getattr(cur, 'index', None)
+        if isinstance(idx, int):
+            return idx
+        cache = self.__dict__.setdefault('_sf_td_obj_cache', {})
+        key = id(cur)
+        if key in cache:
+            return cache[key]
+        found = None
+        try:
+            for i, td in enumerate(L.meta.typedefs):
+                if td is cur:
+                    found = i
+                    break
+        except Exception:
+            found = None
+        cache[key] = found
+        return found
+
+    def _sf_member_names(self):
+        """`(names, nested_td)` for the type this body belongs to, or None.
+
+        Fields, properties, events, NESTED TYPES and METHOD names all shadow
+        a bare type spelling: `Vector3.x` inside a class that declares its own
+        `Vector3` field/property/event/nested type/method binds to that member
+        instead of to the type. `nested_td` maps a nested type's name to its
+        TypeDef row so the proof can tell "the nested type I am spelling"
+        (the intended target) from a same-named member that shadows it.
+
+        None means NO member evidence -- a bare spelling then declines
+        (decline-by-default); only a dotted spelling may proceed without it.
+        """
+        L = getattr(self, 'L', None)
+        if L is None:
+            return None
+        td_idx = self._current_td_index()
+        if td_idx is None:
+            return None
+        names = set()
+        nested = {}
+        try:
+            meta = L.meta
+            td = meta.typedefs[td_idx]
+            for k in range(td.field_count):
+                fi = td.field_start + k
+                if 0 <= fi < len(meta.fields):
+                    nm = self._nm(meta, meta.fields[fi].name)
+                    if nm:
+                        names.add(nm)
+            for k in range(getattr(td, 'property_count', 0)):
+                nm = self._nm(meta, meta.properties[td.property_start + k][0])
+                if nm:
+                    names.add(nm)
+            for k in range(getattr(td, 'event_count', 0)):
+                nm = self._nm(meta, meta.events[td.event_start + k][0])
+                if nm:
+                    names.add(nm)
+            for k in range(getattr(td, 'nested_count', 0)):
+                ni = meta.nested_types[td.nested_start + k]
+                if not (0 <= ni < len(meta.typedefs)):
+                    continue
+                nm = self._nm(meta, meta.typedefs[ni].name)
+                if nm:
+                    names.add(nm)
+                    nested.setdefault(nm, ni)
+            for k in range(getattr(td, 'method_count', 0)):
+                mi = getattr(td, 'method_start', 0) + k
+                if 0 <= mi < len(meta.methods):
+                    nm = self._nm(meta, meta.methods[mi].name)
+                    if nm:
+                        names.add(nm)
+        except Exception:
+            return None
+        return (names, nested)
+
+    def _static_field_row(self, td_idx, name):
+        """`(declaring TypeDef, FieldDef row)` of the ONE static field that
+        `td_idx` itself declares under storage name `name`, else None.
+
+        `static_off_names` -- the authority the fold resolved the offset
+        with -- lists exactly this set (td's OWN statics, literals excluded),
+        so a name it produced is a declared static field of td by
+        construction. This re-derives it from the FIELD TABLE by name, which
+        is the independent fact the re-resolution test asserts on.
+        """
+        L = getattr(self, 'L', None)
+        if L is None:
+            return None
+        il = L.il
+        meta = L.meta
+        try:
+            td = meta.typedefs[td_idx]
+        except Exception:
+            return None
+        hits = []
+        for k in range(td.field_count):
+            fi = td.field_start + k
+            if not (0 <= fi < len(meta.fields)):
+                continue
+            attrs = field_attrs(il, meta.fields[fi])
+            if not (attrs & FA_STATIC) or (attrs & FA_LITERAL):
+                continue
+            if _storage_name(il, fi) == name:
+                hits.append(fi)
+        if len(hits) != 1:
+            return None
+        return (td_idx, hits[0])
+
+    def _sf_name_hidden(self, td_idx, name):
+        """True when an ANCESTOR static also carries `name`.
+
+        C# would bind `X.name` to X's own field, but the *intended* owner is
+        then ambiguous between two static slots, and this decompiler cannot
+        prove which one the native read meant: decline.
+        """
+        L = getattr(self, 'L', None)
+        if L is None:
+            return True                  # no chain evidence: decline
+        il = L.il
+        try:
+            chain = il.base_chain_tds(td_idx) or ()
+        except Exception:
+            return True
+        for anc in chain[1:]:
+            if self._static_field_row(anc, name) is not None:
+                return True
+        return False
+
+    # Il2CppClass fields this decompiler spells through a `typeof(...)` value
+    # (`_klass_member`'s own vocabulary). Not metadata names, so they cannot
+    # be derived from the tables -- a new one can only be added deliberately.
+    _SFSPELL_KLASS_MEMBERS = frozenset((
+        'static_fields', 'initialized', 'name', 'namespace', 'typeHierarchy',
+        'typeHierarchyDepth', 'element_class', 'parent', 'byval_arg',
+        'this_arg', 'instance_size', 'natural_size', 'cast_class',
+    ))
+    # Fallback System.Type surface for a metadata set that cannot be resolved
+    # (a fixture whose mscorlib has no unique Type row). The primary gate is
+    # `_sf_type_surface()`, built FROM the metadata, so a System.Type member
+    # this list misses still declines.
+    _SFSPELL_TYPE_SURFACE = frozenset((
+        'Name', 'Namespace', 'FullName', 'Assembly', 'AssemblyQualifiedName',
+        'BaseType', 'DeclaringType', 'ReflectedType', 'UnderlyingSystemType',
+        'TypeHandle', 'GUID', 'Attributes', 'MemberType', 'Module',
+        'MetadataToken', 'TypeInitializer',
+        # shape predicates
+        'IsValueType', 'IsEnum', 'IsArray', 'IsClass', 'IsInterface',
+        'IsAbstract', 'IsSealed', 'IsPrimitive', 'IsPointer', 'IsByRef',
+        'IsNested', 'IsPublic', 'IsVisible', 'IsSerializable', 'IsSpecialName',
+        'IsImport', 'IsCOMObject', 'IsContextful', 'IsMarshalByRef',
+        'IsSecurityCritical', 'IsSecuritySafeCritical', 'IsSecurityTransparent',
+        'IsSzArray', 'IsVariableBoundArray', 'IsFunctionPointer',
+        'IsUnmanagedFunctionPointer', 'IsByRefLike', 'IsGenericParameter',
+        'IsGenericMethodParameter', 'IsGenericTypeParameter',
+        'IsConstructedGenericType', 'IsGenericType',
+        'IsGenericTypeDefinition', 'IsLayoutSequential', 'IsExplicitLayout',
+        'IsAnsiClass', 'IsUnicodeClass', 'IsAutoClass', 'IsNotPublic',
+        'IsNestedPublic', 'IsNestedPrivate', 'IsNestedFamily',
+        'IsNestedAssembly', 'IsNestedFamANDAssem', 'IsNestedFamORAssem',
+        'HasElementType',
+        # queries / reflection
+        'IsAssignableFrom', 'IsSubclassOf', 'GetField', 'GetFields',
+        'GetMethod', 'GetMethods', 'GetProperty', 'GetProperties',
+        'GetMember', 'GetMembers', 'GetDefaultMembers', 'FindMembers',
+        'GetNestedType', 'GetNestedTypes', 'GetConstructor',
+        'GetConstructors', 'GetCustomAttributes', 'GetCustomAttribute',
+        'GetInterfaces', 'GetInterface', 'GetInterfaceMap', 'GetEvent',
+        'GetEvents', 'GetElementType', 'GetArrayRank', 'GetGenericArguments',
+        'GetGenericTypeDefinition', 'GetEnumName', 'GetEnumNames',
+        'GetEnumValues', 'GetEnumUnderlyingType', 'GetTypeCode',
+        'GetTypeFromHandle', 'GetPseudoCustomAttributes',
+        'MakeArrayType', 'MakeGenericType', 'MakePointerType', 'MakeByRefType',
+        'InvokeMember', 'ToString', 'GetType', 'Equals', 'GetHashCode',
+    ))
+
+    def _sf_type_surface(self):
+        """`System.Type`'s own member names, read FROM the metadata.
+
+        The deny side of the member shape must not be a hand-maintained list:
+        a `System.Type` member the list misses could be rewritten when the
+        spelled type happens to declare a static field with that name. So the
+        set is derived from the unique `System.Type` TypeDef (property names
+        with the `get_`/`set_` prefix stripped, its methods, its fields), and
+        unioned with the emitter's own klass vocabulary. A metadata row that
+        appears later can only make this set LARGER, i.e. the pass decline
+        more -- never less.
+        """
+        cache = self.__dict__.setdefault('_sf_type_surface_cache', None)
+        if cache is not None:
+            return cache
+        out = set(self._SFSPELL_KLASS_MEMBERS)
+        out.update(self._SFSPELL_TYPE_SURFACE)
+        L = getattr(self, 'L', None)
+        if L is not None:
+            try:
+                meta = L.meta
+                td_idx = self._td_idx_unique_by_name('System.Type')
+                if td_idx is not None:
+                    td = meta.typedefs[td_idx]
+                    for k in range(getattr(td, 'property_count', 0)):
+                        row = meta.properties[td.property_start + k]
+                        nm = self._nm(meta, row[0])
+                        if nm:
+                            out.add(re.sub(r'^(?:get|set)_', '', nm))
+                    for k in range(getattr(td, 'method_count', 0)):
+                        mi = getattr(td, 'method_start', 0) + k
+                        if 0 <= mi < len(meta.methods):
+                            nm = self._nm(meta, meta.methods[mi].name)
+                            if nm:
+                                out.add(re.sub(r'^(?:get|set)_', '', nm))
+                    for k in range(getattr(td, 'field_count', 0)):
+                        fi = td.field_start + k
+                        if 0 <= fi < len(meta.fields):
+                            nm = self._nm(meta, meta.fields[fi].name)
+                            if nm:
+                                out.add(nm)
+            except Exception:
+                pass
+        cache = frozenset(out)
+        self.__dict__['_sf_type_surface_cache'] = cache
+        return cache
+
+    def _sf_proof(self, ty, member, off, scope, members):
+        """`(type text, field name)` for a provable `X.field`, else None.
+
+        Every clause is decline-by-default and every clause is required:
+          1. `X` is a closed, nameable spelling (no `<...>` instantiation, no
+             `__`-mangled display-class segment) that resolves to exactly ONE
+             TypeDef (`_td_idx_unique_by_name`, duplicate names decline);
+          2. the member is not `System.Type`/Il2CppClass surface (deny set
+             derived from the metadata, see `_sf_type_surface`);
+          3. the member is the ONE static, non-literal FieldDef that row
+             declares under that storage name (`_static_field_row`, re-derived
+             from the FIELD TABLE), and no ancestor static hides it;
+          4. no local/parameter shadows the first segment, and -- for a BARE
+             spelling -- no field/property/event/nested-type/method of the
+             enclosing type carries that name, unless that member IS the
+             nested TypeDef being spelled. `members is None` means the member
+             table could not be built at all: a bare spelling then DECLINES
+             (no evidence is not the same as no shadowing).
+        """
+        L = getattr(self, 'L', None)
+        if L is None:
+            return None                  # bare mixin instance: decline
+        if not isinstance(ty, str) or not self._SFSPELL_TYPE_RX.match(ty):
+            return None                  # generic/instantiated/unnameable
+        segs = ty.split('.')
+        if any(seg.startswith('__') for seg in segs):
+            return None                  # `__c`-style display classes
+        surface = self._sf_type_surface()
+        if member is not None and member in surface:
+            return None                  # Type API / klass member, never a field
+        td = self._td_idx_unique_by_name(ty)
+        if td is None:
+            return None                  # no unique TypeDef for this spelling
+        try:
+            tdrow = L.meta.typedefs[td]
+        except Exception:
+            return None
+        tdnm = self._nm(L.meta, tdrow.name) or ''
+        if tdnm.startswith('<') or tdnm.startswith('__'):
+            return None
+        name = member
+        if name is None:
+            name = self._sf_blob_field(ty, off)
+            if not name or '.' in name:
+                return None              # inner value-type component: decline
+        if self._static_field_row(td, name) is None:
+            return None                  # not a static FieldDef of X
+        if self._sf_name_hidden(td, name):
+            return None                  # ambiguous owner (hidden ancestor)
+        if segs[0] in scope:
+            return None                  # shadowed by a local/parameter
+        if len(segs) == 1:
+            if members is None:
+                return None              # no member evidence: decline
+            names, nested = members
+            if segs[0] in names and nested.get(segs[0]) != td:
+                return None              # shadowed by a member of this type
+        return (ty, name)
+
+    def _sf_rewrite_line(self, ln, masked, scope, members):
+        edits = []
+        for m in self._SFSPELL_BLOB_RX.finditer(masked):
+            proof = self._sf_proof(m.group(1), None, m.group(2), scope,
+                                   members)
+            if proof is None:
+                continue
+            # same address-hop guard the fold uses: a following `.` is the
+            # lifter's own unresolved-offset miss, an operator means the
+            # blob is an ADDRESS, not this field
+            if ln[m.end():].lstrip()[:1] in ('.', '+', '-', '*', '/'):
+                continue
+            edits.append((m.start(), m.end(), '%s.%s' % proof))
+        for m in self._SFSPELL_MEMBER_RX.finditer(masked):
+            if any(s <= m.start() < e for s, e, _r in edits):
+                continue                  # inside the blob edit above
+            proof = self._sf_proof(m.group(1), m.group(2), None, scope, members)
+            if proof is None:
+                continue
+            edits.append((m.start(), m.end(), '%s.%s' % proof))
+        if not edits:
+            return ln
+        edits.sort()
+        out = []
+        last = 0
+        for s, e, rep in edits:
+            if s < last:
+                continue
+            out.append(ln[last:s])
+            out.append(rep)
+            last = e
+        out.append(ln[last:])
+        return ''.join(out)
+
+    def _spell_static_fields(self, lines):
+        """Rewrite the provable `typeof(X).field` spellings to `X.field`.
+
+        Decline-by-default at the entry too: a Decompiler double built with
+        __new__ (the ~80 in-tree test stubs) has no `L`, so there is no
+        metadata to prove anything with -- the text passes through untouched.
+        """
+        if getattr(self, 'L', None) is None:
+            return lines
+        if not any('typeof(' in ln for ln in lines):
+            return lines
+        scope = self._sf_scope_names(lines)
+        members = self._sf_member_names()
+        return [self._sf_rewrite_line(ln, *_mask_line_spans(ln, False)[:1],
+                                      scope, members)
+                if 'typeof(' in ln else ln for ln in lines]
+
     def _render(self, raw: List[str]) -> List[str]:
         # residual pointer syntax: `*(E + N)` -> `((byte*)E + N)[0]`,
         # `&objN` args -> `ref objN`; files with any of it get wrapped
@@ -620,6 +1117,11 @@ class _TextPassMixin:
         raw = [self._TYPEOF_KSTORE_RX.sub(
             lambda m: m.group(0).replace('typeof(' + m.group(2) + ')', m.group(2), 1),
             ln) for ln in raw]
+        # `typeof(X).field` / `typeof(X).__static_fields + N` -> `X.field`
+        # (see _spell_static_fields). Runs after every pass that keys on the
+        # old spelling, so the blob-twin dedupe and the store rewrite above
+        # keep behaving exactly as they did.
+        raw = self._spell_static_fields(raw)
         raw = [self._sub_outside_literals(self._RCONST_RX, r'return ((byte*)\1)[0];', ln, _mask_line_spans(ln, False)[0]) for ln in raw]
         raw = [self._sub_outside_literals(self._DEFAULT_OP_RX, '0', ln, _mask_line_spans(ln, False)[0]) for ln in raw]
         for _ in range(3):
