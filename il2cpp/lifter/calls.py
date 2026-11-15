@@ -23,7 +23,7 @@ from il2cpp.common import csharp_type_name
 from il2cpp.expr import acc_get, acc_lhs, acc_set
 from il2cpp.expr import Expr, _BARE_TOKEN_RX, _R4_TY, _R8_TY, _REFARG_RX, _USE_BIND_MIN, _byref_arg_render, _is_unresolved_gp, _param_abi_keep, _recv_fold, _recv_shaped
 from il2cpp.runtime.meta import IMM_OPS
-from il2cpp.text import _int_lit, _deref_spans_all, _norm_twin, _paren_spans_all, _term_up, disp_add, reg_name, rty_has_value, strip_outer
+from il2cpp.text import _int_lit, _deref_spans_all, _norm_twin, _paren_spans_all, _term_up, disp_add, reg_name, rty_has_value, sdisp, strip_outer
 from il2cpp.x64 import ARG_REGS, ARG_XMM, KLASS_VTABLE, VOLATILE
 from il2cpp.entrylive import entry_live_args, xmm0_result_width
 from il2cpp.lifter.typehandles import recover_type_handle_call
@@ -59,20 +59,29 @@ _IFACE_RECV_PTR_RX = re.compile(r'\*|\)\[0\]$')
 
 
 def _iface_recv_ok(receiver):
-    """True only when `receiver` can spell a managed instance-call receiver.
+    """DISPLAY-ONLY spelling guard: can this text be *printed* as a receiver?
 
-    Mirrors `_iface_resolve_target`'s discipline (`_unk` declines) and adds
-    the shape half: an address (`&…`), a literal, a placeholder/unknown
-    rendering, and a pointer/dereference composite all decline, so the site
-    keeps its byte-identical `sub_` text instead of printing a call on a
-    value that is not an object.
+    It answers the renderer's question ("is this spelling safe to print in a
+    member-call position"), not the prover's ("is this value a managed
+    object"), and it over-declines on purpose: `GetArray()[0]` and
+    `arr[i * 2]` are legal receivers that its `*`/`)[0]` spelling rules
+    refuse. Where it is still consulted:
 
-    The Expr's `kind` is deliberately NOT consulted: the register copy that
-    seats R8 is a `movq r8,xmm6`, so a perfectly good managed receiver
+      * the interface-DISPATCHER arms (`_nullary_`/`_param_interface_dispatch`,
+        t6/t7) use it as their display-shape gate -- there the receiver is R8
+        of an inline dispatcher and the failure it prevents is a
+        non-spellable call;
+      * the r7-2 SLOT path (`_iface_slot_recv_class`) does NOT: that path
+        asks the object question and uses `_iface_recv_object`, whose answer
+        is structural (`_expr_object_shape`) plus provenance, so the two
+        guards are documented as answering different questions rather than
+        contradicting each other.
+
+    The Expr's `kind` is deliberately NOT consulted here: the register copy
+    that seats R8 is a `movq r8,xmm6`, so a perfectly good managed receiver
     routinely carries the stale XMM kind `float` (`awaiter2` arrives that
-    way), while a `byte`-deref receiver can carry any kind at all. The
-    rendered spelling is the only discriminator that separates the two.
-    Never raises.
+    way), while a `byte`-deref receiver can carry any kind at all. Never
+    raises.
     """
     try:
         if receiver is None or getattr(receiver, '_unk', False):
@@ -83,6 +92,199 @@ def _iface_recv_ok(receiver):
         return _IFACE_RECV_PTR_RX.search(text) is None
     except Exception:
         return False
+
+
+# ---------------------------------------------------------------- shapes
+#
+# r7-2 (t35 F2/F4): "is this receiver an object expression?" is a question
+# about STRUCTURE, so it is answered here by walking the expression text --
+# balanced groups, a trailing index, a leading cast -- never by substring
+# tests. The rules are the C# ones:
+#
+#   value        a bare identifier, `this`, or a dotted member chain; always
+#                admissible (the value's type is checked separately).
+#   index / cast / call
+#                `BASE[i]`, `(T)X`, `M(...)`: admissible only when the Expr
+#                ALSO records a managed provenance kind -- the shape alone
+#                cannot promise the element/return is a reference, so a
+#                bare temp thrown through a composite stays unproved.
+#   address, dereference, pointer, arithmetic, literal, token, opaque
+#                never a managed object expression at a call site.
+_VALUE_KINDS = ('obj', 'arr', 'str', 'local', 'klass', 'usage')
+# cast targets that are a scalar or an address, never a managed reference
+_SCALAR_CASTS = frozenset((
+    'bool', 'byte', 'sbyte', 'char', 'short', 'ushort', 'int', 'uint',
+    'long', 'ulong', 'float', 'double', 'decimal', 'nint', 'nuint',
+    'System.IntPtr', 'System.UIntPtr', 'System.Byte', 'System.SByte',
+    'System.Int16', 'System.UInt16', 'System.Int32', 'System.UInt32',
+    'System.Int64', 'System.UInt64', 'System.Single', 'System.Double',
+    'System.Decimal', 'System.Char', 'System.Boolean',
+))
+_ARITH_OPS = frozenset('+-*/%&|^')
+_RX_NUM_LIT = re.compile(
+    r'^\(?[-+]?(?:0[xX][0-9a-fA-F]+|\d+(?:\.\d*)?(?:[eE][-+]?\d+)?)[fFuUlLmMdD]*\)?$')
+_RX_BARE = re.compile(r'^@?[A-Za-z_$][\w$]*$')
+_RX_MEMBER = re.compile(
+    r'^@?[A-Za-z_$][\w$]*(?:\.[@A-Za-z_$][\w$]*|\?\.@?[A-Za-z_$][\w$]*)+$')
+
+
+def _split_leading_group(text):
+    """(inside, rest) when `text` opens with a balanced `(...)`, else None."""
+    if not text or text[0] != '(':
+        return None
+    depth = 0
+    for i, ch in enumerate(text):
+        if ch == '(':
+            depth += 1
+        elif ch == ')':
+            depth -= 1
+            if depth == 0:
+                return text[1:i], text[i + 1:]
+    return None
+
+
+def _split_trailing_index(text):
+    """(base, index) when `text` is `BASE[...]` with BASE non-empty, else None.
+
+    Only a trailing, balanced bracket group counts; anything inside the base
+    is classified by the recursive call.
+    """
+    if not text or not text.endswith(']'):
+        return None
+    depth = 0
+    for i in range(len(text) - 1, -1, -1):
+        ch = text[i]
+        if ch == ']':
+            depth += 1
+        elif ch == '[':
+            depth -= 1
+            if depth == 0:
+                base = text[:i].strip()
+                if not base:
+                    return None
+                return base, text[i + 1:-1]
+    return None
+
+
+def _expr_has_toplevel_arith(text):
+    """True when `text` carries a binary operator outside every group."""
+    depth = 0
+    prev = ''
+    for ch in text:
+        if ch in '([{':
+            depth += 1
+        elif ch in ')]}':
+            depth -= 1
+        elif depth == 0 and ch in _ARITH_OPS:
+            # `?.`/`??` are member/null operators, and a unary sign at the
+            # very start of a literal is not arithmetic between two values
+            if prev in ('?', '=') or (ch in '+-' and prev == ''):
+                prev = ch
+                continue
+            return True
+        prev = ch
+    return False
+
+
+def _expr_object_shape(text, depth=0):
+    """Classify a receiver spelling by STRUCTURE (see the rules above)."""
+    t = (text or '').strip()
+    if depth > 8 or not t:
+        return 'opaque'
+    if t in ('_', '?', 'null', 'true', 'false', 'default'):
+        return 'opaque'
+    # accessor sugar travels call-shaped: unwrap to the receiver it reads
+    if t.startswith('__accget(') or t.startswith('__accset('):
+        g = _split_leading_group(t[t.index('('):])
+        if g is not None:
+            inner, rest = g
+            if rest.strip() == '' or re.fullmatch(r'\([^()]*\)', rest.strip()):
+                return _expr_object_shape(inner, depth + 1)
+        return 'opaque'
+    if t.startswith('&'):
+        return 'address'
+    if t.startswith('*'):
+        return 'dereference'
+    if _RX_NUM_LIT.match(t):
+        return 'literal'
+    if t.startswith('typeof(') and t.endswith(')'):
+        return 'token'
+    if _paren_spans_all(t):
+        return _expr_object_shape(t[1:-1], depth + 1)
+    if _expr_has_toplevel_arith(t):
+        return 'arithmetic'
+    # a leading cast: `(T)value` -- the cast target decides
+    lead = _split_leading_group(t)
+    if lead is not None:
+        head, rest = lead
+        rest = rest.strip()
+        if rest:
+            if '*' in head or head.strip() in _SCALAR_CASTS:
+                return 'pointer' if '*' in head else 'scalar-cast'
+            inner = _expr_object_shape(rest, depth + 1)
+            if inner != 'value':
+                return inner
+            return 'cast'
+        return 'opaque'
+    idx = _split_trailing_index(t)
+    if idx is not None:
+        base, _index = idx
+        bshape = _expr_object_shape(base, depth + 1)
+        if bshape != 'value':
+            return bshape
+        return 'index'
+    # a call expression (`M(...)`, `x.M(...)`, `x?.M(...)`)
+    if t.endswith(')'):
+        open_at = t.rfind('(')
+        head = t[:open_at].strip() if open_at > 0 else ''
+        if head and not _expr_has_toplevel_arith(head) \
+                and (_RX_BARE.match(head) or _RX_MEMBER.match(head)
+                     or head.endswith('?.') or re.match(
+                         r'^@?[A-Za-z_$][\w$]*(?:\.[@A-Za-z_$][\w$]*)*\??\.$',
+                         head)):
+            return 'call'
+        # a deref spelled through the array form (`expr[0]` after a pointer
+        # cast has already been handled above) or any other head shape
+        return 'opaque'
+    if t == 'this' or _RX_BARE.match(t) or _RX_MEMBER.match(t):
+        return 'value'
+    return 'opaque'
+
+
+def _iface_recv_object(recv):
+    """(ok, shape) -- is `recv` a managed object expression for a call site?
+
+    The PROOF half of the receiver question (the interface arms consult this;
+    `_iface_recv_ok` is the display-only spelling guard and stays out of it):
+
+    * `_unk` / missing / no rendered text -> refused;
+    * a plain value shape (`ident`, `this`, dotted chain) -> admitted, the
+      value's tracked type is then checked by the caller;
+    * a composite (`index`, `cast`, `call`) -> admitted only when the Expr
+      also records a managed provenance kind, because the shape alone does
+      not prove the element/return is a reference;
+    * address / dereference / pointer / arithmetic / literal / token /
+      anything unparsable -> refused. Arithmetic is refused REGARDLESS of a
+      tracked `ty`: a `ty` is evidence of the value's type, not evidence that
+      the expression could ever be written as a C# object (`(t1040 + 0x18)`
+      with a class `ty` is still pointer arithmetic).
+
+    Never raises.
+    """
+    try:
+        if recv is None or getattr(recv, '_unk', False):
+            return False, 'missing'
+        shape = _expr_object_shape(recv.text or '')
+        if shape == 'value':
+            return True, shape
+        if shape in ('index', 'cast', 'call'):
+            if getattr(recv, 'kind', None) in _VALUE_KINDS:
+                return True, shape
+            return False, 'composite-without-provenance'
+        return False, shape
+    except Exception:
+        return False, 'opaque'
+
 
 
 def _iface_member_name_ok(name):
@@ -102,6 +304,175 @@ def _iface_member_name_ok(name):
         return '.' not in nm.lstrip('.') and '<' not in nm and '>' not in nm
     except Exception:
         return False
+
+
+_IFACE_SLOT_RECV_TE = (0x12, 0x15)      # class, closed generic instance
+
+
+def _iface_td_ifaces(lift, tdi):
+    """Transitive interface TypeDefs reachable from TypeDef `tdi`, or None.
+
+    t35 F1: `base_chain_tds` walks the TypeDef PARENT chain only, so an
+    interface that inherits the resolved interface through ANOTHER interface
+    (`IRasterRenderGraphBuilder : IBaseRenderGraphBuilder,
+    IRenderAttachmentRenderGraphBuilder`) was refused as a contradiction even
+    though metadata proves the relationship. Each TypeDef's own
+    `interfaces` table (`interfaces_start`/`interfaces_count`, rows into
+    `meta.interfaces`, each a type-table index) supplies those edges, and the
+    walk is transitive over both the rows and the parent chain.
+
+    Cached PER Il2Cpp INSTANCE (`il.__dict__`, like `_tdname_cache`): TypeDef
+    indices are binary-local, so a module-level cache would hand a second
+    binary the first one's answer -- a documented class of bugs in this repo.
+    Returns None when a row cannot be read: the caller then keeps the
+    conservative 'contradiction' rather than guessing. Never raises.
+    """
+    try:
+        cache = lift.il.__dict__.setdefault('_iface_td_ifaces_cache', {})
+    except Exception:
+        return None
+    if tdi in cache:
+        return cache[tdi]
+    out = set()
+    seen = set()
+    stack = [tdi]
+    ok = True
+    try:
+        while stack:
+            cur = stack.pop()
+            if cur is None or cur in seen or not 0 <= cur < len(lift.meta.typedefs):
+                continue
+            seen.add(cur)
+            td = lift.meta.typedefs[cur]
+            start = getattr(td, 'interfaces_start', 0) or 0
+            count = getattr(td, 'interfaces_count', 0) or 0
+            for k in range(count):
+                row = lift.meta.interfaces[start + k]
+                types = getattr(lift.il, 'types', None)
+                tup = types[row] if (types is not None
+                                     and 0 <= row < len(types)) else None
+                itd = lift._td_of(tup) if tup is not None else None
+                if itd is None and types is None \
+                        and 0 <= row < len(lift.meta.typedefs):
+                    # A minimal unit double may carry no type table at all; on
+                    # a real Il2Cpp instance `il.types` always exists, so this
+                    # fallback never runs there. It lets the closure walk be
+                    # tested with `interfaces` rows that ARE TypeDef indices.
+                    itd = row
+                if itd is None:
+                    ok = False
+                    break
+                out.add(itd)
+                stack.append(itd)
+            if not ok:
+                break
+            parent = getattr(td, 'parent', -1)
+            if parent is not None and parent >= 0:
+                stack.append(parent)
+    except Exception:
+        ok = False
+    res = frozenset(out) if ok else None
+    try:
+        cache[tdi] = res
+    except Exception:
+        pass
+    return res
+
+
+def _iface_slot_recv_class(lift, recv, iface_tdi):
+    """Classify the receiver of a resolved interface slot as an object or not.
+
+    r7-2 (t34, repaired for t35): `_iface_resolve_target` proves the MEMBER
+    (slot -> the interface's own MethodDef table) but never proved the
+    RECEIVER, so the name also landed on values that are not managed
+    references at all and the emitted
+    `(((byte*)obj5 + 0xf8)[0]).GetActivatedBuffTurn(...)` cannot compile
+    (CS1061). The verdict is a *classification*, not a boolean, because each
+    refusal names a different missing fact:
+
+    'entry-seed'    `_unk`: minted by the entry seed / a clobber, never
+                    written since.
+    'untracked'     no `ty` at all -- the CS1061 class: a raw
+                    pointer/arithmetic residue (`(((byte*)obj5 + 0xf8)[0])`,
+                    `*(t1040 + 0x0)`), nothing to make a member call on.
+    'open'          an open VAR/MVAR (or a generic whose arguments do not
+                    close).
+    'unreadable'    the type does not name a TypeDef this metadata can read.
+    'value-type'    a struct receiver: not a managed reference.
+    'unspellable'   a value expression that is not a C# object expression --
+                    an address, a literal, a placeholder, a deref/byte-pointer
+                    composite, arithmetic (`(t1040 + 0x18)` even with a class
+                    `ty`), or a composite whose element/return provenance is
+                    not recorded. Answered by `_iface_recv_object` (structure
+                    + provenance), never by substring tests.
+    'contradiction' a readable interface TypeDef that is neither the resolved
+                    interface, nor inherits it through `base_chain_tds`, nor
+                    lists/inherits it in its transitive `interfaces` closure.
+    'proven'        the tracked type IS the interface, or reaches it through
+                    the parent chain or the interface closure, and the value
+                    is a C# object expression.
+
+    TWO LEGS ARE NOT FULLY PROVED, and they are named here rather than
+    implied (t35 F3):
+      1. A CLASS receiver is admitted without proving that it implements the
+         resolved interface. The implemented-interface set IS readable now
+         (`_iface_td_ifaces` walks a class's `interfaces` rows through its
+         base chain), but the repo's `runtime/types.py` still owns the
+         interface-offset side of that question, and a class that genuinely
+         cannot implement a *virtual* member still compiles when the member
+         is reached through an interface it does implement. So the class leg
+         is an ADMIT with a residual CS1061 risk, recorded here, not a proof.
+      2. `_iface_td_ifaces` returning None (an unreadable `interfaces` row)
+         keeps 'contradiction' -- conservative, never an admit.
+    Never raises.
+    """
+    try:
+        if recv is None:
+            return 'missing'
+        if getattr(recv, '_unk', False):
+            return 'entry-seed'
+        ty = getattr(recv, 'ty', None)
+        if not isinstance(ty, tuple) or len(ty) != 2:
+            return 'untracked'
+        ck = getattr(lift.il, '_closed_type_key', None)
+        te = lift.il._type_enum(ty)
+        if te in (0x13, 0x1e):
+            # VAR / MVAR: the type is literally a type parameter, so the
+            # member's declaring type cannot be checked at all.
+            return 'open'
+        if ck is not None and ck(ty) is None:
+            return 'open'
+        if te not in _IFACE_SLOT_RECV_TE:
+            return 'value-type' if te == 0x11 else 'unreadable'
+        rtd = lift._td_of(ty)
+        if rtd is None or not 0 <= rtd < len(lift.meta.typedefs):
+            return 'unreadable'
+        td = lift.meta.typedefs[rtd]
+        if td.is_valuetype:
+            return 'value-type'
+        # the value must BE a C# object expression: structure + provenance,
+        # independent of its tracked type (t35 F4)
+        ok, _shape = _iface_recv_object(recv)
+        if not ok:
+            return 'unspellable'
+        if iface_tdi is None or rtd == iface_tdi:
+            return 'proven'
+        try:
+            chain = tuple(lift.il.base_chain_tds(rtd))
+        except Exception:
+            return 'unreadable'
+        if iface_tdi in chain:
+            return 'proven'
+        # t35 F1: the TypeDef `interfaces` table (transitively) is a second
+        # legitimate way for an interface/class receiver to reach it.
+        closure = _iface_td_ifaces(lift, rtd)
+        if closure and iface_tdi in closure:
+            return 'proven'
+        if td.flags & 0x20:
+            return 'contradiction'
+        return 'proven'          # a class: the documented F3 admit above
+    except Exception:
+        return 'unreadable'
 
 
 class _CallsMixin:
@@ -2144,6 +2515,13 @@ class _CallsMixin:
                 return None
             if '.' in method.name.lstrip('.') or '<' in method.name:
                 return None
+            # r7-2 (t34): the MEMBER proof above does not prove the RECEIVER.
+            # A name may reach a call site only when the receiver is a proved
+            # managed object of a compatible closed type; anything else keeps
+            # today's raw `il2cpp_interface_get_method(...)` + `call [rax]`
+            # spelling byte for byte. See `_iface_slot_recv_class`.
+            if _iface_slot_recv_class(self, recv, td_index) != 'proven':
+                return None
             class_args = self._generic_class_args(iface.ty)
             rty = self.il.types[method.return_type]
             closed_key = getattr(self.il, '_closed_type_key', None)
@@ -2876,6 +3254,169 @@ class _CallsMixin:
         except Exception:
             return None
 
+    def _delegate_slot_invoke(self, base, disp, idxr):
+        """r7-1: prove `call [d.invoke_impl]` is `d.Invoke(...)`, else None.
+
+        IL2CPP compiles a delegate invocation into an indirect call through
+        the delegate OBJECT's own invocation-entry field, with the runtime
+        plumbing spliced into the argument registers:
+
+            mov rax,[rcx+18h]        ; rax = d          (the delegate field read)
+            mov r8,[rax+28h]         ; plumbing: MethodInfo*  (field `method`)
+            mov rdx,[rcx+20h]        ; real argument 0
+            mov rcx,[rax+40h]        ; plumbing: invoke data (field `method_code`)
+            call qword ptr [rax+18h] ; d.invoke_impl
+
+        None of that carries an identity, so today the site prints
+        `((byte*)d + 0x18)[0]()(d.method_code, a, d.method)`. This proves the
+        invocation structurally and returns `(invoke_mi, recv, mc_name,
+        m_name)` for `_call` to fold; every step is independently required:
+
+        (a) RECEIVER: `base.ty` is a closed class (a plain class, or a
+            GENERICINST whose every argument already closes) whose own
+            TypeDef is not a value type / interface and whose base chain
+            reaches `System.MulticastDelegate` through readable rows;
+            `base` must be a spellable, non-`_unk` value expression with no
+            call provenance (so a `Delegate.Combine(...)` result declines).
+        (b) SLOT: the called cell is the receiver type's `invoke_impl`
+            field -- located through `instance_field_chain`, never a
+            hardcoded displacement -- and that type declares exactly ONE
+            non-static `Invoke` row (the `_delegate_invoke_method` contract).
+            An ambiguous field layout or a second `Invoke` declines.
+        (c) The row must be a real member: single owner, not static, not
+            generic, declared on this TypeDef.
+        (d) The site must not BE the delegate's own runtime plumbing:
+            a body declared on any TypeDef in the delegate's base chain
+            (`Action.Invoke`, `Delegate.Combine`, ...) is the implementation
+            of the invocation, so folding it would print a self-call.
+
+        Argument alignment (the plumbing values and the declared arity) is
+        checked by `_delegate_slot_align` on the built spray. Never raises.
+        """
+        try:
+            if base is None or idxr is not None or self.dry:
+                return None
+            if getattr(base, '_unk', False):
+                return None
+            text = (base.text or '').strip()
+            if not _recv_shaped(text) or '(' in text or '&' in text:
+                return None
+            ty = base.ty
+            if not isinstance(ty, tuple) or len(ty) != 2:
+                return None
+            te = self.il._type_enum(ty)
+            if te != 0x12 and te != 0x15:
+                return None
+            if te == 0x15:
+                # a closed generic delegate (`Action<int>`): every class
+                # argument must already close, else the signature row is open
+                ca = self._generic_class_args(ty)
+                if not ca:
+                    return None
+                ck = getattr(self.il, '_closed_type_key', None)
+                if ck is not None and any(ck(a) is None for a in ca):
+                    return None
+            tdi = self._td_of(ty)
+            if tdi is None or not 0 <= tdi < len(self.meta.typedefs):
+                return None
+            td = self.meta.typedefs[tdi]
+            if td.is_valuetype or td.flags & 0x20:
+                return None
+            chain_tds = tuple(self.il.base_chain_tds(tdi))
+            if not chain_tds or len(chain_tds) < 2:
+                return None
+            if not any((self.meta.typedefs[i].namespace,
+                        self.meta.typedefs[i].name) == ('System', 'MulticastDelegate')
+                       for i in chain_tds[1:]):
+                return None
+            # (d) the delegate class family's own bodies are the runtime's
+            # implementation of the invocation, not a call site.
+            cur = getattr(self, '_current_method', None)
+            if cur is not None and getattr(cur, 'declaring', None) in chain_tds:
+                return None
+            # (b) the called cell is the receiver's `invoke_impl` field
+            fields = self.il.instance_field_chain(tdi)
+            if not fields:
+                return None
+            impl_off = mc_off = mi_off = None
+            for off, (fname, _fti) in fields.items():
+                if fname == 'invoke_impl':
+                    if impl_off is not None:
+                        return None
+                    impl_off = off
+                elif fname == 'method_code':
+                    if mc_off is not None:
+                        return None
+                    mc_off = off
+                elif fname == 'method':
+                    if mi_off is not None:
+                        return None
+                    mi_off = off
+            if impl_off is None or mc_off is None or mi_off is None \
+                    or sdisp(disp) != sdisp(impl_off):
+                return None
+            # (b)+(c) exactly one `Invoke` row, on this TypeDef, non-static
+            rows = [i for i in range(td.method_start,
+                                      min(td.method_start + td.method_count,
+                                          len(self.meta.methods)))
+                    if self.meta.methods[i].name == 'Invoke'
+                    and not self.meta.methods[i].is_static]
+            if len(rows) != 1:
+                return None
+            mi = rows[0]
+            inv = self.meta.methods[mi]
+            if inv.declaring != tdi or inv.generic_container != -1 \
+                    or not 0 <= inv.return_type < len(self.il.types):
+                return None
+            return (mi, base, _recv_fold(text) + '.method_code',
+                    _recv_fold(text) + '.method', te == 0x15)
+        except Exception:
+            return None
+
+    def _delegate_slot_align(self, proof, args, arg_exprs):
+        """r7-1 (c)+(d): the spray must BE the plumbing plus the parameters.
+
+        The invoke entry's Win64 signature is `(method_code, params..,
+        MethodInfo*)`: the leading value is the receiver's own `method_code`
+        field, the trailing value is its own `method` field, and everything
+        between is exactly the declared parameter list. One extra register, a
+        stale XMM slot, a bound temp instead of the field read, or a count
+        that is not `param_count + 2` declines -- the list is never trimmed
+        to fit the signature. Returns `(mi, rty, args, arg_exprs)` or None.
+        """
+        try:
+            mi, recv, mc_name, m_name, _generic = proof
+            inv = self.meta.methods[mi]
+            want = inv.param_count + 2
+            if getattr(self, '_xmm_pending', None):
+                return None
+            # `args` is the trimmed visible list; `arg_exprs` keeps one entry
+            # per GPR register (an absent register is a trailing None the
+            # placeholder path already tolerates), so only the visible length
+            # must equal the signature -- never a caller-side trim.
+            if len(args) != want or len(arg_exprs) < want:
+                return None
+            if (args[0] or '').strip() != mc_name \
+                    or (args[-1] or '').strip() != m_name:
+                return None
+            if arg_exprs[0] is None or arg_exprs[-1] is None:
+                return None
+            rty = self.il.types[inv.return_type]
+            ck = getattr(self.il, '_closed_type_key', None)
+            if ck is not None and ck(rty) is None:
+                if inv.generic_container != -1:
+                    return None
+                rty = self._class_type_subst(rty)
+                if rty is None or (ck(rty) is None):
+                    return None
+            if not self.il._return_abi_is_known(rty) or self.il.returns_sret(rty):
+                return None
+            return (mi, rty,
+                    [recv.text] + list(args[1:-1]),
+                    [recv] + list(arg_exprs[1:-1]))
+        except Exception:
+            return None
+
     def _call(self, ins, asm):
         target = None
         self.ind_slot = None
@@ -2884,6 +3425,9 @@ class _CallsMixin:
         self._ifm_rty = None
         self.delegate_mi = None
         self.delegate_recv = None
+        # r7-1: the delegate-invocation-through-the-object proof, when the
+        # callee cell is a delegate receiver's own `invoke_impl` field.
+        self._dslot_proof = None
         self._call_class_args = None
         # this call's own instantiation, as declared-type evidence for the
         # hint pass (see _call_instantiation_args). Evidence only: every
@@ -2966,7 +3510,15 @@ class _CallsMixin:
                     self.vt_recv_slot = slotn
                     name = 'VIRT_CALL'
                 elif base is not None:
+                    # r7-1: `call [d.invoke_impl]` on a proved delegate
+                    # receiver is a managed invocation, not a native
+                    # function-pointer call. Only the PROOF is recorded here:
+                    # the fold below is what renames the site, so a proof that
+                    # passes but then fails argument alignment (or any decline)
+                    # leaves this raw spelling byte for byte unchanged.
                     name = '*(%s %s)()' % (_term_up(base.text), disp_add(disp)) if base.kind != 'klass' else '?'
+                    if base.kind != 'klass':
+                        self._dslot_proof = self._delegate_slot_invoke(base, disp, idxr)
                 else:
                     name = 'call_ptr_%x' % ins.ip
         else:
@@ -3807,6 +4359,18 @@ class _CallsMixin:
                     arg_exprs[dri] = drecv
                 recv = drecv
                 name = 'Invoke'
+        # r7-1: the same fold for a delegate read from a field, parameter or
+        # local -- the case with no same-method construction to lean on. The
+        # identity comes from the receiver's own delegate TypeDef and the
+        # argument list must decompose exactly (see `_delegate_slot_align`),
+        # so a spray that does not fit keeps the raw text byte for byte.
+        if mi is None and self._dslot_proof is not None:
+            _al = self._delegate_slot_align(self._dslot_proof, args, arg_exprs)
+            if _al is not None:
+                mi, rty, args, arg_exprs = _al
+                recv = self._dslot_proof[1]
+                name = 'Invoke'
+                self._call_class_args = None
         for r in VOLATILE:
             self.regs.pop(r, None)
         for i in range(6):
