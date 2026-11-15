@@ -341,6 +341,9 @@ class _ValuesMixin:
                     pointee = None
                 if pointee is not None:
                     nm = at[1:]
+                    # the home holds what this call instantiates the
+                    # declaration to (`out TValue` under `TryGet<object>`)
+                    pointee = self._hint_record_type(nm, pointee)
                     if nm.startswith('s_'):
                         # slot_types is what the renamer reads for slots;
                         # _type_hints is what live deref resolution reads
@@ -396,7 +399,91 @@ class _ValuesMixin:
                 continue
             if e is not None and (e.kind == 'ptr' or (e.text or '').startswith('&')):
                 continue
-            self._type_hints.setdefault(at, pt)
+            self._type_hints.setdefault(at, self._hint_record_type(at, pt))
+
+    def _hint_record_type(self, tok, pt):
+        """The type to record for `tok` beside this call's declared `pt`.
+
+        A CLOSED declaration (`Array`, `object`, `List<int>`) is recorded
+        exactly as today -- nothing here may touch a spelling that already
+        names a type. Only an OPEN one is the defect: a generic member's
+        declaration names the DEFINITION's parameter (`T of
+        ScriptableEventT<T>`, `IEnumerable<TSource>`), which no enclosing
+        declaration binds at a non-generic consumer, so the consumer's
+        declaration read `T value1` (CS0246).
+
+        Two proofs, both free, both already in hand:
+          * this call's own instantiation applied to `pt`
+            (`_hint_closed_type`) -- what the callee really declares;
+          * the token's OWN fully closed tracked type (`_hint_held_closed`)
+            -- what the value really is, used when the callee's identity
+            stays unproved (a `sub_`-shared body, an unknown receiver).
+        With neither proof the declared spelling is recorded exactly as
+        today, which is the decline-by-default direction.
+        """
+        if not self._open_generic(pt):
+            return pt
+        held = self._hint_held_closed(tok)
+        if held is not None:
+            return held
+        return self._hint_closed_type(pt)
+
+    def _hint_held_closed(self, tok):
+        """`tok`'s own fully closed tracked type, or None.
+
+        Evidence only: `_closed_type_key` (no VAR/MVAR at any depth, every
+        row readable). Nothing is invented here -- the maps hold what a
+        producing call/load/field already proved.
+        """
+        if not tok or not isinstance(tok, str):
+            return None
+        for store in (getattr(self, 'slot_types', None),
+                      getattr(self, '_var_types', None),
+                      getattr(self, '_type_hints', None)):
+            if not store:
+                continue
+            ty = store.get(tok)
+            if not isinstance(ty, tuple) or len(ty) != 2:
+                continue
+            try:
+                if self.il._closed_type_key(ty) is None:
+                    continue
+            except Exception:
+                continue
+            return ty
+        return None
+
+    def _hint_closed_type(self, ty):
+        """`ty` under THIS call's own instantiation, else `ty` unchanged.
+
+        `_hint_arg_types` records a resolved callee's DECLARED parameter
+        types as type evidence for bare-token arguments and for the stack
+        homes their addresses name. On a generic member those declarations
+        are the DEFINITION's parameters (`T`, `TValue`,
+        `IEnumerable<TSource>`), and the consumer -- a local in a
+        non-generic method -- has no such parameter in scope, so its
+        declaration read `T value1` (CS0246). The instantiation is free
+        evidence the call site already prints (`Pause<Sequence>`,
+        `GetComponent<Player>`); `_call_instantiation_args` proves the
+        argument rows and this applies them.
+
+        Substitution is all-or-nothing (`Il2Cpp._subst_closed`): an open,
+        unreadable, or partially closed instantiation leaves the spelling
+        exactly as it is today. A type carrying no parameter is returned
+        untouched, so only a proven substitution ever changes.
+        """
+        if ty is None:
+            return ty
+        try:
+            if not self._open_generic(ty):
+                return ty
+            args = getattr(self, '_hint_inst_args', None)
+            if not args or (args[0] is None and args[1] is None):
+                return ty
+            closed = self.il._subst_closed(ty, args[0], args[1])
+        except Exception:
+            return ty
+        return ty if closed is None else closed
 
     def _tail_method_args(self, mi, args, arg_exprs):
         """Prepare a resolved Win64 direct tail from its declared signature.
@@ -414,6 +501,9 @@ class _ValuesMixin:
         while legacy and legacy[-1] == '_':
             legacy.pop()
         self._call_class_args = None
+        # a tail owns no MethodSpec evidence here (its hidden MethodInfo
+        # argument is a different proof); never inherit the last call's
+        self._hint_inst_args = None
         self._xmm_pending = []
         if self.il.returns_sret(rty) or (rty is not None and self.il._type_enum(rty) == 0x15):
             return legacy

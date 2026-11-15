@@ -1041,6 +1041,58 @@ class _CallsMixin:
         except Exception:
             return None
 
+    def _call_instantiation_args(self, info, mi, recv, name):
+        """(class_args, method_args) proved by THIS call's own instantiation.
+
+        A generic member's declarations name the DEFINITION's parameters
+        (`T`, `TValue`, `IEnumerable<TSource>`), and a call site already
+        knows the instantiation: it is the MethodSpec the call itself
+        prints (`Pause<Sequence>`, `Select<Token, Token>`). `_hint_arg_types`
+        records those declared parameter types as type evidence for bare
+        tokens and stack homes, so on a non-generic consumer that evidence
+        used to become the consumer's declaration -- `T value1` in a method
+        with no `T` in scope, which is CS0246.
+
+        Evidence, and nothing else:
+          * the resolved MethodSpec's own class (0x13) and method (0x1e)
+            type argument rows -- accepted only while the rendered name is
+            exactly that spec's generic name, so a shared body that merely
+            owns a first candidate contributes nothing;
+          * for a direct call whose declaring type IS the receiver's closed
+            GENERICINST definition, that receiver's own arguments (the same
+            proof `_recv_member_ty` uses for field types).
+        Never a name match, never "the only closed type in scope", never a
+        guess: unreadable rows, an open argument, a different definition or
+        an unknown receiver decline to `(None, None)`, and the consumer
+        keeps today's open spelling byte-identically.
+        """
+        class_args = method_args = None
+        try:
+            if info is not None and info[0] == 'generic' \
+                    and 0 <= info[1] < len(self.il.method_specs):
+                spec = self.il.method_specs[info[1]]
+                if name is not None and name == self.il.generic_method_name(info[1]):
+                    class_args = self.il._method_spec_type_args(spec[1])
+                    method_args = self.il._method_spec_type_args(spec[2])
+            elif mi is not None and 0 <= mi < len(self.meta.methods) \
+                    and recv is not None:
+                m = self.meta.methods[mi]
+                td_idx = m.declaring
+                if not (0 <= td_idx < len(self.meta.typedefs)):
+                    return (None, None)
+                if self.meta.typedefs[td_idx].generic_container == -1:
+                    return (None, None)
+                if self._td_of(recv.ty) != td_idx:
+                    return (None, None)
+                class_args = self._generic_class_args(recv.ty)
+        except Exception:
+            return (None, None)
+        if not class_args:
+            class_args = None
+        if not method_args:
+            method_args = None
+        return (class_args, method_args)
+
     def _tail_sig_key(self, cand):
         """Canonical rendering key for one shared-tail candidate.
 
@@ -2833,6 +2885,10 @@ class _CallsMixin:
         self.delegate_mi = None
         self.delegate_recv = None
         self._call_class_args = None
+        # this call's own instantiation, as declared-type evidence for the
+        # hint pass (see _call_instantiation_args). Evidence only: every
+        # rendering/ABI decision keeps reading the open declaration rows.
+        self._hint_inst_args = None
         if ins.op0_kind == OpKind.NEAR_BRANCH64:
             target = ins.near_branch_target
             name = self._call_name(target)
@@ -3904,6 +3960,15 @@ class _CallsMixin:
                         if addr == off:
                             self.stack_values.pop(slot, None)
                             break
+
+        # The declared-type evidence the hint pass may substitute with: this
+        # call's OWN instantiation, proved from metadata rows only (the
+        # MethodSpec the call prints, or the closed generic receiver's own
+        # arguments). It types what the callee DECLARES at a bare-token
+        # argument or at the home its address names -- never a rendering
+        # decision, so the call text is untouched.
+        self._hint_inst_args = self._call_instantiation_args(
+            info, mi, recv, name)
 
         # --- struct-return: Foo(&s_N, ...) with valuetype return -> s_N = Foo(...)
         # When the callee is an instance property getter, the sret buffer is
