@@ -11,9 +11,23 @@ from il2cpp.names import (ident_name, repr_f32, repr_f64, safe_ident, sanitize,
 from il2cpp.runtime.core import Il2Cpp
 from il2cpp.runtime.meta import meta_lit_repr
 from il2cpp.text import (MANGLED_IDENT_RX, mangle_generated_ident,
-                       mangle_generated_names, reindent,
+                       mangle_generated_names, mask_spans, reindent,
                        spell_unresolved_values)
 from il2cpp import rawaddr
+
+
+def _typeof_keys(spelling):
+    """The spellings a `typeof(...)` argument can carry for one TypeDef.
+
+    A body text starts fully qualified (`type_name` always prints the owner
+    path) and `strip_namespaces` shortens it to the last segment once the
+    file's own using set makes that unambiguous, so both are candidate keys.
+    """
+    if not spelling:
+        return ()
+    short = spelling.rsplit('.', 1)[-1]
+    return (spelling,) if short == spelling else (spelling, short)
+
 
 class Emitter:
     def __init__(self, il2: Il2Cpp, out_dir: str, asm_comments=False,
@@ -641,6 +655,86 @@ class Emitter:
         except Exception:
             return None
 
+    # -- source signature modifiers (custom attributes) ---------------------
+    #
+    # `this` on an extension receiver and `params` on an expanded-form
+    # parameter are C# compiler facts with NO ParamDef encoding: the
+    # compiler puts `System.Runtime.CompilerServices.ExtensionAttribute`
+    # on the METHOD and `System.ParamArrayAttribute` on the PARAMETER.
+    # `il2cpp/runtime/types.py` decodes those rows; both helpers below are
+    # decline-by-default, so a blob that cannot be read keeps today's
+    # byte-identical signature.
+    _ATTR_EXTENSION = 'System.Runtime.CompilerServices.ExtensionAttribute'
+    _ATTR_PARAM_ARRAY = 'System.ParamArrayAttribute'
+
+    def _is_extension_method(self, m, td):
+        """True when `m`'s first parameter is an extension `this`.
+
+        The proof is the compiler's own marker, never "the first parameter
+        of a static method" -- that would relabel thousands of ordinary
+        static helpers whose first parameter is just a parameter. All
+        four facts must hold:
+          1. the method is static (CLI MethodAttributes.Static);
+          2. its container is a static class (abstract AND sealed, and not
+             an interface -- the same classification `type_decl_line`
+             uses for `static partial class`);
+          3. the METHOD token's attribute rows name
+             `System.Runtime.CompilerServices.ExtensionAttribute`
+             (declined when the attribute blob is unreadable);
+          4. it declares at least one parameter.
+        Cached per method row on the emitter instance.
+        """
+        cache = self.__dict__.setdefault('_ext_method_cache', {})
+        idx = getattr(m, 'index', None)
+        if idx is not None and idx in cache:
+            return cache[idx]
+        res = False
+        try:
+            if m.is_static and (td.flags & 0x80) and (td.flags & 0x100) \
+                    and not (td.flags & 0x20) and self.meta.method_params(m):
+                res = self.il.has_custom_attr(m.token, self._ATTR_EXTENSION,
+                                              getattr(m, 'image', -1)) is True
+        except Exception:
+            res = False
+        if idx is not None:
+            cache[idx] = res
+        return res
+
+    def _param_is_params(self, p, pt, image=-1):
+        """True when this parameter expands the call site (`params`).
+
+        The proof is `System.ParamArrayAttribute` on the PARAMETER's own
+        attribute rows, inside the window of the image that owns the
+        declaring method. The array shape is only a sanity gate: an array
+        parameter without the attribute is an ordinary array parameter and
+        keeps today's spelling. A byref parameter cannot carry `params` in
+        C#, so that shape declines too.
+        """
+        try:
+            if pt is None or self.il._type_enum(pt) not in (0x1d, 0x14):
+                return False
+            if param_modifier(pt):
+                return False
+            return self.il.has_custom_attr(p.token, self._ATTR_PARAM_ARRAY,
+                                           image) is True
+        except Exception:
+            return False
+
+    def _sig_param_prefix(self, m, k, p, pt, pmod, ext_recv=False, image=-1,
+                          default_suffix=''):
+        """Modifier prefix for one signature parameter: `this `, `params `
+        or ''. Two shapes decline (byte-identical old text): a byref first
+        parameter (`ref`/`out`/`in` already owns that position, and a
+        `this ref` receiver is not proved this round), and a `params`
+        parameter carrying a default value, which C# rejects (CS1751) --
+        the default suffix wins because it is the older, already-emitted
+        fact."""
+        if k == 0 and ext_recv and not pmod:
+            return 'this '
+        if not default_suffix and self._param_is_params(p, pt, image):
+            return 'params '
+        return ''
+
     def _param_default_suffix(self, m, k, p, pt, seen_opt):
         """` = <default>` suffix for one signature parameter (CS1737).
         A null-row (`data_idx == -1`) param after an earlier optional
@@ -976,12 +1070,16 @@ class Emitter:
         info = []
         seen_opt = False
         params = self.meta.method_params(m)
+        ext_recv = self._is_extension_method(m, td) if m.is_static else False
         for k, p in enumerate(params):
             pt = self.il.types[p.type] if 0 <= p.type < len(self.il.types) else None
             tn = self.il.type_name(pt) if pt else 'object'
             pmod = param_modifier(pt)
             suf, seen_opt = self._param_default_suffix(m, k, p, pt, seen_opt)
-            ps.append('%s%s %s%s' % (pmod, tn, ident_name(p.name), suf))
+            ps.append('%s%s%s %s%s' % (
+                self._sig_param_prefix(m, k, p, pt, pmod, ext_recv,
+                                       getattr(m, 'image', -1), suf),
+                pmod, tn, ident_name(p.name), suf))
             info.append(bool(suf))
         ps = self._strip_mid_defaults(ps, info)
         if m.name in ('op_Explicit', 'op_Implicit') and m.is_static \
@@ -1334,12 +1432,16 @@ class Emitter:
         info = []
         seen_opt = False
         params = self.meta.method_params(m)
+        image = getattr(m, 'image', -1)
         for k, p in enumerate(params):
             pt = self.il.types[p.type] if 0 <= p.type < len(self.il.types) else None
             tn = self.il.type_name(pt) if pt else 'object'
             pmod = param_modifier(pt)
             suf, seen_opt = self._param_default_suffix(m, k, p, pt, seen_opt)
-            ps.append('%s%s %s%s' % (pmod, tn, ident_name(p.name), suf))
+            ps.append('%s%s%s %s%s' % (
+                self._sig_param_prefix(m, k, p, pt, pmod, image=image,
+                                       default_suffix=suf),
+                pmod, tn, ident_name(p.name), suf))
             info.append(bool(suf))
         ps = self._strip_mid_defaults(ps, info)
         return ', '.join(ps)
@@ -1405,6 +1507,117 @@ class Emitter:
         return body
 
     _INLINE_RETURN_RX = re.compile(r'^(.*(?:;|\}))[ \t]+return;$')
+
+    # -- `typeof(<open generic definition>)` --------------------------------
+    #
+    # A generic DEFINITION has no closed C# name, so `typeof(VariableSlot)`
+    # is CS0305 -- the only legal spelling is the open form
+    # `typeof(VariableSlot<>)`. `type_name` (and therefore the metadata
+    # usage-slot `typeof(...)` text in `runtime/fields.decode_slot`) spells
+    # a definition by its bare name because that same function spells
+    # DECLARATIONS, where `<>` would be illegal. So the repair is a spelling
+    # fix at the output boundary, and it is proved by NAME RESOLUTION: the
+    # identifier inside `typeof(...)` must name EXACTLY ONE metadata TypeDef
+    # (one row anywhere in the file's using-less spelling space, full path or
+    # short name -- a generic definition and a same-named non-generic type is
+    # the `IUniTaskSource` / `IUniTaskSource<T>` pair, and that declines),
+    # and that row must be a TOP-LEVEL generic definition.
+    #
+    # It runs on the finished file content, after `mangle_generated_names`:
+    # before that pass, `Name<>` is a whitespace-free token with no `__`,
+    # which is exactly the mangler's "this is a generated identifier" shape,
+    # and it rewrites the brackets (`IUniTaskSource<>` -> `IUniTaskSource__`,
+    # 114 lines on the unitask tree). After it, the inserted `<>` survives,
+    # and the text is the same post-`strip_namespaces` spelling the file
+    # really carries, which is why the table keys BOTH spellings.
+    _TYPEOF_BARE_RX = re.compile(r'typeof\(\s*([A-Za-z_][\w.]*)\s*\)')
+
+    def _typeof_open_names(self):
+        """emitted spelling -> arity, for every type that needs `<>`.
+
+        Two keys per definition -- the full `type_name` spelling and its last
+        segment (what `strip_namespaces` leaves behind) -- each admitted only
+        when the spelling names exactly one TypeDef in the whole metadata and
+        that row is a top-level generic definition whose declared identifier
+        equals the spelling. Nested generic types are never rewritten: their
+        name carries the owner's mirrored parameters, so the open form is not
+        derivable from the arity suffix alone.
+        """
+        table = self.__dict__.get('_typeof_open_cache')
+        if table is not None:
+            return table
+        table = {}
+        # every spelling a typedef can be referred to by, and how many rows
+        # claim it; a definition may only be rewritten where the claim is 1
+        claims = {}
+        try:
+            spellings = []
+            for td in self.meta.typedefs:
+                te = (0x11 if getattr(td, 'is_valuetype', False) else 0x12) << 16
+                try:
+                    nm = self.il.type_name((td.index, te))
+                except Exception:
+                    nm = None
+                hit = re.match(r'^(.*?)`(\d+)$', td.name or '')
+                open_def = (hit is not None and int(hit.group(2)) >= 1
+                            and getattr(td, 'generic_container', -1) not in (-1, None)
+                            and getattr(td, 'declaring', -1) == -1
+                            and self.il._nested_owner(td.index) is None
+                            and not re.search(r'_\d+$', hit.group(1)))
+                spellings.append((td, nm, int(hit.group(2)) if hit else 0, open_def))
+                for key in _typeof_keys(nm):
+                    claims[key] = claims.get(key, 0) + 1
+            for td, nm, arity, open_def in spellings:
+                if not open_def or not nm:
+                    continue
+                if any(ch in nm for ch in '<>[]*? '):
+                    continue
+                base = (td.name or '').split('`')[0]
+                for key in _typeof_keys(nm):
+                    if claims.get(key) != 1:
+                        continue
+                    # the emitted declaration identifier must be the same
+                    # spelling (a `_N` disambiguator would rebind the name)
+                    short = key.rsplit('.', 1)[-1]
+                    if short != base:
+                        continue
+                    table[key] = arity
+        except Exception:
+            table = {}
+        self.__dict__['_typeof_open_cache'] = table
+        return table
+
+    def _open_generic_typeof(self, text):
+        """Spell `typeof(<definition>)` as `typeof(<definition<>>)`.
+
+        Literal/comment spans are masked with the shared NUL masker, so a
+        `"typeof(Foo)"` string or a comment is never rewritten.
+        """
+        if not text or 'typeof(' not in text:
+            return text
+        table = self._typeof_open_names()
+        if not table:
+            return text
+        out = []
+        comment = False
+        for line in text.split('\n'):
+            masked, comment = mask_spans(line, comment)
+            if 'typeof(' not in masked:
+                out.append(line)
+                continue
+            spans = []
+            for hit in self._TYPEOF_BARE_RX.finditer(masked):
+                arity = table.get(hit.group(1))
+                if not arity:
+                    continue
+                spans.append((hit.end(1), arity))
+            if not spans:
+                out.append(line)
+                continue
+            for end, arity in reversed(spans):
+                line = line[:end] + ('<' + ',' * (arity - 1) + '>') + line[end:]
+            out.append(line)
+        return '\n'.join(out)
 
     def _lift_body(self, m: MethodDef, td: TypeDef, abstract=False):
         """Lift a body or emit an explicit unavailable-body throw.
@@ -2016,6 +2229,10 @@ class Emitter:
         # mangle_generated_ident's two positive proofs and refuses any
         # candidate containing an operator.
         content = mangle_generated_names(content)
+        # 	ypeof(<generic definition>) has no closed C# spelling; the open
+        # form is inserted AFTER the mangler, which would otherwise rewrite
+        # the brackets (see _open_generic_typeof).
+        content = self._open_generic_typeof(content)
         # an unresolved native value compiles as a marker plus a
         # target-typed default; see text.spell_unresolved_values
         content = spell_unresolved_values(content)

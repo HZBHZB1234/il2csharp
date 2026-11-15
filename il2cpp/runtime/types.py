@@ -950,3 +950,188 @@ class _TypesMixin:
 
     USG_KINDS = {1: 'TypeInfo', 2: 'Il2CppType', 3: 'MethodDef',
                  4: 'FieldInfo', 5: 'StringLiteral', 6: 'MethodRef'}
+
+    # ==================================================================
+    # custom attributes (v29+ blob) -- the source's own signature facts
+    # ==================================================================
+    #
+    # Two C# signature modifiers are CUSTOM ATTRIBUTES, not ParamDef bits:
+    # `ExtensionAttribute` on a METHOD makes its first parameter a `this`
+    # receiver, and `ParamArrayAttribute` on a PARAMETER makes it `params`.
+    # Nothing in a ParamDef row encodes either, so the emitter can only
+    # recover them from the metadata's attribute blob:
+    #
+    #   attributeDataRange: (uint32 token, int32 blobStart) rows, 8 bytes
+    #     each, grouped ONE SORTED WINDOW PER IMAGE in images-table order.
+    #     A token is IMAGE-LOCAL: `MethodDef.token`/`ParamDef.token` are
+    #     per-image rids, so the same 32-bit value names one row in every
+    #     image. Reading every row that carries a token value therefore
+    #     unions DIFFERENT types' attributes -- measured on unitask,
+    #     `Mono.RuntimeMarshal.FreeAssemblyName` (0x0600004A) would collect
+    #     UnityEngine's `FreeFunctionAttribute`, an
+    #     `AsyncStateMachineAttribute` and two `NativeMethodAttribute`s
+    #     from other images' rid 74. The window bounds live in each image
+    #     row's own trailing (customAttributeStart, customAttributeCount)
+    #     pair and are accepted only when they are CONTIGUOUS in image
+    #     order, end inside the table, and each window's tokens are
+    #     non-decreasing -- a whole-table structural proof, not a
+    #     heuristic: unitask's 49 windows are 0+1220, 1220+1820,
+    #     3040+1536, ... covering 9,759 of 9,760 rows, and survivors' 75
+    #     cover 31,997 of 31,998.
+    #   attributeData at blobStart: a `compressed uint` attribute count,
+    #     then that many FIXED 4-byte MethodDef rows naming each
+    #     attribute's CONSTRUCTOR, then per attribute the argument payload
+    #     (argumentCount / fieldCount / propertyCount, compressed uint,
+    #     then the self-describing values). Only the header is read here:
+    #     the constructor list is the whole answer, sits BEFORE any
+    #     argument bytes, and therefore needs no value-encoding
+    #     assumption. Attribute TYPE identity follows from the
+    #     constructor's declaring TypeDef.
+    #
+    # Every failure path returns None ("undecidable"), never a guess, and
+    # the signature layer declines on None. Callers only ever ADD a
+    # modifier on a positive hit, so an empty set cannot change output either.
+
+    def _attr_range_windows(self):
+        """(start, count) window into attributeDataRange for every image,
+        or None when this metadata cannot supply them. Per instance: every
+        index here is binary-local (a shared map would hand a second
+        fixture the first binary's rows)."""
+        key = '_attr_window_cache'
+        if key in self.__dict__:
+            return self.__dict__[key]
+        res = None
+        try:
+            h = self.meta.hdr
+            md = self.meta
+            if md.version >= 29 and 'attributeDataRangeOffset' in h \
+                    and 'imagesOffset' in h:
+                d = md.d
+                rs = h['attributeDataRangeSize']
+                n = h.get('attributeDataRangeCount') or rs // 8
+                io = h['imagesOffset']
+                cnt = h.get('imagesCount') or h['imagesSize'] // 40
+                stride = h['imagesSize'] // cnt if cnt else 0
+                if cnt <= 0 or stride < 8:
+                    raise ValueError('unreadable image table')
+                ro = h['attributeDataRangeOffset']
+                toks = [u32(d, ro + i * 8) for i in range(n)]
+                dstarts = [i32(d, ro + i * 8 + 4) for i in range(n)]
+                windows = []
+                prev_end = 0
+                for i in range(cnt):
+                    b = io + i * stride
+                    st = i32(d, b + stride - 8)
+                    ct = u32(d, b + stride - 4)
+                    if st != prev_end or ct < 0 or st + ct > n:
+                        raise ValueError('image attribute windows not contiguous')
+                    mine = toks[st:st + ct]
+                    if any(b2 < a2 for a2, b2 in zip(mine, mine[1:])):
+                        raise ValueError('image attribute window not token-ordered')
+                    for k in range(ct):
+                        if not 0 <= dstarts[st + k] < h['attributeDataSize']:
+                            raise ValueError('attribute row out of the blob')
+                    windows.append((st, ct))
+                    prev_end = st + ct
+                res = tuple(windows)
+        except Exception:
+            res = None
+        self.__dict__[key] = res
+        return res
+
+    def _attr_token_rows(self, image):
+        """token -> tuple of blob starts for ONE image's own window."""
+        cache = self.__dict__.setdefault('_attr_rows_cache', {})
+        if image in cache:
+            return cache[image]
+        rows = None
+        windows = self._attr_range_windows()
+        if windows is not None and 0 <= image < len(windows):
+            start, count = windows[image]
+            d = self.meta.d
+            ro = self.meta.hdr['attributeDataRangeOffset']
+            acc = {}
+            for k in range(count):
+                tok = u32(d, ro + (start + k) * 8)
+                st = i32(d, ro + (start + k) * 8 + 4)
+                acc.setdefault(tok, []).append(st)
+            rows = {k: tuple(v) for k, v in acc.items()}
+        cache[image] = rows
+        return rows
+
+    def custom_attr_ctors(self, token, image=-1):
+        """Constructor MethodDef indices of one token's custom attributes
+        inside one image's window.
+
+        Returns a frozenset (possibly empty: that token owns no row there)
+        or None when the image / token / rows cannot be decided.
+        """
+        if image is None or image < 0:
+            return None
+        cache = self.__dict__.setdefault('_attr_ctor_cache', {})
+        key = (image, token)
+        if key in cache:
+            return cache[key]
+        rows = self._attr_token_rows(image)
+        out = None
+        if rows is not None:
+            h = self.meta.hdr
+            d = self.meta.d
+            dao = h['attributeDataOffset']
+            dend = dao + h['attributeDataSize']
+            acc = set()
+            failed = False
+            for st in rows.get(token, ()):
+                try:
+                    cnt, w = read_compressed_uint(d, dao + st)
+                    # 28 is the largest real count on the fixtures; a value
+                    # this large means the header is not where we think.
+                    if cnt > 256:
+                        raise ValueError('implausible attribute count')
+                    for k in range(cnt):
+                        o = dao + st + w + 4 * k
+                        if o + 4 > dend:
+                            raise ValueError('constructor row past the blob')
+                        c = i32(d, o)
+                        if not 0 <= c < len(self.meta.methods):
+                            raise ValueError('constructor row out of range')
+                        acc.add(c)
+                except Exception:
+                    failed = True
+                    break
+            if not failed:
+                out = frozenset(acc)
+        cache[key] = out
+        return out
+
+    def _attr_full_name(self, ctor_index):
+        """`Namespace.Name` of the TypeDef that declares an attribute
+        constructor, or '' when that row is unreadable."""
+        cache = self.__dict__.setdefault('_attr_name_cache', {})
+        nm = cache.get(ctor_index)
+        if nm is None:
+            nm = ''
+            try:
+                m = self.meta.methods[ctor_index]
+                if m.name == '.ctor' and 0 <= m.declaring < len(self.meta.typedefs):
+                    td = self.meta.typedefs[m.declaring]
+                    nm = ('%s.%s' % (td.namespace, td.name)) if td.namespace else td.name
+            except Exception:
+                nm = ''
+            cache[ctor_index] = nm
+        return nm
+
+    def has_custom_attr(self, token, full_name, image=-1):
+        """True / False / None (undecidable) for one attribute type name.
+
+        False means "the window was readable and this attribute is not
+        among the token's rows there"; None means "do not decide". Callers
+        must treat None exactly like False (no output change).
+        """
+        ctors = self.custom_attr_ctors(token, image)
+        if ctors is None:
+            return None
+        for c in ctors:
+            if self._attr_full_name(c) == full_name:
+                return True
+        return False
