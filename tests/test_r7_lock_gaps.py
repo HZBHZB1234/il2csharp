@@ -371,7 +371,7 @@ def test_gate_removal_for_item_b_reproduces_the_refusal():
     def strict(self, post, toks):
         for t in toks:
             rx = re.compile(r'(?<![\w.])%s(?![\w])' % re.escape(t))
-            for s in post:
+            for _i, _d, s in post:
                 if not rx.search(s):
                     continue
                 if _dec()._lock_pure_stmt(s) == t and ' = ' in s \
@@ -392,6 +392,114 @@ def test_a_bare_declaration_of_a_live_head_token_still_declines():
     out = _pass(lines)
     assert not _counts(out)[2], out
     assert 'Work(obj8);' in [s.strip() for s in out]
+
+
+# ============ ROUND 3 (t42 review): the monitor must be defined at the lock
+#
+# R2a: `_lock_monitor_proved` proved the monitor is not a token the fold DROPS,
+# never that it is DEFINED at the lock. Both witnesses below decline now; the
+# reviewer's own witness (declaration before the try, every definition after
+# the twin) is pinned in tests/test_r7_lock_adversarial.py.
+
+
+def test_r2a_a_monitor_declared_only_after_the_fold_declines():
+    """R2a, the "declared-after" witness: nothing above the lock declares
+    `obj5` -- its declaration and both definitions sit AFTER the twin -- so
+    the emitted `lock (obj5)` would precede its own declaration (CS0103)."""
+    lines = _lines(outer=('object obj1 = obj2;',),
+                   head=('bool flag1 = false;',),
+                   enter='System.Threading.Monitor.Enter(obj5, ref flag1);',
+                   tail=('object obj5;', 'obj5 = state;', 'obj5 = other;'))
+    out = _pass(lines)
+    assert not _counts(out)[2], out
+
+
+def test_r2a_a_definition_above_the_lock_proves_it():
+    """The positive side: a surviving definition in `st[:tri]` licenses the
+    emission (`_lock_defines`, not a bare `T obj;`). Two definitions keep the
+    token unresolved, so the emitted text is the token itself."""
+    lines = _lines(outer=('object obj5 = this.other;', 'object obj1 = obj2;'),
+                   head=('bool flag1 = false;',),
+                   enter='System.Threading.Monitor.Enter(obj5, ref flag1);',
+                   twin=('if (!(!flag1))', '{',
+                         'System.Threading.Monitor.Exit(obj5);', '}'),
+                   tail=('obj5 = state;',))
+    out = _pass(lines)
+    assert _counts(out)[2] == ['lock (obj5)'], out
+
+
+def test_r2a_this_and_metadata_parameters_need_no_declaration():
+    """The exemption that keeps real folds: `this` and the current method's
+    metadata parameters are in scope without a statement (survivors
+    CookieContainer.MergeUpdateCollections folds `lock (source)`)."""
+    d = _dec()
+    st = ['try', '{', 'System.Threading.Monitor.Enter(source, ref flag1);', '}']
+    assert d._lock_monitor_proved(st, 0, 3, 'obj5', []) is False   # no def
+    assert d._lock_monitor_proved(st, 0, 3, 'this', []) is True
+    d._lock_monitor_params = lambda: frozenset({'source'})
+    assert d._lock_monitor_proved(st, 0, 3, 'source', []) is True
+
+
+def test_gate_removal_for_r2a_readmits_an_undefined_monitor():
+    """FAILING-IF-REVERTED: with `_lock_monitor_proved` neutralised the fold
+    emits `lock (obj5)` above its declaration (CS0103)."""
+    lines = _lines(outer=('object obj1 = obj2;',),
+                   head=('bool flag1 = false;',),
+                   enter='System.Threading.Monitor.Enter(obj5, ref flag1);',
+                   twin=('if (!(!flag1))', '{',
+                         'System.Threading.Monitor.Exit(obj5);', '}'),
+                   tail=('object obj5;', 'obj5 = state;', 'obj5 = other;'))
+    assert not _counts(_pass(lines))[2]
+    out = _pass(lines, _lock_monitor_proved=lambda self, st, tri, fb, o, tk: True)
+    assert _counts(out)[2] == ['lock (obj5)'], out
+
+
+# ============ R2b: the write licence is scoped to one block
+def test_r2b_a_declaration_above_the_write_still_licenses_it():
+    """The licence is scoped, not removed: a declaration of the dropped token
+    at the SAME depth and EARLIER in the surviving text still folds."""
+    lines = _lines(outer=('bool flag1;', 'object obj1 = obj2;'),
+                   head=('object obj5 = this.syncLock;',
+                         'bool flag1 = false;'),
+                   tail=('flag1 = true;',))
+    out = _pass(lines)
+    assert _counts(out)[2] == ['lock (this.syncLock)'], out
+
+
+def test_r2b_a_nested_declaration_does_not_license_a_later_write():
+    """R2b: a declaration inside a braced block in the kept gap licensed a
+    write AFTER that block (`any(_lock_declares(x, t) for x in post)`), so
+    the emitted body assigned a local out of scope there (CS0103). The
+    licence now needs the same brace depth; this witness lives in the
+    reviewer's file too, pinned here for the round-3 gate."""
+    lines = _lines(gap=('if (c)', '{', 'bool flag1 = false;', '}'),
+                   tail=('flag1 = true;',))
+    out = _pass(lines)
+    assert not _counts(out)[2], out
+
+
+# ============ R2c: the carrier set closes by textual mention + the backstop
+def test_r2c_a_cast_or_deref_carrier_registers_the_flag():
+    """R2c: `obj9 = (object)obj7;` hides the carrier from the exact-copy
+    shapes, so an in-body store through `*(obj9 + 0x0)` was invisible."""
+    for carrier in ('object obj9 = (object)obj7;',
+                    'object obj9 = *(&obj7 + 0x0);'):
+        outer = ('bool flag1 = false;', 'object obj7 = &flag1;', carrier,
+                 'object obj1 = obj2;')
+        head = ('object obj5 = this.syncLock;',)
+        out = _pass(_lines(head=head, outer=outer,
+                           body=('*(obj9 + 0x0) = 0;', 'Work();')))
+        assert not _counts(out)[2], (carrier, out)
+
+
+def test_r2c_the_address_outside_the_prefix_is_a_backstop():
+    """R2c, the reviewer's cheaper option as a backstop: any `&flag` outside
+    the region prefix declines the fold, whatever spelling carries it."""
+    outer = ('bool flag1 = false;', 'object obj7 = &flag1;', 'object obj1 = obj2;')
+    head = ('object obj5 = this.syncLock;',)
+    out = _pass(_lines(head=head, outer=outer,
+                       body=('Helper(&flag1);', 'Work();')))
+    assert not _counts(out)[2], out
 
 
 # ======================= the rest of the stage is unchanged on a decline

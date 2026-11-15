@@ -21,13 +21,16 @@ Order of attack (the contract's order):
 3. THE DEAD-DECLARATION RULE -- the exemption t25 ADDED.  A bare `T tok;`
    reads nothing, so it is not a use; but a *write* (`tok = rhs;`) is not
    self-contained, and the fold deletes the head declaration.  Textual reads
-   are all caught (the rule is sound for reads); the writes are not, and
-   neither is the fold's OWN emitted monitor expression.  Findings F1/F2/F3
-   below are pinned as STRICT xfail: they reproduce today, they are absent
-   from both fixtures (measured 0 sites), and converting them to passing
-   decline pins is the round-8 fix.
+   are all caught (the rule is sound for reads); the writes were not, and
+   neither was the fold's OWN emitted monitor expression.  Findings F1/F2/F3
+   below were strict xfails until t41 (`92a8faf`) and are PASSING decline
+   pins now; the R2 findings at the end of the file were the same three
+   proofs one step further out, strict xfails until t50, also passing pins
+   (R2a: the monitor must be DEFINED at the lock; R2b: the write licence is
+   scoped to one brace depth; R2c: the carrier set closes by textual
+   mention, with an address-outside-the-prefix backstop).
 
-Both findings are PRE-EXISTING in round 6 (`7c56bff`), not introduced by t25:
+Both findings were PRE-EXISTING in round 6 (`7c56bff`), not introduced by t25:
 `test_reverting_the_t25_gates_reproduces_round_6_output` runs the round-6
 `_lock_try_fold` verbatim and pins the same unsound output, so attribution is
 measured, not asserted.
@@ -321,7 +324,7 @@ def test_reverting_item_b_reproduces_the_refusal():
     def strict(self, post, toks):
         for t in toks:
             rx = re.compile(r'(?<![\w.])%s(?![\w])' % re.escape(t))
-            for s in post:
+            for _i, _d, s in post:
                 if not rx.search(s):
                     continue
                 if self._lock_pure_stmt(s) == t and ' = ' in s \
@@ -476,3 +479,61 @@ def test_a_declined_fold_moves_nothing_else(lines):
     out = _pass(lines)
     # the only change a decline may make is the twin drop (4 lines)
     assert len(lines) - len(out) in (0, 4, 7), (len(out), len(lines))
+
+
+# ===========================================================================
+# ROUND 2 (t42 review of the t41 repair): residual holes of the same classes
+#
+# The t41 repair closed the four round-1 findings (F1/F1b monitor, F2 write
+# exemption, F3 carrier hop) -- the pins above are passing on HEAD 92a8faf.
+# These three shapes were the same proofs taken one step further and they
+# then folded, so each was a STRICT xfail naming the gate that had to grow.
+# CLOSED in t50: all three are PASSING decline pins now, and the comments
+# below name the gate that closed each one. All three were constructed-only
+# (0 live sites in unitask and survivors, measured with _r7r2_probe.py);
+# none was introduced by the t41 repair -- the pre-repair pass folded them
+# too (verified by running these shapes against il2cpp/dec/highlevel.py at
+# 84d6569).
+# ===========================================================================
+
+
+# CLOSED in t50: `_lock_monitor_proved` now requires a surviving
+# DEFINITION of the monitor token in `st[:tri]` (`_lock_defines`: `T tok =
+# rhs;` or `tok = rhs;`, never a bare `T tok;`), and exempts only `this`,
+# `base` and the current method's metadata parameters
+# (`_lock_monitor_params`, read from the Lifter's `_current_method`).
+def test_r2a_the_monitor_must_be_defined_before_the_lock():
+    lines = _lines(outer=('object obj5;', 'object obj1 = obj2;'),
+                   head=('bool flag1 = false;',),
+                   enter='System.Threading.Monitor.Enter(obj5, ref flag1);',
+                   fin=['}', 'finally', '{', 'if (!flag1)', '{', '}', 'else',
+                        '{', 'System.Threading.Monitor.Exit(obj5);', '}', '}'],
+                   twin=['if (!(!flag1))', '{',
+                         'System.Threading.Monitor.Exit(obj5);', '}'],
+                   tail=('obj5 = state;', 'obj5 = other;'))
+    out = _pass(lines)
+    assert not _counts(out)[2], out
+
+
+# CLOSED in t50: `_lock_surviving` carries each surviving line's brace
+# depth, and `_lock_dead_tokens` accepts a declaration as the licence for
+# a bare write only at the SAME depth and EARLIER in the surviving text.
+def test_r2b_a_nested_block_declaration_does_not_license_a_later_write():
+    lines = _lines(gap=('if (c)', '{', 'bool flag1 = false;', '}'),
+                   tail=('flag1 = true;',))
+    out = _pass(lines)
+    assert not _counts(out)[2], out
+
+
+# CLOSED in t50, two ways: the carrier fixpoint now follows a TEXTUAL
+# mention of a carrier in any `tok = <rhs>`, and
+# `_lock_flag_addressed_outside` declines the fold outright when the
+# flag's address is taken outside the region prefix (the reviewer's
+# cheaper option, taken as the backstop).
+def test_r2c_the_alias_carrier_chain_must_survive_a_cast():
+    outer = ('bool flag1 = false;', 'object obj7 = &flag1;',
+             'object obj9 = (object)obj7;', 'object obj1 = obj2;')
+    head = ('object obj5 = this.syncLock;',)
+    out = _pass(_lines(head=head, outer=outer,
+                       body=('*(obj9 + 0x0) = 0;', 'Work();')))
+    assert not _counts(out)[2], out
