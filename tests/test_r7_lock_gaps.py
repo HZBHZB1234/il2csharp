@@ -62,8 +62,16 @@ TWIN = ['if (!(!flag1))', '{', EXIT_ARG, '}']
 
 
 def _lines(body=('object obj9 = sub_x();', 'Work();'), fin=None, twin=None,
-           gap=(), tail=(), pre=None):
-    return (list(PRE if pre is None else pre) + list(body)
+           gap=(), tail=(), pre=None, head=None, outer=(), enter=None):
+    """The region template. `head` replaces the prefix between `try {` and the
+    Enter, `enter` replaces the Enter line, `outer` prepends lines before the
+    `try`."""
+    pre = list(PRE if pre is None else pre)
+    if head is not None:
+        # PRE is `<outer glue> try { <region prefix> ENTER`; keep the `try {`
+        # (indices 2,3) and append the caller's region prefix
+        pre = pre[2:4] + list(head) + [ENTER if enter is None else enter]
+    return (list(outer) + pre + list(body)
             + list(FIN if fin is None else fin) + list(gap)
             + list(TWIN if twin is None else twin) + list(tail))
 
@@ -196,10 +204,40 @@ def test_a_flag_written_through_its_address_alias_blocks_the_fold():
 def test_gate_removal_for_gap_2_reproduces_the_finding():
     """FAILING-IF-REVERTED: with the flag gate removed the fold fires on a
     body that clears its own lock flag -- a `lock` that releases where the
-    native finally does not."""
-    lines = _lines(['flag1 = false;', 'Work();'])
+    native finally does not.
+
+    The flag is declared OUTSIDE the region here, so the dead-token gate
+    cannot see the write (the flag is not one of the tokens the fold drops).
+    That isolates the gate being reverted: with it, the same shape declines."""
+    lines = _lines(body=('flag1 = false;', 'Work();'),
+                   outer=('bool flag1 = false;', 'object obj1 = obj2;'),
+                   head=('object obj5 = this.syncLock;',),
+                   tail=('return;',))
+    assert not _counts(_pass(lines))[2]
     out = _pass(lines, _lock_flag_touched=lambda self, st, lo, hi, f: False)
     assert _counts(out)[2] == ['lock (this.syncLock)'], out
+
+
+def test_gate_removal_for_the_monitor_proof_reproduces_f1():
+    """FAILING-IF-REVERTED: the t31 review's F1. Two head definitions of the
+    capture mean `_lock_resolve` cannot get through them, so the fold would
+    emit `lock (obj5)` while deleting BOTH definitions (CS0103).
+
+    Two independent gates catch it -- `_lock_monitor_proved` and the appended
+    `lock (obj)` mention measured by `_lock_dead_tokens` -- so the revert has
+    to remove both; defence in depth, not a single point of failure."""
+    lines = _lines(
+        head=('object obj5 = this.other;', 'object obj5 = this.syncLock;',
+              'bool flag1 = false;'),
+        enter='System.Threading.Monitor.Enter(obj5, ref flag1);',
+        twin=('if (!(!flag1))', '{',
+              'System.Threading.Monitor.Exit(obj5);', '}'))
+    assert not _counts(_pass(lines))[2]            # the gates decline it
+    out = _pass(lines,
+                _lock_monitor_proved=lambda self, st, tri, fb, obj, toks: True,
+                _lock_dead_tokens=lambda self, post, toks: True)
+    assert _counts(out)[2] == ['lock (obj5)'], out
+    assert 'object obj5 = this.syncLock;' not in [s.strip() for s in out]
 
 
 # ============================== ITEM B: a bare declaration is not a use
@@ -273,12 +311,12 @@ def test_gate_removal_for_the_declaration_test_readmits_a_return():
     permissive = re.compile(r'^(?:[A-Za-z_@][\w@.<>,\[\]*? ]*?\s+)?'
                             r'([A-Za-z_]\w*);$')
 
-    def loose_decl(self, s):
+    def loose_decl(cls, s):
         m = permissive.match(s.strip())
         return m.group(1) if m else None
 
     lines = _lines(tail=['return obj5;'])
-    out = _pass(lines, _lock_decl_token=loose_decl)
+    out = _pass(lines, _lock_decl_token=classmethod(loose_decl))
     assert _counts(out)[2], out                     # the fold fires ...
     # ... and `obj5` is gone: no declaration and no assignment survives, so
     # the surviving `return obj5;` is a reference to a deleted local

@@ -412,6 +412,33 @@ class _HighLevelMixin:
             return tok
         return cls._lock_decl_token(s)
 
+    @classmethod
+    def _lock_declares(cls, s: str, tok: str) -> bool:
+        """True when `s` DECLARES `tok` -- `T tok;` or `T tok = rhs;` with a
+        real type spelling (the same positive type test `_lock_decl_token`
+        uses, extended to the initialised form).
+
+        A bare `tok = rhs;` is an assignment, not a declaration: it keeps the
+        token's value but not its existence, so the fold may rely on it only
+        when some OTHER surviving line declares `tok` (t31 review F2 -- the
+        fold deletes exactly the head declaration such a write leans on, and
+        emitted an assignment to an undeclared local, CS0103)."""
+        if cls._lock_decl_token(s) == tok:
+            return True                     # `T tok;` -- one positive test
+        t = s.strip()
+        if not t.endswith(';') or ';' in t[:-1]:
+            return False
+        m = re.match(r'^(?:([A-Za-z_@][\w@.,<>\[\]*? ]*?)\s+)?'
+                     r'([A-Za-z_]\w*)(?: = .+)?;$', t)
+        if not m or m.group(2) != tok:
+            return False
+        typ = (m.group(1) or '').strip()
+        if not typ:
+            return False                    # `tok = rhs;` / `tok;`
+        if any(w in cls._LOCK_KEYWORDS for w in cls._lock_top_words(typ)):
+            return False
+        return bool(re.fullmatch(r'[A-Za-z_@][\w@.,<>\[\]*? ]*', typ))
+
     _LOCK_LITERAL_RX = re.compile(
         r'^(?:null|true|false|default|-?0x[0-9a-fA-F]+|-?\d+(?:\.\d+)?'
         r'[fdmulFDMUL]{0,2})$')
@@ -444,25 +471,39 @@ class _HighLevelMixin:
         if not flag or not self._LOCK_TOK_RX.match(flag):
             return True                     # unusable flag: decline
         toks = {flag}
-        for s in st:
-            m = re.match(r'^(?:.+?\s+)?([A-Za-z_]\w*) = &\s*([A-Za-z_]\w*);$',
-                         s)
-            if m and m.group(2) == flag:
+        # close the alias set TRANSITIVELY: `obj7 = &flag1` is the funclet's
+        # carried address, and `obj9 = obj7` (or `obj9 = &obj7`) carries it a
+        # hop further; a store through ANY carrier writes the flag. One hop
+        # was not enough (t31 review F3), and the fixpoint costs nothing --
+        # it can only add tokens to a decline test.
+        changed = True
+        while changed:
+            changed = False
+            for s in st:
+                m = re.match(r'^(?:.+?\s+)?([A-Za-z_]\w*) = &?\s*'
+                             r'([A-Za-z_]\w*);$', s)
+                if not m or m.group(1) in toks or m.group(2) not in toks:
+                    continue
                 toks.add(m.group(1))
+                changed = True
         rx = re.compile(r'(?<![\w.])(?:%s)(?![\w])'
                         % '|'.join(re.escape(t) for t in sorted(toks)))
         return any(rx.search(s) for s in st[lo:hi])
 
     def _lock_dead_tokens(self, post, toks) -> bool:
         """Every token the fold drops is provably DEAD in the text that
-        survives: each mention of it is either that token's own pure
-        self-assignment which does not read it, or a bare declaration
-        `object objN;` / `bool flagN;`.
+        survives: each mention of it is a DECLARATION of it (`T objN;` /
+        `T objN = rhs;` -- reads nothing, and the declaration keeps the token
+        declared), or a pure write to it that reads nothing AND leans on a
+        declaration that survives.
 
         Why a bare declaration is not a use: it initialises nothing, reads
         nothing, and `_render` mints it for a local whose first assignment
         is inside the region, so after the fold it is a declaration with
-        zero readers on every path. One READ anywhere in the surviving text
+        zero readers on every path. Why a bare WRITE is not self-contained
+        (t31 review F2): the fold deletes the head declaration it leans on,
+        so `flag1 = flag2;` in the kept gap used to survive as an assignment
+        to an undeclared local. One READ anywhere in the surviving text
         keeps today's text (decline-by-default)."""
         for t in toks:
             rx = re.compile(r'(?<![\w.])%s(?![\w])' % re.escape(t))
@@ -471,10 +512,47 @@ class _HighLevelMixin:
                     continue
                 if self._lock_pure_stmt(s) == t and ' = ' in s \
                         and not rx.search(s.split(' = ', 1)[1]):
-                    continue                # its own write, reads nothing
-                if self._lock_decl_token(s) == t:
-                    continue                # bare declaration: not a use
+                    # a pure write to t that does not read it
+                    if self._lock_declares(s, t):
+                        continue            # `T t = rhs;` declares it
+                    if any(self._lock_declares(x, t) for x in post):
+                        continue            # leans on a surviving declaration
+                    return False            # the write would dangle
+                if self._lock_declares(s, t):
+                    continue                # `T t;` / `T t = rhs;`: not a use
                 return False
+        return True
+
+    def _lock_monitor_proved(self, st, tri, fb, obj, toks) -> bool:
+        """`lock (obj)` may only be emitted when `obj` itself survives the
+        fold.
+
+        The emitted line is one more place the fold WRITES a name, and the
+        dead-token gate never measured it (t31 review F1/F1b): with two head
+        definitions of the capture, or a bare declaration outside the region
+        plus head assignments, `_lock_resolve` cannot get through them and
+        returns the plain token -- the fold then deleted the token's
+        definitions/declaration and still emitted `lock (obj5)` (CS0103), or
+        locked a token whose only surviving text is an unassigned declaration
+        (CS0165).
+
+        Two admissible proofs, decline-by-default:
+          * `obj` is not one of the tokens the fold drops, and the emitted
+            line adds no read `_lock_dead_tokens` cannot see (the caller
+            appends `lock (obj)` to `post` for exactly that reason); or
+          * `obj` is a plain identifier whose every definition and every bare
+            declaration sits OUTSIDE the dropped range `st[tri:fb+1]`, so the
+            token keeps its own text.
+        A dropped token is never a proved monitor -- that is the finding."""
+        if obj in toks:
+            return False
+        if not self._LOCK_TOK_RX.match(obj):
+            return True                     # a member/mixed expression
+        for s in st[tri:fb + 1]:
+            if self._lock_declares(s, obj):
+                return False                # its declaration is dropped
+            if re.match(r'^(?:.+?\s+)?%s = ' % re.escape(obj), s):
+                return False                # one of its definitions is dropped
         return True
 
     def _lock_try_fold(self, lines, st, tri, tb, ei, fb, ts, t_end, tail):
@@ -512,10 +590,13 @@ class _HighLevelMixin:
         # dropped tokens -- including the statements kept between the
         # finally and the twin, which round 6 left out, so a gap reading a
         # dropped capture survived as a reference to a local that no longer
-        # exists (round-7/t25 gap 1)
+        # exists (round-7/t25 gap 1) -- and including the `lock (obj)` line
+        # the fold itself writes (t31 review F1).
         post = st[:tri] + [s.strip() for s in body] + st[fb + 1:ts] \
             + st[t_end + 1:]
-        if not self._lock_dead_tokens(post, toks):
+        if not self._lock_monitor_proved(st, tri, fb, obj, toks):
+            return None
+        if not self._lock_dead_tokens(post + ['lock (%s)' % obj, '{'], toks):
             return None
         # the region's own live-out copies sit between the finally and the
         # twin; they stay exactly where they were, after the lock block
