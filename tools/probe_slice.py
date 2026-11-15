@@ -133,6 +133,9 @@ def main(argv=None):
 
     if args.diff:
         base = json.loads(Path(args.diff).read_text(encoding='utf-8'))
+        note = fingerprint_note(base, report)
+        if note:
+            print(note)
         b, a = base['methods'], report['methods']
         added = sorted(set(a) - set(b), key=int)
         removed = sorted(set(b) - set(a), key=int)
@@ -152,6 +155,32 @@ def main(argv=None):
 
     print('sampled %d methods, 0 crashes' % len(report['methods']))
     return 0
+
+
+def fingerprint_note(base, report):
+    """Warn when a pin was taken from a DIFFERENT source tree.
+
+    A pin is only an attribution instrument when the source that produced it
+    is the same source being diffed. With several people (or agents) editing
+    one working tree, a stale pin reports every teammate's edit as a change
+    in YOUR change-set: measured in round 6, a pin taken at the start of the
+    round read 266 phantom changes at the start of a session and 395 by the
+    end, none of them attributable to the task that ran the diff.
+
+    Returns a warning string, or None when the fingerprints agree (or when
+    either side predates the field). Exit codes are deliberately unchanged:
+    a stale pin is a caution, not a failure.
+    """
+    want = (base or {}).get('source_sha256')
+    have = (report or {}).get('source_sha256')
+    if not want or not have or want == have:
+        return None
+    return ('WARNING: this pin came from a DIFFERENT source tree '
+            '(pin %s, now %s). Every diff below may include edits made by '
+            'someone else since the pin was taken, so the change-set is NOT '
+            'attributable to one change. Re-pin from the tree under test, or '
+            'attribute with an in-process A/B (neutralise the pass, lift '
+            'twice) instead.' % (want, have))
 
 
 if __name__ == '__main__':
