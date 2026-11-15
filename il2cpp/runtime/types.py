@@ -121,6 +121,88 @@ class _TypesMixin:
     def _type_enum(t):
         return (t[1] >> 16) & 0xFF if t else 0
 
+    def _nullable_arg_tuples(self, gc_ptr):
+        """Closed type tuples of one generic instantiation, or None.
+
+        Same rows `_inst_args` renders, kept as TUPLES so a positional rule can
+        ask what an argument IS rather than what it prints.
+        """
+        try:
+            o = self.bin.va2off(gc_ptr)
+            if o is None:
+                return None
+            return self._argv_type_tuples(u64(self.bin.d, o),
+                                         u64(self.bin.d, o + 8))
+        except Exception:
+            return None
+
+    def _is_value_type_ty(self, ty) -> bool:
+        """True only for a CLOSED value-type Il2CppType tuple.
+
+        `Nullable<T>`'s argument must be a non-nullable value type, so this is
+        the gate that decides whether the `X?` spelling is legal C#: VAR/MVAR
+        (`T?` would mean a nullable REFERENCE type under C# 8), classes,
+        strings, arrays, pointers, byrefs and unreadable rows all decline.
+        """
+        if not isinstance(ty, tuple) or len(ty) != 2:
+            return False
+        if (ty[1] >> 29) & 1:
+            return False                       # byref is never a `?` operand
+        te = self._type_enum(ty)
+        if te == 0x11:                         # VALUETYPE row (struct / enum)
+            return True
+        if te in (0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09,
+                  0x0a, 0x0b, 0x0c, 0x0d, 0x18, 0x19):
+            return True                        # I1..R8, I, U
+        if te == 0x15:                         # closed inst of a struct def
+            td = self.td_of_ty(ty)
+            return td is not None and bool(
+                getattr(self.meta.typedefs[td], 'is_valuetype', False))
+        return False
+
+    def _is_nullable_def(self, td_idx) -> bool:
+        """True when `td_idx` is metadata's `System.Nullable`1`."""
+        try:
+            if not (0 <= td_idx < len(self.meta.typedefs)):
+                return False
+            td = self.meta.typedefs[td_idx]
+            return (getattr(td, 'name', '') == 'Nullable`1'
+                    and getattr(td, 'namespace', '') == 'System')
+        except Exception:
+            return False
+
+    def _nullable_inst_name(self, base_td, arg_tups, depth):
+        """`Nullable<X>` spelled `X?`, or None to keep today's text.
+
+        ONE rule for every position: this runs inside `_generic_inst_name`, so
+        a Nullable rendered at top level (a declaration) and the same row
+        rendered as a generic ARGUMENT (through `_argv_names` -> `type_name`)
+        take the identical branch and cannot disagree.  The source spells
+        `int?`/`double?`; `Nullable<int>` is only a different SPELLING of the
+        same type, never a different type -- but a wrong nullability inside a
+        generic argument (`Func<TSource, int?>` vs `Func<TSource, int>`) is a
+        silent contract error, so the spelling is worth keeping faithful.
+
+        Declines (byte-identical today's `Nullable<X>`): an argument that is
+        not a closed value type (open `T`, a class, an array, a pointer, a
+        byref), an unreadable row, an arity other than one, and a rendered
+        argument that already carries a suffix `?`/`*`/`]`.
+        """
+        try:
+            if not self._is_nullable_def(base_td):
+                return None
+            if not arg_tups or len(arg_tups) != 1:
+                return None
+            x = arg_tups[0]
+            if not self._is_value_type_ty(x):
+                return None
+            nm = self.type_name(x, depth + 1)
+            if not nm or nm in ('object', 'void') or nm.endswith(('*', '?', ']')):
+                return None
+            return nm + '?'
+        except Exception:
+            return None
+
     def _generic_inst_name(self, gc_ptr, depth) -> str:
         b = self.bin
         synth = self.__dict__.get('_synthetic_insts', {}).get(gc_ptr)
@@ -136,6 +218,10 @@ class _TypesMixin:
                 base = full
             else:
                 base = 'object'
+            nn = self._nullable_inst_name(dd if te in (0x11, 0x12) else -1,
+                                          arg_tups, depth)
+            if nn is not None:
+                return nn
             sargs = [self.type_name(a, depth + 1) for a in arg_tups]
             if full is not None:
                 dist = self._distribute_nested_args(dd, full, sargs)
@@ -163,6 +249,11 @@ class _TypesMixin:
             base = full
         else:
             base = 'object'
+        nn = self._nullable_inst_name(
+            d if te in (0x11, 0x12) else -1,
+            self._nullable_arg_tuples(class_inst), depth)
+        if nn is not None:
+            return nn
         args = self._inst_args(class_inst, depth)
         if args is None:
             return base
