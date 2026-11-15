@@ -310,43 +310,48 @@ def test_a_nested_lock_inside_the_body_declines_the_outer_region():
 
 
 def test_a_pure_gap_copy_is_kept_and_the_fold_still_happens():
-    out = _pass(_lines(tail=['return;'], gap=['obj9 = obj8;']))
+    # the gap statement reads no token the fold drops (`state` outlives the
+    # region), so the fold fires and the statement is kept verbatim
+    out = _pass(_lines(tail=['return;'], gap=['Helper(state);']))
     ent, exi, locks = _counts(out)
     assert locks and (ent, exi) == (0, 0)
-    assert any(s.strip() == 'obj9 = obj8;' for s in out)
+    assert any(s.strip() == 'Helper(state);' for s in out)
 
 
-@pytest.mark.xfail(strict=True, reason=(
-    "FINDING (round 1): the fold drops the protected region prefix "
-    "declarations (obj5/flag1/the funclet aliases) but keeps the "
-    "between-finally-and-twin statements verbatim, and its unused-token check "
-    "(post = st[:tri] + body + st[t_end+1:]) EXCLUDES those kept statements. "
-    "A gap that mentions a dropped prefix token therefore survives as a "
-    "reference to a local that is no longer declared. Measured latent on the "
-    "unitask fixture (0 of 7 folds have such a gap), so this is a proof gap, "
-    "not a live defect: the fix is to include the gap lines in the "
-    "unused-token check."))
+# CLOSED in round 7 (t25, gap 1): the fold's unused-token check now includes
+# the statements kept between the finally and the twin (`post` gained
+# `st[fb+1:ts]`), so a gap that reads a dropped prefix token can no longer
+# survive as a reference to a local that no longer exists. Proof test:
+# tests/test_r7_lock_gaps.py::test_gap_reading_a_dropped_capture_blocks_the_fold.
+# Round 1 pinned this as a strict xfail; the gate it asked for is the gate
+# that now exists, so the finding is closed and the test asserts the honest
+# output instead.
 def test_a_gap_that_mentions_a_dropped_prefix_token_must_block_the_fold():
-    out = _pass(_lines(tail=['return;'], gap=['Helper(ref flag1);']))
+    lines = _lines(tail=['return;'], gap=['Helper(ref flag1);'])
+    out = _pass(lines)
     locks = [s.strip() for s in out if s.strip().startswith('lock (')]
-    if locks:
-        assert _undeclared(out, ('flag1', 'obj5', 'obj7', 'obj8')) == [], out
-    # declining is the other correct outcome
-    assert True
+    assert not locks, out
+    # the fold declined, so every dropped token is still declared: the gap
+    # line is a live reference, not an undeclared one
+    assert _undeclared(out, ('flag1', 'obj5', 'obj7', 'obj8')) == [], out
+    assert any(s.strip() == 'Helper(ref flag1);' for s in out)
+    ent, exi, _ = _counts(out)
+    assert (ent, exi) == (1, 1), (ent, exi)
 
 
-@pytest.mark.xfail(strict=True, reason=(
-    "FINDING (round 1): nothing checks that the Enter own ref flag is not "
-    "rewritten inside the protected body. Native Enter(o, ref taken); "
-    "taken = false; finally { if (taken) Exit(o); } never releases, while the "
-    "fold emits lock (o), which does release. Unreachable from compiled lock "
-    "(the flag is a compiler-generated local the source cannot name), so "
-    "latent -- but decline-by-default wants the gate."))
+# CLOSED in round 7 (t25, gap 2): `_lock_flag_touched` now declines the fold
+# when the Enter's own `ref` flag -- or a token holding its address -- is
+# mentioned inside the protected body. Proof test:
+# tests/test_r7_lock_gaps.py::test_a_flag_written_inside_the_body_blocks_the_fold.
 def test_a_flag_written_inside_the_body_must_not_fold():
     lines = _lines(['flag1 = false;', 'Work();'])
     out = _pass(lines)
     locks = [s.strip() for s in out if s.strip().startswith('lock (')]
     assert not locks, locks
+    # the twin drop is a separate proof and still fires: one Enter, one Exit
+    ent, exi, _ = _counts(out)
+    assert (ent, exi) == (1, 1), (ent, exi)
+    assert any(s.strip() == 'finally' for s in out)
 
 
 # ================================== 6. decline-by-default, end to end

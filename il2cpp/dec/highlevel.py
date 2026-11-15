@@ -315,13 +315,93 @@ class _HighLevelMixin:
         return self._lock_resolve(st, mon, True) \
             == self._lock_resolve(st, obj, True)
 
+    # C# words that can NEVER be part of a declaration statement's type
+    # spelling, and that make a statement something other than a declaration
+    # when they come first (round-7/t25: an earlier permissive `(?:<word>
+    # \s+)?` prefix read `return obj1;`, `throw obj1;`, `yield return obj1;`
+    # and `goto label1;` as `T obj1;` / `T label1;` declarations, which
+    # classified a live read or a control transfer as "not a use" and let
+    # the fold delete what the statement referenced). Contextual keywords
+    # (`var`, `record`, `required`, …) are listed too: rejecting them can
+    # only make the gate decline.
+    _LOCK_KEYWORDS = frozenset((
+        'abstract', 'add', 'as', 'ascending', 'async', 'await', 'base',
+        'break', 'by', 'case', 'catch', 'checked', 'class', 'const',
+        'continue', 'defer', 'default', 'delegate', 'descending', 'do',
+        'else', 'enum', 'equals', 'event', 'explicit', 'extern', 'false',
+        'finally', 'fixed', 'for', 'foreach', 'from', 'get', 'global', 'goto',
+        'group', 'if', 'implicit', 'in', 'init', 'interface', 'internal',
+        'into', 'is', 'join', 'let', 'lock', 'namespace', 'new', 'null', 'on',
+        'operator', 'orderby', 'out', 'override', 'params', 'partial',
+        'private', 'protected', 'public', 'readonly', 'record', 'ref',
+        'remove', 'required', 'return', 'sealed', 'select', 'set', 'sizeof',
+        'stackalloc', 'static', 'struct', 'switch', 'this', 'throw', 'true',
+        'try', 'typeof', 'unchecked', 'unsafe', 'using', 'value', 'var',
+        'virtual', 'volatile', 'when', 'where', 'while', 'with', 'yield',
+    ))
+
     @staticmethod
-    def _lock_pure_stmt(s):
+    def _lock_top_words(s: str):
+        """`s` split at bracket-depth-0 whitespace, so the `, ` inside a
+        generic argument list does not split a type spelling."""
+        out, cur, depth = [], [], 0
+        for ch in s:
+            if ch in '<([{':
+                depth += 1
+            elif ch in '>)]}':
+                depth = max(0, depth - 1)
+            elif ch.isspace() and depth == 0:
+                if cur:
+                    out.append(''.join(cur))
+                    cur = []
+                continue
+            cur.append(ch)
+        if cur:
+            out.append(''.join(cur))
+        return out
+
+    @classmethod
+    def _lock_decl_token(cls, s: str):
+        """The token a BARE declaration statement `T tok;` declares, or None.
+
+        The test is POSITIVE, not permissive: the statement must be exactly
+        `<type-spelling> <tok>;` -- at least two top-level words, the token
+        LAST and a plain identifier, every word of the type spelling free of
+        C# keywords, and the type spelling itself a plain qualified/generic/
+        array/pointer type. A declaration statement initialises nothing and
+        reads nothing, so it is not a use of the token it names
+        (round-7/t25 item B); anything else -- `return obj1;`,
+        `throw obj1;`, `yield return obj1;`, `goto label1;`, `break;` -- is
+        a statement, not a declaration, and must block the fold."""
+        t = s.strip()
+        if not t.endswith(';') or t.endswith(';;') or '=' in t:
+            return None
+        body = t[:-1].strip()
+        words = cls._lock_top_words(body)
+        if len(words) < 2:
+            return None
+        tok = words[-1]
+        if not re.fullmatch(r'[A-Za-z_]\w*', tok) or tok in cls._LOCK_KEYWORDS:
+            return None
+        if any(w in cls._LOCK_KEYWORDS for w in words[:-1]):
+            return None
+        typ = body[:body.rfind(tok)].strip()
+        if not typ or not re.fullmatch(r'[A-Za-z_@][\w@.,<>\[\]*? ]*', typ):
+            return None
+        return tok
+
+    @classmethod
+    def _lock_pure_stmt(cls, s):
         """The local token a side-effect-free `T tok = rhs;` / `tok = rhs;`
         / bare `T tok;` line assigns, else None. A call, `new`, `throw` or
         an increment makes the line impure and the fold declines: moving or
-        dropping it could drop an effect."""
+        dropping it could drop an effect. A statement whose FIRST word is a
+        C# keyword (`return obj5;`, `throw obj5;`, `goto L;`, `break;`) is
+        never any of these -- the fold may not drop a control transfer."""
         if not s.endswith(';'):
+            return None
+        words = cls._lock_top_words(s[:-1].strip())
+        if words and words[0] in cls._LOCK_KEYWORDS:
             return None
         m = re.match(r'^(?:[A-Za-z_@][\w@.<>,\[\]*? ]*?\s+)?([A-Za-z_]\w*)'
                      r' = (.+);$', s)
@@ -330,8 +410,7 @@ class _HighLevelMixin:
             if re.search(r'\(|\bnew\b|\bthrow\b|\+\+|--', rhs):
                 return None
             return tok
-        m = re.match(r'^[A-Za-z_@][\w@.<>,\[\]*? ]*?\s+([A-Za-z_]\w*);$', s)
-        return m.group(1) if m else None
+        return cls._lock_decl_token(s)
 
     _LOCK_LITERAL_RX = re.compile(
         r'^(?:null|true|false|default|-?0x[0-9a-fA-F]+|-?\d+(?:\.\d+)?'
@@ -349,13 +428,62 @@ class _HighLevelMixin:
         natively either way.)"""
         return bool(s) and not cls._LOCK_GAP_RX.search(s)
 
+    def _lock_flag_touched(self, st, lo, hi, flag):
+        """True when the Enter's own `ref` flag -- or a token holding its
+        address -- is mentioned anywhere inside the protected body.
+
+        A body that writes the flag selects the finally's release on a
+        condition `lock (obj)` cannot reproduce: native
+        `Monitor.Enter(o, ref f); f = false; finally { if (f) Exit(o); }`
+        never releases, while the fold would release on every exit. The
+        flag is a compiler-generated local the source cannot name, so a
+        body mention is already the anomaly; counting a mere read as well
+        keeps the gate one clause instead of a liveness analysis, and it
+        costs nothing measured (0 of the corpus's folded regions mention
+        their flag in the body)."""
+        if not flag or not self._LOCK_TOK_RX.match(flag):
+            return True                     # unusable flag: decline
+        toks = {flag}
+        for s in st:
+            m = re.match(r'^(?:.+?\s+)?([A-Za-z_]\w*) = &\s*([A-Za-z_]\w*);$',
+                         s)
+            if m and m.group(2) == flag:
+                toks.add(m.group(1))
+        rx = re.compile(r'(?<![\w.])(?:%s)(?![\w])'
+                        % '|'.join(re.escape(t) for t in sorted(toks)))
+        return any(rx.search(s) for s in st[lo:hi])
+
+    def _lock_dead_tokens(self, post, toks) -> bool:
+        """Every token the fold drops is provably DEAD in the text that
+        survives: each mention of it is either that token's own pure
+        self-assignment which does not read it, or a bare declaration
+        `object objN;` / `bool flagN;`.
+
+        Why a bare declaration is not a use: it initialises nothing, reads
+        nothing, and `_render` mints it for a local whose first assignment
+        is inside the region, so after the fold it is a declaration with
+        zero readers on every path. One READ anywhere in the surviving text
+        keeps today's text (decline-by-default)."""
+        for t in toks:
+            rx = re.compile(r'(?<![\w.])%s(?![\w])' % re.escape(t))
+            for s in post:
+                if not rx.search(s):
+                    continue
+                if self._lock_pure_stmt(s) == t and ' = ' in s \
+                        and not rx.search(s.split(' = ', 1)[1]):
+                    continue                # its own write, reads nothing
+                if self._lock_decl_token(s) == t:
+                    continue                # bare declaration: not a use
+                return False
+        return True
+
     def _lock_try_fold(self, lines, st, tri, tb, ei, fb, ts, t_end, tail):
         """`lock (obj) { body }` for the proved try/finally region, or None
         when the shape does not admit it: something before the Enter that
         is not droppable pure glue, a prefix token still live afterwards, a
         clause that carries live-out copies (they belong to the region, so
-        they may not vanish with the finally), or an Enter argument the
-        stripped text cannot spell."""
+        they may not vanish with the finally), an Enter argument the
+        stripped text cannot spell, or a flag the protected body touches."""
         if tail:
             return None
         ens = self._LOCK_ENTER_RX.match(st[tri + 2 + ei])
@@ -374,19 +502,21 @@ class _HighLevelMixin:
             if t is None:
                 return None
             toks.append(t)
+        # the fold must not release on a condition the native finally does
+        # not (round-7/t25 gap 2)
+        if self._lock_flag_touched(st, tri + 3 + ei, tb,
+                                   self._lock_resolve(st, ens.group(2), False)):
+            return None
         body = lines[tri + 3 + ei:tb]
-        post = st[:tri] + [s.strip() for s in body] + st[t_end + 1:]
-        for t in toks:
-            rx = re.compile(r'(?<![\w.])%s(?![\w])' % re.escape(t))
-            for s in post:
-                if not rx.search(s):
-                    continue
-                # a pure assignment to the SAME token that does not read it
-                # is that token's own declaration/init, not a use
-                if self._lock_pure_stmt(s) == t and ' = ' in s \
-                        and not rx.search(s.split(' = ', 1)[1]):
-                    continue
-                return None
+        # everything that SURVIVES the fold is measured for reads of the
+        # dropped tokens -- including the statements kept between the
+        # finally and the twin, which round 6 left out, so a gap reading a
+        # dropped capture survived as a reference to a local that no longer
+        # exists (round-7/t25 gap 1)
+        post = st[:tri] + [s.strip() for s in body] + st[fb + 1:ts] \
+            + st[t_end + 1:]
+        if not self._lock_dead_tokens(post, toks):
+            return None
         # the region's own live-out copies sit between the finally and the
         # twin; they stay exactly where they were, after the lock block
         return lines[:tri] + ['lock (%s)' % obj, '{'] + body + ['}'] \
