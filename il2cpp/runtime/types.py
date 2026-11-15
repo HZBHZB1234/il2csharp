@@ -814,6 +814,66 @@ class _TypesMixin:
     def _synthetic_lookup(self, va):
         return self.__dict__.get('_synthetic_insts', {}).get(va)
 
+    def _szarray_row_for(self, elem):
+        """Binary non-byref SZARRAY row whose element is structurally `elem`.
+
+        This is the exact index rule the lifter already applies to a closed
+        szarray (`_closed_szarray_row`, `il2cpp/lifter/values.py`): every
+        `0x1d` row in `types` is keyed by its element's `_closed_type_key`.
+        The index is per Il2Cpp instance (`_szarray_by_elem`, lazily built;
+        type rows and element tuples are binary-local) and is the *same*
+        attribute the lifter shares, so both spellings agree.
+
+        Returns None when `elem` is open/unreadable or no binary row carries
+        it. A caller that gets None must keep today's text: fabricating
+        `object[]` here would change a `T[]` return into `object[]`, which is
+        not assignable back to the closed element type.
+        """
+        ek = self._closed_type_key(elem)
+        if ek is None:
+            return None
+        idx = self.__dict__.get('_szarray_by_elem')
+        if idx is None:
+            idx = {}
+            for t in self.types:
+                if not t or ((t[1] >> 16) & 0xFF) != 0x1d or (t[1] >> 29) & 1:
+                    continue
+                try:
+                    k = self._closed_type_key(self.type_from_ptr(t[0]))
+                except Exception:
+                    k = None
+                if k is not None:
+                    idx.setdefault(k, t)
+            self.__dict__['_szarray_by_elem'] = idx
+        return idx.get(ek)
+
+    @staticmethod
+    def _type_is_ref_elem(ty):
+        """A closed non-byref REFERENCE element (fix 133b's covariance test).
+
+        A `T[]` whose element is a proved reference type converts covariantly
+        to `object[]`, so the binary's `object[]` row is a truthful spelling
+        when no row carries the exact element. Value types, byref, pointers
+        and unknowns do not convert: they keep today's text. The lifter's
+        `_is_ref_elem` (`il2cpp/lifter/values.py`) owns the same rule for
+        receiver member types; this mirror exists because `_subst_closed` is
+        reached from consumers the lifter does not route through it.
+        """
+        if ty is None or not isinstance(ty, tuple) or len(ty) != 2:
+            return False
+        if (ty[1] >> 29) & 1:
+            return False
+        te = (ty[1] >> 16) & 0xFF
+        if te in (0x0e, 0x12, 0x1c, 0x1d, 0x14):
+            return True
+        if te == 0x15:
+            try:
+                td = self.td_of_ty(ty)
+            except Exception:
+                return False
+            return td is not None and not self.meta.typedefs[td].is_valuetype
+        return False
+
     def _subst_closed(self, ty, class_args, method_args, depth=0):
         """Closed tuple for `ty` with VAR/MVAR substituted, even nested.
 
@@ -821,8 +881,19 @@ class _TypesMixin:
         (0x1e) instantiation, preserving the return signature's byref bit
         (the old `candidate_return_type` rule, unchanged). A GENERICINST
         whose every argument closes rebuilds through `_synthetic_inst`
-        (no binary row need exist); anything unbound, unreadable, or
-        partially closed declines with None -- never a half-open guess.
+        (no binary row need exist). A SZARRAY (`T[]`) whose element closes is
+        rebuilt through the binary row that carries that exact closed element
+        (`_szarray_row_for`, the lifter's own index rule), so a proved
+        instantiation prints `SkillCast[]`/`double[]` instead of the leaked
+        parameter; when no row carries the exact element but the closed
+        element is a proved REFERENCE type, the binary's `object[]` row is
+        used (fix 133b's covariance rule -- the value converts, and a closed
+        signature cannot name the missing array type). An element still open
+        after substitution, a value-type element with no exact row, or a
+        binary without the fallback row declines with None and keeps today's
+        text. ARRAY (0x14, multidim) and PTR (0x0f) stay declined on purpose:
+        neither has a closed-row index here, and a pointer to a type parameter
+        is not expressible in C# source, so no measured construct needs them.
         Already-closed non-generic shapes pass through untouched."""
         if depth > 8:
             return None
@@ -845,6 +916,24 @@ class _TypesMixin:
             # Type arguments cannot themselves be byref.  The return
             # signature owns that bit; the argument owns enum/data.
             return (actual[0], (actual[1] & ~(1 << 29)) | (bits & (1 << 29)))
+        if te == 0x1d:
+            inner = self.type_from_ptr(data) if data else None
+            if inner is None:
+                return None
+            # Already closed: today's pass-through, byte-identical.
+            if self._closed_type_key(inner) is not None:
+                return ty
+            closed = self._subst_closed(inner, class_args, method_args,
+                                        depth + 1)
+            if closed is None:
+                return None
+            row = self._szarray_row_for(closed)
+            if row is None and self._type_is_ref_elem(closed):
+                row = self._szarray_row_for((0, 0x1c << 16))
+            if row is None:
+                return None
+            # The row owns the array spelling; the signature owns byref.
+            return (row[0], (row[1] & ~(1 << 29)) | (bits & (1 << 29)))
         if te == 0x15:
             o = self.bin.va2off(data)
             if o is None:
