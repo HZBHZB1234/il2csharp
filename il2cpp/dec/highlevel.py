@@ -84,13 +84,480 @@ class _HighLevelMixin:
             drop = set(fold)
             out = [ln for x, ln in enumerate(out) if x not in drop]
 
+    # ------------------------------------------------------------------
+    # r6/t14: the compiled `lock` in its try/finally spelling.
+    #
+    # Roslyn emits
+    #
+    #     objT = obj;  bool taken = false;
+    #     try { Monitor.Enter(objT, ref taken); <body> }
+    #     finally { if (taken) Monitor.Exit(objT); }
+    #
+    # and MSVC inlines a copy of that small finally at the normal-exit
+    # point, so the native code really does contain the release TWICE:
+    # once in the EH funclet and once in the fall-through continuation.
+    # Both copies lifted, and the second one runs AFTER the finally has
+    # already released the monitor -- `Monitor.Exit` on a monitor the
+    # thread no longer owns throws SynchronizationLockException, so the
+    # body did not behave like its source. That is a correctness defect,
+    # not a readability one.
+    #
+    # `_lock_try_pass` proves the pair is one release of one monitor
+    # guarded by one flag, then (a) drops the twin so the finally is the
+    # single release and (b) folds the whole try/finally to the source's
+    # `lock` where the region admits it. The proofs are all-or-nothing:
+    #
+    #   * the finally is the IMMEDIATELY enclosing one -- its `{` pairs
+    #     with exactly the brace before the `finally` keyword, the
+    #     protected body holds exactly one Enter and no Exit, and no
+    #     nested try/finally or catch sits inside it (a nested lock
+    #     declines);
+    #   * the finally's clause is that Enter's guard: one arm of a top
+    #     level if/else (either orientation) carries exactly one
+    #     `Monitor.Exit`, released when the Enter's OWN `ref` flag token is
+    #     non-zero -- directly, or through the funclet's carried address
+    #     (`obj9 = &flag1`, test `*(obj9 + 0x0)`); a guard on any other
+    #     value (an undefined funclet register, a field, a parameter, the
+    #     flag's address held in a token with two definitions) declines;
+    #   * the released object provably names the Enter's receiver -- the
+    #     same expression, or a value carried through singly-defined
+    #     copies (`obj5 = this.syncLock;`, `obj9 = &obj6`, or Roslyn's
+    #     `object obj4 = 0;` declaration plus its one `obj4 = x;`
+    #     capture); a temp with two real definitions, a call result, a
+    #     literal or an undefined token declines;
+    #   * the twin sits on the region's normal exit -- immediately after
+    #     the finally's `}`, or behind at most four side-effect-free
+    #     statements (the join's own copies, which are kept verbatim); a
+    #     `return`/`goto`/label in between, a label on the twin, or a
+    #     `goto` from outside into the region declines;
+    #   * the twin is the bare release on the same flag and the same
+    #     monitor (nothing it would carry along is dropped).
+    #
+    # Every proof is all-or-nothing: a shape that fails one of them keeps
+    # byte-identical old output (tests/test_r6_lock.py pins each arm,
+    # including the unitask ground-truth shapes of the folded and the
+    # drop-only paths).
+    _LOCK_TOK_RX = re.compile(r'^[A-Za-z_]\w*$')
+    _LOCK_NOTATOK = frozenset(('true', 'false', 'null', 'this', 'default',
+                               'base'))
+    # the lifter renders the byref lock-taken argument `ref flag1` (the
+    # `&flag1` spelling _ENTER_RX expects never reaches this pass)
+    _LOCK_ENTER_RX = re.compile(
+        r'^System\.Threading\.Monitor\.Enter\((.+), (?:ref|&)\s*'
+        r'([A-Za-z_]\w*)\);$')
+
+    @staticmethod
+    def _lone_paren(s: str) -> bool:
+        """True when the '(' opening `s` closes on `s`'s last character."""
+        if not s.startswith('(') or not s.endswith(')'):
+            return False
+        d = 0
+        for i, ch in enumerate(s):
+            if ch == '(':
+                d += 1
+            elif ch == ')':
+                d -= 1
+                if d == 0:
+                    return i == len(s) - 1
+        return False
+
+    @classmethod
+    def _lock_truth(cls, s: str):
+        """(token, inverted) when `s` is a truth test of one local token --
+        `f`, `!f`, `f != 0`, `f == 0`, `!(f == 0)`, `!(!f)`, redundant
+        parentheses allowed. `inverted` is True when the test is negated
+        (`f == 0` holds when the token is zero). A field, a call or a
+        dereference is never a lock flag: None."""
+        s = s.strip()
+        if not s:
+            return None
+        if cls._lone_paren(s):
+            return cls._lock_truth(s[1:-1])
+        if s.startswith('!'):
+            r = cls._lock_truth(s[1:])
+            return None if r is None else (r[0], not r[1])
+        m = re.match(r'^(.*\S)\s*(==|!=)\s*0$', s)
+        if m:
+            r = cls._lock_truth(m.group(1))
+            if r is None:
+                return None
+            return (r[0], r[1] if m.group(2) == '!=' else not r[1])
+        if cls._LOCK_TOK_RX.match(s) and s not in cls._LOCK_NOTATOK:
+            return (s, False)
+        # the lifted funclet reads the flag through its carried address
+        # (`obj7 = &flag1`, test `*(obj7 + 0x0)`); `_lock_same_flag`
+        # resolves that hop
+        mon = cls._lock_mon(s)
+        if mon != s and cls._LOCK_TOK_RX.match(mon) \
+                and mon not in cls._LOCK_NOTATOK:
+            return (mon, False)
+        return None
+
+    def _lock_guard(self, st, lo):
+        """(flag, monitor, end, tail) for one compiled lock-release guard at
+        `lo`, in either orientation:
+
+            if (flag != 0) { Monitor.Exit(m); }
+            if (!flag) { } else { Monitor.Exit(m); }
+
+        `flag` is the expression whose non-zero value means the monitor is
+        held (the Enter's own `ref` flag, before alias resolution),
+        `monitor` is the released object, `end` is the guard's closing
+        brace, and `tail` is the run of identical statements the EH clause
+        appends to BOTH arms (live-out phi copies the structurer emitted
+        inside the fork -- they are not part of the release and are never
+        removed). One arm carries exactly the Exit call, the other
+        nothing; anything else is None."""
+        if lo >= len(st):
+            return None
+        hdr = st[lo]
+        if not (hdr.startswith('if (') and hdr.endswith(')')):
+            return None
+        if lo + 1 >= len(st) or st[lo + 1] != '{':
+            return None
+        c1 = self._match_brace(st, lo + 1)
+        if c1 is None:
+            return None
+        then, els, end = st[lo + 2:c1], [], c1
+        if c1 + 2 < len(st) and st[c1 + 1] == 'else' and st[c1 + 2] == '{':
+            c2 = self._match_brace(st, c1 + 2)
+            if c2 is None:
+                return None
+            els, end = st[c1 + 3:c2], c2
+        # the clause's live-out phi copies sit at the end of BOTH arms;
+        # peel the identical suffix so the release stays recognisable
+        a, b = len(then), len(els)
+        while a > 0 and b > 0 and then[a - 1] == els[b - 1]:
+            a -= 1
+            b -= 1
+        tail = [s for s in then[a:] if s]
+        hit = None
+        for arm, in_else in ((then[:a], False), (els[:b], True)):
+            code = [s for s in arm if s]
+            if not code:
+                continue
+            if len(code) != 1 or hit is not None:
+                return None
+            hit = (code[0], in_else)
+        if hit is None:
+            return None
+        call, in_else = hit
+        ex = self._EXIT_RX.match(call)
+        if not ex:
+            return None
+        tf = self._lock_truth(hdr[4:-1])
+        # the guard must release when the token is NON-zero -- i.e. the
+        # cond's own inversion and the arm it sits in must cancel
+        if tf is None or tf[1] != in_else:
+            return None
+        return tf[0], ex.group(1).strip(), end, tail
+
+    @staticmethod
+    def _lock_mon(s: str) -> str:
+        """The monitor expression with the lifter's redundant header deref
+        removed: `*(obj5 + 0x0)` and `*(&obj5 + 0x0)` both name `obj5`
+        (`_norm_obj` keeps the address-of ampersand)."""
+        return _HighLevelMixin._norm_obj(s).lstrip('&')
+
+    def _lock_defs(self, st, tok: str):
+        """Every definition of the local token `tok` in the method: the
+        right sides of `tok = ...;` (a declaration prefix allowed)."""
+        defs = []
+        rx = re.compile(r'^(?:.+?\s+)?%s = (.+);$' % re.escape(tok))
+        for s in st:
+            m = rx.match(s)
+            if m:
+                defs.append(m.group(1).strip())
+        return defs
+
+    _LOCK_ZERO_RX = re.compile(r'^(?:0|0x0|null|default)$')
+
+    def _lock_resolve(self, st, expr: str, through_copies: bool,
+                      depth: int = 0) -> str:
+        """Resolve `expr` through the lifter's carried values: the header
+        deref `*(tok + 0x0)`, and -- when `through_copies` -- a token whose
+        definitions pin one value: a single def `tok = &other` (an
+        address-of alias) or `tok = <plain load>` (Roslyn's captured
+        `objT = obj`), optionally preceded by ONE zero-literal init (the
+        compiler's `objT = null;` declaration). A token with no definition,
+        with two real ones, or with a call result stops as itself, so an
+        ambiguous value is never equated with a different one."""
+        e = self._lock_mon(expr)
+        if depth > 4 or not self._LOCK_TOK_RX.match(e):
+            return e
+        defs = self._lock_defs(st, e)
+        if len(defs) == 2 and through_copies:
+            zero = [d for d in defs if self._LOCK_ZERO_RX.match(d)]
+            rest = [d for d in defs if not self._LOCK_ZERO_RX.match(d)]
+            if len(zero) == 1 and len(rest) == 1:
+                defs = rest
+        if len(defs) != 1:
+            return e
+        rhs = defs[0]
+        if rhs.startswith('&') and self._LOCK_TOK_RX.match(rhs[1:]):
+            return self._lock_resolve(st, rhs[1:], through_copies, depth + 1)
+        if not through_copies:
+            return e
+        return self._lock_resolve(st, rhs, through_copies, depth + 1)
+
+    def _lock_same_flag(self, st, a: str, b: str) -> bool:
+        """The Enter's `ref` flag and the guard's tested expression name one
+        flag: the same token, or the token behind an address-of alias the
+        guard dereferences (`obj7 = &flag1` then `*(obj7 + 0x0)`)."""
+        return self._lock_resolve(st, a, False) == self._lock_resolve(st, b,
+                                                                     False)
+
+    def _lock_alias(self, st, mon, obj) -> bool:
+        """True when `mon` provably names the monitor `obj`: the same
+        expression, or a value carried through singly-defined copies
+        (`objT = obj;`, `obj6 = X.lockobj;`, `obj9 = &obj6`). A token with
+        two definitions, a call result, or a literal declines."""
+        return self._lock_resolve(st, mon, True) \
+            == self._lock_resolve(st, obj, True)
+
+    @staticmethod
+    def _lock_pure_stmt(s):
+        """The local token a side-effect-free `T tok = rhs;` / `tok = rhs;`
+        / bare `T tok;` line assigns, else None. A call, `new`, `throw` or
+        an increment makes the line impure and the fold declines: moving or
+        dropping it could drop an effect."""
+        if not s.endswith(';'):
+            return None
+        m = re.match(r'^(?:[A-Za-z_@][\w@.<>,\[\]*? ]*?\s+)?([A-Za-z_]\w*)'
+                     r' = (.+);$', s)
+        if m:
+            tok, rhs = m.group(1), m.group(2).strip()
+            if re.search(r'\(|\bnew\b|\bthrow\b|\+\+|--', rhs):
+                return None
+            return tok
+        m = re.match(r'^[A-Za-z_@][\w@.<>,\[\]*? ]*?\s+([A-Za-z_]\w*);$', s)
+        return m.group(1) if m else None
+
+    _LOCK_LITERAL_RX = re.compile(
+        r'^(?:null|true|false|default|-?0x[0-9a-fA-F]+|-?\d+(?:\.\d+)?'
+        r'[fdmulFDMUL]{0,2})$')
+
+    _LOCK_GAP_RX = re.compile(r'\b(?:goto|return|throw|break|continue|yield)\b'
+                              r'|\bL_[0-9a-f]+:|\bSystem\.Threading\.Monitor\.')
+
+    @classmethod
+    def _lock_gap_ok(cls, s: str) -> bool:
+        """A statement that may sit between the finally's `}` and the
+        inlined twin without moving it off the region's normal-exit path:
+        no control transfer, no label and no second Monitor call. (Such a
+        line is never edited; if it could throw, the twin never ran
+        natively either way.)"""
+        return bool(s) and not cls._LOCK_GAP_RX.search(s)
+
+    def _lock_try_fold(self, lines, st, tri, tb, ei, fb, ts, t_end, tail):
+        """`lock (obj) { body }` for the proved try/finally region, or None
+        when the shape does not admit it: something before the Enter that
+        is not droppable pure glue, a prefix token still live afterwards, a
+        clause that carries live-out copies (they belong to the region, so
+        they may not vanish with the finally), or an Enter argument the
+        stripped text cannot spell."""
+        if tail:
+            return None
+        ens = self._LOCK_ENTER_RX.match(st[tri + 2 + ei])
+        if ens is None:
+            return None
+        obj = self._lock_resolve(st, ens.group(1), True)
+        # `lock (null)` throws; a literal or an address is never the
+        # captured monitor
+        if not obj or obj.startswith('&') \
+                or self._LOCK_LITERAL_RX.match(obj):
+            return None
+        head = st[tri + 2:tri + 2 + ei]
+        toks = []
+        for s in head:
+            t = self._lock_pure_stmt(s)
+            if t is None:
+                return None
+            toks.append(t)
+        body = lines[tri + 3 + ei:tb]
+        post = st[:tri] + [s.strip() for s in body] + st[t_end + 1:]
+        for t in toks:
+            rx = re.compile(r'(?<![\w.])%s(?![\w])' % re.escape(t))
+            for s in post:
+                if not rx.search(s):
+                    continue
+                # a pure assignment to the SAME token that does not read it
+                # is that token's own declaration/init, not a use
+                if self._lock_pure_stmt(s) == t and ' = ' in s \
+                        and not rx.search(s.split(' = ', 1)[1]):
+                    continue
+                return None
+        # the region's own live-out copies sit between the finally and the
+        # twin; they stay exactly where they were, after the lock block
+        return lines[:tri] + ['lock (%s)' % obj, '{'] + body + ['}'] \
+            + lines[fb + 1:ts] + lines[t_end + 1:]
+
+    def _lock_try_once(self, lines):
+        """One proved try/finally lock region: fold it to `lock (obj)` when
+        the region's glue is droppable, else drop only the inlined twin so
+        one Enter still yields exactly one Exit. Returns `lines` unchanged
+        when nothing is proved."""
+        st = [s.strip() for s in lines]
+        n = len(lines)
+        for i in range(n):
+            if st[i] != 'finally' or i + 1 >= n or st[i + 1] != '{':
+                continue
+            fb = self._match_brace(st, i + 1)
+            if fb is None or fb >= n:
+                continue
+            g = self._lock_guard(st, i + 2)
+            # the guard must fill the finally body exactly -- closing
+            # before its `}` with nothing but blanks after it -- so no
+            # other work is released or cleaned there and no brace drift
+            # can slip a wider `if` into the slot
+            if g is None or g[2] >= fb \
+                    or any(st[k] for k in range(g[2] + 1, fb)):
+                continue
+            flag, mon, _, tail = g
+            if i < 2 or st[i - 1] != '}':
+                continue
+            tb = i - 1
+            # the IMMEDIATELY enclosing try: its `{` must pair with exactly
+            # the brace before `finally`, so a sibling/outer clause's try can
+            # never be mistaken for it
+            tri = None
+            for k in range(tb - 1, 0, -1):
+                if st[k] == '{' and st[k - 1] == 'try' \
+                        and self._match_brace(st, k) == tb:
+                    tri = k - 1
+                    break
+            if tri is None:
+                continue
+            bst = st[tri + 2:tb]
+            ens = [(j, m) for j, s in enumerate(bst)
+                   if (m := self._LOCK_ENTER_RX.match(s))]
+            if len(ens) != 1:
+                continue
+            ei, em = ens[0]
+            # a nested lock/region declines
+            if any(s in ('try', 'finally') or s.startswith('catch')
+                   for s in bst):
+                continue
+            # the ref flag the Enter took must be the very flag the
+            # finally's guard tests, directly or through an address-of
+            # alias (`obj9 = &flag1`, guard `*(obj9 + 0x0)`)
+            ent_obj = em.group(1).strip()
+            if not self._lock_same_flag(st, em.group(2), flag):
+                continue
+            if not self._lock_alias(st, mon, ent_obj):
+                continue
+            # a release already INSIDE the protected body: MSVC puts the
+            # inlined duplicate right before the jump the source's
+            # `return` became, so it lifts as the try body's own release
+            # (Cysharp.Threading.Tasks.Internal.SingleAssignmentDisposable.
+            # get_IsDisposed). Proved and dropped, or the whole site
+            # declines.
+            if any(self._EXIT_RX.match(s) for s in bst):
+                inbody = self._lock_inbody_guard(st, tri + 2, tb, ei,
+                                                 em.group(2), ent_obj)
+                if inbody is None:
+                    continue
+                lo_g, hi_g = inbody
+                return lines[:lo_g] + lines[hi_g + 1:]
+            # the twin sits on the region's normal exit; a few pure
+            # bookkeeping statements (the join's phi copies) may sit between
+            # the finally's `}` and it -- they are never touched, so only
+            # side-effect-free lines are allowed, and flow control, a call
+            # or a second region declines
+            ts = fb + 1
+            while ts < n and not st[ts]:
+                ts += 1
+            gap = []
+            while ts < n and self._lock_gap_ok(st[ts]) \
+                    and self._lock_guard(st, ts) is None and len(gap) < 4:
+                gap.append(ts)
+                ts += 1
+            twin = self._lock_guard(st, ts)
+            if twin is None:
+                continue
+            t_flag, t_mon, t_end, t_tail = twin
+            # the twin must be the bare release on the same flag and the
+            # same monitor; anything it would carry along is not dropped
+            if t_tail or not self._lock_same_flag(st, em.group(2), t_flag) \
+                    or not self._lock_alias(st, t_mon, ent_obj):
+                continue
+            if self._jumps_into(lines, tri, t_end + 1):
+                continue
+            fold = self._lock_try_fold(lines, st, tri, tb, ei, fb, ts, t_end,
+                                       tail)
+            if fold is not None:
+                return fold
+            # drop ONLY the twin: the library copies between the finally
+            # and it are ordinary code and stay where they are
+            return lines[:ts] + lines[t_end + 1:]
+        return lines
+
+    def _lock_inbody_guard(self, st, lo, hi, ei, ref, obj):
+        """(first, last) line indices of the protected body's OWN inline
+        duplicate of the finally, or None.
+
+        MSVC inlines the small finally at the normal-exit point, and when
+        the source's lock body ends in a `return` that point is inside the
+        protected range, so the copy lifts as a release statement at the
+        top level of the try body. In the reconstructed C# the `finally`
+        covers that path too, so the copy is a second release of a monitor
+        this thread no longer owns (SynchronizationLockException).
+
+        All-or-nothing: the guard must sit at the body's TOP level, after
+        the Enter, release the very monitor the Enter took on the very flag
+        it took, carry nothing else, and nothing between it and the end of
+        the protected body may write the flag or the monitor -- a source
+        that clears `taken` after an explicit Exit (the one legitimate
+        shape) therefore declines."""
+        depth = 0
+        found = []
+        for p in range(lo, hi):
+            s = st[p]
+            if depth == 0 and p > lo + ei:
+                g = self._lock_guard(st, p)
+                if g is not None and g[2] < hi and not g[3] \
+                        and self._lock_same_flag(st, ref, g[0]) \
+                        and self._lock_alias(st, g[1], obj):
+                    found.append((p, g[2]))
+            depth += s.count('{') - s.count('}')
+            if depth < 0:
+                return None
+        if len(found) != 1:
+            return None
+        p, end = found[0]
+        mon = self._lock_guard(st, p)[1]
+        touches = [self._lock_resolve(st, ref, False),
+                   self._lock_resolve(st, obj, True),
+                   self._lock_resolve(st, mon, True)]
+        for t in touches:
+            if not t or not self._LOCK_TOK_RX.match(t):
+                continue
+            rx = re.compile(r'^(?:.+?\s+)?%s = ' % re.escape(t))
+            if any(rx.match(s) for s in st[end + 1:hi]):
+                return None
+        return p, end
+
+    def _lock_try_pass(self, lines: List[str]) -> List[str]:
+        for _ in range(8):
+            new = self._lock_try_once(lines)
+            if new == lines:
+                return lines
+            lines = new
+        return lines
+
     def _lock_sugar(self, lines: List[str]) -> List[str]:
         """lock (obj) { ... } for the compiled Monitor shape: Enter(obj,
         &taken) ... if (taken != 0) { Exit(obj); }. MSVC duplicates the
         finally guard on every exit path, so a lock region collects every
         guard up to the next Enter of the same flag; the duplicated guards
         vanish inside the lock (Exit is implicit) and the last one closes
-        the block."""
+        the block.
+
+        The try/finally spelling -- the one the compiler actually emits --
+        is handled first by `_lock_try_pass` (r6/t14): it proves the
+        fall-through `if (taken) Exit(obj)` is the EH finally's own inlined
+        copy and removes it, so one Enter never yields two Exits."""
+        lines = self._lock_try_pass(lines)
         out = list(lines)
         for _ in range(8):
             # segment: each Enter owns the guards up to the next Enter
