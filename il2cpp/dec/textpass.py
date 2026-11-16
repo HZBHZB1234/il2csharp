@@ -15,6 +15,46 @@ def _needs_unsafe_block(lines):
         if re.search(r'\(\([A-Za-z_][\w$]*\*\)', ln):
             return True
     return False
+
+
+# The ONE classification of a `?` that closes a nullable TYPE spelling.
+#
+# A nullable suffix is followed by the token that CLOSES the type around it:
+#   typeof(int?)      -> ')'      (int?)v        -> ')'
+#   Foo<T?>           -> '>'      Foo<Bar<T?>>   -> '>'
+#   int?[]            -> '['      int? x = ...   -> an identifier (NOT the list)
+#   x is int?         -> ';' / ')' / ',' / end of line
+#   int? : default    -> ':'      (the broken text this rule exists to prevent)
+# while a ternary's `?` is followed by the first token of its true arm -- an
+# identifier, a literal, or `(`/`!`/`-`/`~`/`ref`/`new`/`typeof`.  The two
+# sets are disjoint, so the follower alone decides.
+#
+# ONE predicate for both passes that ask the question: `_fix_select` (which
+# APPENDS ` : default` to a no-false-arm select) and `_strip_dangling_default`
+# (which REMOVES a `: default` no live `?` governs).  They used to answer
+# differently -- `_fix_select` only skipped `??`/`?.`/`?[`, so round 7's `T?`
+# spelling made it append after `typeof(int?)` and produce
+# `typeof(int? : default)` (40 mscorlib syntax errors).  `_UK_RX` asks a
+# different question (operand-position `?` -> `unknown`) and already agrees.
+_QMARK_TYPE_FOLLOWERS = frozenset('>,);=[.?:')
+
+
+def _closes_nullable_type(s, i):
+    """True when the `?` at `s[i]` ends a nullable type spelling.
+
+    Decline-by-default: an unclassifiable follower (including a follower the
+    caller cannot see, i.e. end of line is only accepted because no C# value
+    can start there) returns False, so the caller keeps today's behaviour.
+    """
+    n = len(s)
+    k = i + 1
+    while k < n and s[k] in (' ', '\t'):
+        k += 1
+    if k >= n:
+        return True
+    return s[k] in _QMARK_TYPE_FOLLOWERS
+
+
 class _TextPassMixin:
     @classmethod
     def _simplify_cond(cls, c: str) -> str:
@@ -343,11 +383,16 @@ class _TextPassMixin:
                 # `??` -- the second `?` is part of the operator too
                 i = qi + 2
                 continue
-            if nxt1 in ('.', '[') or prv1 == '?':
-                # `?.`/`?[`/`??` are null operators, not the lifter's
-                # no-false-arm select mark (the same guard
-                # `_strip_dangling_default` uses); appending a false arm
-                # inside the parens corrupts the expression.
+            if nxt1 in ('.', '[') or prv1 == '?' or _closes_nullable_type(ln, qi):
+                # `?.`/`?[`/`??` are null operators, and a `?` that closes a
+                # nullable TYPE spelling (`typeof(int?)`, `Foo<T?>`,
+                # `(int?)v`, `x is int?`, a nullable generic argument) is not
+                # the lifter's no-false-arm select mark: appending a false arm
+                # inside those parens corrupts the expression
+                # (`typeof(int? : default)`, 40 mscorlib syntax errors).
+                # `_closes_nullable_type` is the SAME predicate
+                # `_strip_dangling_default` uses, so the two passes can never
+                # disagree about one `?` again.
                 i = qi + 1
                 continue
             k = qi - 1
@@ -1299,11 +1344,7 @@ class _TextPassMixin:
                         # neither does a nullable `?` (`T?`, `(T?)`,
                         # `Foo<T?>`): its follower closes the type
                         # instead of starting a value.
-                        k = i + 1
-                        while k < n and s[k] in ' \t':
-                            k += 1
-                        nxt = s[k] if k < n else ''
-                        if nxt != '>' and nxt != ',' and nxt != ')' and nxt != ';' and nxt != '=' and nxt != '[' and nxt != '.' and nxt != '?' and nxt != ':' and nxt != '':
+                        if not _closes_nullable_type(s, i):
                             live_q.append(depth)
                 if c == ',':
                     # a comma only closes sibling groups at its own
