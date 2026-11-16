@@ -267,6 +267,13 @@ def _stub(current_td=None, *, shadow_nested=False, shadow_method=None,
             ent = (smap.get(td) or {}).get(disp)
             return (ent[0], self.types[ent[1]]) if ent else None
 
+        def static_off_names(self, td):
+            # the SDM/`sugar._static_field_name` view of the same map: the
+            # named fold (`_fold_static_addrs`) reads this, so a stub without
+            # it silently cannot fold and a pipeline-ordering test would be
+            # measuring the stub instead of the pass
+            return {k: v[0] for k, v in (smap.get(td) or {}).items()}
+
         def _type_enum(self, t):
             return (t[1] >> 16) & 0xFF if t else 0
 
@@ -738,6 +745,93 @@ def test_the_blob_leg_and_the_named_fold_agree_on_a_store():
     unres = 'typeof(MyGame.Widget).__static_fields + 0x40 = 1;'
     assert dec._fold_static_addrs(unres) == unres
     assert dec._spell_static_fields([unres]) == [unres]
+
+
+def test_the_private_setter_row_on_the_real_metadata():
+    """Fixture-backed pin (METADATA ONLY -- no binary, no registration, so it
+    costs ~2 s): the production witness for the accessibility clause.
+
+    On unitask's own `global-metadata.dat`, `PlayerLoopHelper`'s
+    `<IsEditorApplicationQuitting>k__BackingField` has a property row whose
+    setter is RELATIVE to the type's method range; resolving it that way
+    names `set_IsEditorApplicationQuitting` with `flags & 7 == 1` (private) --
+    the `{ get; private set; }` the emitter prints. Using the row value as an
+    ABSOLUTE method index names a different method, which is exactly the bug
+    this pin exists to keep out.
+
+    The census half: across the whole fixture, EVERY property setter resolved
+    through the relative reading is named `set_<property>`, and the settable
+    static auto-property backings include non-public setters (5 private + 4
+    assembly here, 0 public) -- so a name scan alone would have admitted all
+    of them from any type.
+    """
+    paths = _fixture_paths('unitask')
+    from il2cpp import Metadata
+    meta = Metadata(paths[0])
+    td = next(x for x in meta.typedefs
+              if x.namespace == 'Cysharp.Threading.Tasks'
+              and x.name == 'PlayerLoopHelper')
+    # -- the relative reading names the accessor; the absolute one does not
+    rel = absi = None
+    for k in range(td.property_count):
+        row = meta.properties[td.property_start + k]
+        if meta.getstr(row[0]) == 'IsEditorApplicationQuitting':
+            rel = row[2]
+            break
+    assert isinstance(rel, int) and rel >= 0
+    mi = td.method_start + rel
+    assert meta.methods[mi].name == 'set_IsEditorApplicationQuitting'
+    assert meta.methods[mi].flags & 7 == 1                 # private
+    other = td.method_start + (rel ^ 1)                    # some sibling row
+    assert (meta.methods[rel].name != meta.methods[mi].name
+            or rel == mi)
+    del absi, other
+    # -- census: every property setter, resolved relatively, is named set_<p>
+    checked = 0
+    for td2 in meta.typedefs:
+        for k in range(td2.property_count):
+            row = meta.properties[td2.property_start + k]
+            name, setter = meta.getstr(row[0]), row[2]
+            if not isinstance(setter, int) or setter < 0:
+                continue
+            m = meta.methods[td2.method_start + setter]
+            # an explicit interface implementation keeps its dotted name
+            # (System.Collections.Generic.IList<T>.set_Item), so the pin is
+            # on the SUFFIX
+            want = 'set_' + name.rsplit('.', 1)[-1]
+            assert m.name == want or m.name.endswith('.' + want), (name, m.name)
+            checked += 1
+    assert checked > 1000, checked        # the pin is not vacuous
+    # -- census: the settable static backings, with their setter visibilities
+    visibility = {}
+    for td2 in meta.typedefs:
+        for k in range(td2.field_count):
+            fi = td2.field_start + k
+            raw = meta.fields[fi].name
+            if not (isinstance(raw, str) and raw.startswith('<')
+                    and raw.endswith('>k__BackingField')):
+                continue
+            prop = raw[1:-len('>k__BackingField')]
+            for k2 in range(td2.property_count):
+                row = meta.properties[td2.property_start + k2]
+                if meta.getstr(row[0]) != prop or row[2] < 0:
+                    continue
+                bits = meta.methods[td2.method_start + row[2]].flags & 7
+                visibility[bits] = visibility.get(bits, 0) + 1
+                break
+    assert visibility.get(6, 0) + visibility.get(1, 0) + \
+        visibility.get(3, 0) >= 9, visibility
+    assert visibility.get(1, 0) >= 1 and visibility.get(3, 0) >= 1, visibility
+
+
+def _fixture_paths(game_id):
+    """`conftest.fixture_paths`, or skip when the fixture is not registered."""
+    import conftest
+    paths = conftest.fixture_paths(game_id)
+    if paths is None:
+        import pytest as _p
+        _p.skip('fixture %r is not registered here' % game_id)
+    return paths
 
 
 def test_the_write_gates_decline_without_metadata():

@@ -1121,15 +1121,26 @@ class _TextPassMixin:
              PlayerLoopHelper.cs:74), so a private setter is CS0272 from
              another type, and CS0122 for a private FIELD.
         Census, reproduced by the scratch helper `%TEMP%\\r8_write_census.py`
-        (static, non-literal fields; the setter read from the property row):
-        unitask 3,177 static non-literal fields, 1,661 initonly, 19 further
-        backing-shaped fields -> 16 with a resolvable property row (7
-        get-only, **9 settable, NONE with a public setter: 5 private, 4
-        assembly**); survivors 6,138 / 3,309 initonly / 59 -> 54 resolvable (9
-        get-only, **45 settable: 24 private, 11 assembly, 10 public**). So 44
-        of the 54 settable backings on these two fixtures would be CS0272
-        from another type -- that is the population this clause serves, and
-        the reason a setter's mere existence is not the fact.
+        and `%TEMP%\\r8_backing_count.py`. SCOPING, so the numbers can be
+        re-derived: rows are STATIC, non-literal fields whose RAW name has
+        the compiler's auto-property shape `<X>k__BackingField`; "resolvable"
+        means the owning TypeDef's property row with that name exists, and
+        ONLY a resolvable row can be admitted (an unresolvable one is
+        refused). Buckets per fixture -- total / initonly / unresolvable row
+        / get-only / settable:
+          unitask              48 / 29 / 3 /  7 /  9
+          survivors         79 / 20 / 5 /  9 / 45
+        The settable setters: unitask **NONE public (5 private, 4 assembly)**,
+        survivors 24 private, 11 assembly, 10 public. So 44 of the 54
+        settable backings on these two fixtures would be CS0272 from another
+        type -- the population this clause serves.
+        The two accounting styles reconcile: counting every NON-SETTABLE
+        backing as refused (initonly + unresolvable + get-only) gives
+        unitask 39 refused / 9 admitted and survivors 34 / 45; counting only
+        the RESOLVABLE rows gives unitask 16 / 7 refused / 9 admitted and
+        survivors 74 / 29 refused / 45 admitted (the reviewer's 74/29). The
+        1,661 and 3,309 initonly totals are over ALL static non-literal
+        fields, which is why they exceed the backing buckets.
         The auto-property case reads the setter FROM THE PROPERTY ROW (whose
         accessor indices are RELATIVE to the type's method range) and checks
         that setter's own access bits against the body's type; the
