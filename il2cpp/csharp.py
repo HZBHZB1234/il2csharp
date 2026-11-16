@@ -23,11 +23,149 @@ def param_modifier(ty) -> str:
 
     Low 16 bits are ParamAttributes HERE (not FieldAttributes). Out-only
     byrefs are `out`; [In, Out] and [In] ref remain `ref`. The In flag alone
-    does not prove C# readonly `in` semantics. Non-byrefs ignore these flags.
+    does not prove C# readonly `in` semantics (a plain `ref` parameter also
+    carries `[In]` and the two spell differently at every call site), so
+    this stays flag-only -- it is what the LIFTER's call-argument renderer
+    uses. Declarations go through `param_csharp_modifier`, which adds the
+    one per-parameter fact that does prove `in`.
     """
     if ty is None or not (ty[1] >> 29) & 1:
         return ''
     return 'out ' if ty[1] & 3 == 2 else 'ref '
+
+
+# Roslyn marks a C# `in` parameter (a readonly byref) with this attribute on
+# the PARAMETER row and nowhere else at parameter position. It is the only
+# exact discriminator: `ref` also carries ParamAttributes `[In]`, and `out`
+# is spelled by the flags alone, so the flags can never decide `in` vs `ref`.
+PARAM_READONLY_ATTR = 'System.Runtime.CompilerServices.IsReadOnlyAttribute'
+
+
+def _record_param_anomaly(il, p, image):
+    """Record an `out` parameter that ALSO carries the readonly marker.
+
+    C# makes `out` and `in` mutually exclusive, so such a row is malformed
+    metadata. The modifier keeps `out` (the flag-proved spelling, and the
+    one every call site already uses) and the row is recorded on the Il2Cpp
+    instance instead of being silently resolved. Diagnostic only: nothing
+    reads this back to decide output.
+    """
+    try:
+        store = il.__dict__.setdefault('_param_anomalies', {})
+        tok = getattr(p, 'token', -1)
+        key = 'token=%s image=%s' % (
+            ('%#x' % tok) if isinstance(tok, int) else tok, image)
+        store[key] = store.get(key, 0) + 1
+    except Exception:
+        pass
+
+
+def param_body_veto(body, name) -> bool:
+    """True when the ALREADY-LIFTED body contradicts a readonly `in`.
+
+    The attribute row proves what the original source declared, but it is not
+    sufficient: the emitted body has to agree with it, and C# forbids a
+    readonly reference from being passed on as `ref`/`out` or written through
+    (CS8329 -- measured: `DecCalc.VarDecCmp` is emitted as
+    `return DecCalc.VarDecCmpSub(ref d1, ref d2);`, so declaring `in d1`
+    would make the file uncompilable). The pre-existing body text is the
+    verdict; when it fires, the parameter keeps today's `ref` byte-for-byte.
+
+    DIRECTION: this is the CALLEE-BODY half of the contract. It reads one
+    method's own emitted text and therefore covers exactly the rows whose
+    body this build lifted (34 of the fixture's 282 marked rows, 12%); the
+    other 248 are attribute-only -- `addr == 0` stubs or a `--decls-only`
+    build -- and are emitted `in` unvetoed, deliberately (fail-open; see
+    `param_csharp_modifier`). CALLERS are NOT covered here at all: a call
+    site that passes `ref` is handled by the caller-side keyword drop
+    (`Emitter._drop_ref_for_in`), which is legal C# for an `in` target.
+
+    Signals, on literal/comment-masked text of every body line:
+
+      A  `ref name` / `out name`  -- the body passes the parameter by writable ref
+      B  `&name`                  -- takes its address
+      C  `name = ` (not `x.name = `)  -- writes the parameter itself
+      D  `name.field = ` / `name[i] = `  -- writes through it
+      E  `((byte*)name …)[0] = ` / `*(name …) = `  -- raw write through it
+    """
+    if not body or not name:
+        return False
+    from il2cpp.text import mask_spans      # local: keeps this module import-free
+    esc = re.escape(name)
+    pats = (
+        re.compile(r'(?<![\w.])ref\s+%s\b' % esc),
+        re.compile(r'(?<![\w.])out\s+%s\b' % esc),
+        re.compile(r'&\s*%s\b' % esc),
+        re.compile(r'(?<![\w.])%s\s*=(?!=)' % esc),
+        re.compile(r'(?<![\w.])%s\s*(?:\.\s*\w+|\[[^\]]*\])\s*'
+                   r'(?:\+|-|\*|/|\||&|\^|<<|>>)?=(?!=)' % esc),
+        re.compile(r'(?:\(\s*\(\s*byte\s*\*\s*\)\s*%s|\*\s*\(?\s*%s)'
+                   r'[^=\n]*=(?!=)' % (esc, esc)),
+    )
+    comment = False
+    for line in body:
+        masked, comment = mask_spans(line, comment)
+        for rx in pats:
+            if rx.search(masked):
+                return True
+    return False
+
+
+def param_csharp_modifier(il, p, ty, image=-1, body_veto=False) -> str:
+    """Declaration modifier for ONE parameter row, with the readonly proof.
+
+    `param_modifier` reads only the Il2CppType flags, which cannot tell
+    `ref` from `in`. This adds the exact per-parameter fact Roslyn emits:
+    `System.Runtime.CompilerServices.IsReadOnlyAttribute` on the parameter
+    row, read through the image-scoped attribute decoder
+    (`il.has_custom_attr(p.token, …, image)` — the token is an image-local
+    rid, so the image is part of the proof) -- AND, when a body was actually
+    lifted, requires that body to agree (`body_veto`, see
+    `param_body_veto`): an attribute-only `in` whose body `ref`-passes the
+    parameter is CS8329.
+
+    PROOF DIRECTION (read this before quoting the veto): this is a
+    CALLEE-BODY veto, not a whole-contract proof. It says nothing about the
+    callers of the method -- a `ref` argument at a call site is a different
+    fact, and cross-image callers are invisible to any local scan. Callers
+    are handled on the call-site side by the emitter (`_drop_ref_for_in`),
+    which omits the keyword for an `in` target (always legal C#). The two halves are
+    independent by design: this one can only ever REMOVE `in`, that one can
+    only ever remove a keyword.
+
+    COVERAGE: the veto arbitrates only the rows whose body this build
+    actually lifted -- 34 of the fixture's 282 marked rows (12%). The other
+    248 are attribute-only (their methods are `addr == 0` stubs, or the
+    build is `--decls-only`), and they are emitted `in` WITHOUT any body
+    check. That asymmetry is deliberate (fail-open, matching the call site):
+    with the caller-side keyword drop the declaration is legal either way,
+    and refusing `in` on a body we never lifted would discard proof.
+
+    Precedence:
+      * non-byref                      -> '' (the flags stay ignored);
+      * `out` (ParamAttributes Out without In, `ty[1] & 3 == 2`) wins over
+        everything, because C# forbids `out` and `in` on one parameter; a
+        row presenting both is recorded as an anomaly and still prints
+        `out`;
+      * byref + the readonly attribute, and either no body to check
+        (fail-open, see COVERAGE) or a body that does not veto -> 'in ';
+      * no attribute, an undecodable blob (None), or a proved body-side
+        contradiction -> 'ref ', byte-identically.
+    """
+    if ty is None or not (ty[1] >> 29) & 1:
+        return ''
+    if ty[1] & 3 == 2:
+        try:
+            if il.has_custom_attr(p.token, PARAM_READONLY_ATTR, image) is True:
+                _record_param_anomaly(il, p, image)
+        except Exception:
+            pass
+        return 'out '
+    try:
+        readonly = il.has_custom_attr(p.token, PARAM_READONLY_ATTR, image) is True
+    except Exception:
+        readonly = False
+    return 'in ' if (readonly and not body_veto) else 'ref '
 
 
 def field_attrs(il, f) -> int:

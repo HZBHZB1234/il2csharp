@@ -3,7 +3,7 @@ from il2cpp.arm64 import Arm64Lifter, is_arm64_binary
 import re
 from il2cpp.common import compressed_int, csharp_type_name, i32, i64, read_compressed_uint, u16, u32, u64
 from il2cpp.csharp import FA_INITONLY, FA_LITERAL, FA_STATIC, FIELD_VIS, METH_VIS, TYPE_VIS, UsingTracker, field_attrs, nameof_sugar, strip_namespaces, collision_heads, source_field_name
-from il2cpp.csharp import param_modifier
+from il2cpp.csharp import param_body_veto, param_csharp_modifier, param_modifier
 from il2cpp.lifter import Lifter
 from il2cpp.metadata import ImageDef, MethodDef, TypeDef
 from il2cpp.names import (ident_name, repr_f32, repr_f64, safe_ident, sanitize,
@@ -14,6 +14,55 @@ from il2cpp.text import (MANGLED_IDENT_RX, mangle_generated_ident,
                        mangle_generated_names, mask_spans, reindent,
                        spell_unresolved_values)
 from il2cpp import rawaddr
+
+
+# The LAST segment of a qualified call must match too (`Type.Method(`), so
+# the lookbehind only rejects a preceding identifier character.
+_CALL_NAME_RX = re.compile(r'(?<![\w])([A-Za-z_]\w*)\s*\(')
+
+
+def _split_arg_spans(text, open_idx):
+    """(args, spans) for the call whose `(` is at `open_idx`, or None.
+
+    `spans` are (start, end) character ranges of each top-level argument in
+    `text`; nesting, string/char literals and escapes are respected. Returns
+    None when the parens do not close on this line (a wrapped call keeps
+    today's text).
+    """
+    if open_idx >= len(text) or text[open_idx] != '(':
+        return None
+    depth = 0
+    quote = None
+    i = open_idx
+    n = len(text)
+    start = open_idx + 1
+    spans = []
+    while i < n:
+        ch = text[i]
+        if quote is not None:
+            if ch == '\\':
+                i += 2
+                continue
+            if ch == quote:
+                quote = None
+            i += 1
+            continue
+        if ch in ('"', "'"):
+            quote = ch
+            i += 1
+            continue
+        if ch == '(':
+            depth += 1
+        elif ch == ')':
+            depth -= 1
+            if depth == 0:
+                spans.append((start, i))
+                return [text[a:b] for a, b in spans], spans
+        elif ch == ',' and depth == 1:
+            spans.append((start, i))
+            start = i + 1
+        i += 1
+    return None
 
 
 def _typeof_keys(spelling):
@@ -723,13 +772,21 @@ class Emitter:
     def _sig_param_prefix(self, m, k, p, pt, pmod, ext_recv=False, image=-1,
                           default_suffix=''):
         """Modifier prefix for one signature parameter: `this `, `params `
-        or ''. Two shapes decline (byte-identical old text): a byref first
-        parameter (`ref`/`out`/`in` already owns that position, and a
-        `this ref` receiver is not proved this round), and a `params`
-        parameter carrying a default value, which C# rejects (CS1751) --
-        the default suffix wins because it is the older, already-emitted
-        fact."""
-        if k == 0 and ext_recv and not pmod:
+        or ''. Three shapes decline (byte-identical old text): a `ref`/`out`
+        FIRST parameter (`this ref` is not proved; the byref keyword owns
+        that position), a `params` parameter carrying a default value (C#
+        rejects it, CS1751 -- the default suffix wins because it is the
+        older, already-emitted fact), and everything the two proofs below
+        decline.
+
+        `this ` is emitted for a non-byref receiver (the round-6 rule) and
+        now also for an `in` receiver: `this in T x` is the exact C#
+        spelling of `readonly-ref receiver`, and `pmod == 'in '` only
+        exists when the parameter row itself carries the readonly marker
+        (`param_csharp_modifier`). `this ref` stays declined -- the marker
+        is absent there, so nothing distinguishes a C# `ref` extension
+        receiver from a byref parameter that never had `this`."""
+        if k == 0 and ext_recv and pmod in ('', 'in '):
             return 'this '
         if not default_suffix and self._param_is_params(p, pt, image):
             return 'params '
@@ -974,7 +1031,92 @@ class Emitter:
             return None
 
     # -- members ------------------------------------------------------------
-    def method_sig(self, m: MethodDef, td: TypeDef) -> str:
+    # -- caller-side half of the `in` recovery ------------------------------
+    #
+    # `csharp.param_csharp_modifier` decides the DECLARATION; this pass
+    # repairs the CALL SITES that still spell `ref` for such a parameter.
+    # C# lets an argument for an `in` parameter be passed WITHOUT the
+    # keyword (`M(x)` and `M(in x)` are both legal; `M(ref x)` is CS1615
+    # under a C# 10 compiler), so dropping the keyword is always legal and
+    # purely textual -- it happens after every body is rendered, so it can
+    # neither disturb type inference nor the declaration's own spelling.
+    #
+    # Scope, stated: the map is built from the declarations THIS FILE emits,
+    # so same-file callers are covered. A caller in another top-level type
+    # keeps `ref` (the lifter renders argument keywords; rewriting another
+    # file's text would need a whole-assembly pass). A position is only
+    # rewritten when EVERY same-named declaration in this file agrees it is
+    # `in`; an overload set that disagrees, or a name we never declared
+    # here, keeps today's text byte-identically.
+
+    def _note_in_decl(self, name, mods):
+        """Record where this file declared `in` parameters for `name`.
+
+        Keyed by (name, arity): `Foo(in T x)` and `Foo(object)` are different
+        call shapes, so the name alone would make the common pair decline.
+        Two same-named, same-arity declarations that disagree on a position
+        still mark it False (never rewrite).
+        """
+        if not name:
+            return
+        table = self.__dict__.setdefault('_in_decl_map', {})
+        slots = table.setdefault((name, len(mods)), {})
+        for k, mod in enumerate(mods):
+            if k in slots and slots[k] != (mod == 'in '):
+                slots[k] = False        # an overload disagrees -> never rewrite
+            else:
+                slots.setdefault(k, mod == 'in ')
+
+    def _drop_ref_for_in(self, buf):
+        """Emit `ref X` at an `in` parameter's call site as plain `X`."""
+        table = self.__dict__.get('_in_decl_map') or {}
+        if not table:
+            return buf
+        call_rx = _CALL_NAME_RX
+        out = []
+        comment = False
+        for line in buf:
+            if 'ref ' not in line:
+                out.append(line)
+                if comment:
+                    _, comment = mask_spans(line, comment)
+                continue
+            masked, comment = mask_spans(line, comment)
+            edits = []
+            for hit in call_rx.finditer(masked):
+                split = _split_arg_spans(masked, hit.end() - 1)
+                if split is None:          # a wrapped call: keep today's text
+                    continue
+                args, spans = split
+                slots = table.get((hit.group(1), len(args)))
+                if not slots:
+                    continue
+                for k, (a, b) in enumerate(spans):
+                    if not slots.get(k):
+                        continue
+                    tok = masked[a:b].lstrip()
+                    if not tok.startswith('ref '):
+                        continue
+                    lead = len(masked[a:b]) - len(tok)
+                    edits.append((a + lead, a + lead + 4))   # drop `ref `
+            if not edits:
+                out.append(line)
+                continue
+            for s0, s1 in sorted(edits, reverse=True):
+                line = line[:s0] + line[s1:]
+            out.append(line)
+        return out
+
+    def method_sig(self, m: MethodDef, td: TypeDef, body=None) -> str:
+        """Declaration line for `m`.
+
+        `body` is the ALREADY-LIFTED body (or None when there is none /
+        bodies are off): an `in` parameter needs both the readonly attribute
+        row AND a body that does not pass the parameter by writable ref or
+        write through it (see `csharp.param_body_veto`). A caller that has no
+        body to show keeps the attribute-only answer, which is the same text
+        the pre-round-7 code emitted for that shape.
+        """
         # CLI finalizers cannot spell `override void Finalize()`
         # (CS0249 x61); C# wants a destructor. Guarded to the exact
         # finalizer shape (instance, non-generic, parameterless, void)
@@ -1071,10 +1213,14 @@ class Emitter:
         seen_opt = False
         params = self.meta.method_params(m)
         ext_recv = self._is_extension_method(m, td) if m.is_static else False
+        _in_mods = []
         for k, p in enumerate(params):
             pt = self.il.types[p.type] if 0 <= p.type < len(self.il.types) else None
             tn = self.il.type_name(pt) if pt else 'object'
-            pmod = param_modifier(pt)
+            pmod = param_csharp_modifier(
+                self.il, p, pt, getattr(m, 'image', -1),
+                body_veto=param_body_veto(body, p.name) if body else False)
+            _in_mods.append(pmod)
             suf, seen_opt = self._param_default_suffix(m, k, p, pt, seen_opt)
             ps.append('%s%s%s %s%s' % (
                 self._sig_param_prefix(m, k, p, pt, pmod, ext_recv,
@@ -1082,6 +1228,8 @@ class Emitter:
                 pmod, tn, ident_name(p.name), suf))
             info.append(bool(suf))
         ps = self._strip_mid_defaults(ps, info)
+        self._note_in_decl(m.name.rpartition('.')[2], _in_mods)
+        self._note_in_decl(m.name, _in_mods)
         if m.name in ('op_Explicit', 'op_Implicit') and m.is_static \
                 and '.' not in m.name and m.generic_container == -1 and len(params) == 1 \
                 and not any(' = ' in s for s in ps):
@@ -1224,8 +1372,10 @@ class Emitter:
                 pt = self.il.types[p.type] \
                     if 0 <= p.type < len(self.il.types) else None
                 tn = self.il.type_name(pt) if pt else 'object'
-                ps.append('%s%s %s' % (param_modifier(pt), tn,
-                                       ident_name(p.name)))
+                ps.append('%s%s %s' % (
+                    param_csharp_modifier(self.il, p, pt,
+                                          getattr(inv, 'image', -1)),
+                    tn, ident_name(p.name)))
             nm = self._type_ident(td.name) + \
                 self._type_generic_params(td)
             unsafe = 'unsafe ' if '*' in rtname or any(
@@ -1427,7 +1577,8 @@ class Emitter:
         t = self.il.types[getter.return_type] if 0 <= getter.return_type < len(self.il.types) else None
         return self.il.type_name(t) if t else 'object'
 
-    def render_params(self, m: MethodDef) -> str:
+    def render_params(self, m: MethodDef, body=None, td=None) -> str:
+        _in_mods = []
         ps = []
         info = []
         seen_opt = False
@@ -1436,7 +1587,10 @@ class Emitter:
         for k, p in enumerate(params):
             pt = self.il.types[p.type] if 0 <= p.type < len(self.il.types) else None
             tn = self.il.type_name(pt) if pt else 'object'
-            pmod = param_modifier(pt)
+            pmod = param_csharp_modifier(
+                self.il, p, pt, image,
+                body_veto=param_body_veto(body, p.name) if body else False)
+            _in_mods.append(pmod)
             suf, seen_opt = self._param_default_suffix(m, k, p, pt, seen_opt)
             ps.append('%s%s%s %s%s' % (
                 self._sig_param_prefix(m, k, p, pt, pmod, image=image,
@@ -1444,9 +1598,15 @@ class Emitter:
                 pmod, tn, ident_name(p.name), suf))
             info.append(bool(suf))
         ps = self._strip_mid_defaults(ps, info)
+        # a constructor's call sites spell the type name, not `.ctor`.
+        # `m` may be None: legacy callers render a stub parameter list.
+        if m is not None:
+            self._note_in_decl(m.name.rpartition('.')[2], _in_mods)
+            if td is not None and m.name == '.ctor':
+                self._note_in_decl((td.name or '').split('`')[0], _in_mods)
         return ', '.join(ps)
 
-    def ctor_sig(self, m: MethodDef, td: TypeDef) -> str:
+    def ctor_sig(self, m: MethodDef, td: TypeDef, body=None) -> str:
         """Instance/static constructor signature: public ClassName() /
         static ClassName() -- no return type, no .ctor name."""
         # Match the emitted type identifier, including its arity suffix.
@@ -1455,7 +1615,7 @@ class Emitter:
         if m.name == '.cctor':
             return 'static %s()' % cname
         vis = self._pub(METH_VIS.get((m.flags >> 0) & 7, 'public '))
-        params = self.render_params(m)
+        params = self.render_params(m, body, td)
         if '*' in params:
             return '%sunsafe %s(%s)' % (vis, cname, params)
         return '%s%s(%s)' % (vis, cname, params)
@@ -1847,9 +2007,17 @@ class Emitter:
 
     def emit_method(self, m: MethodDef, td: TypeDef, out: List[str], pre: str):
         is_ctor = m.name in ('.ctor', '.cctor')
-        sig = self.ctor_sig(m, td) if is_ctor else self.method_sig(m, td)
         abstract = bool(m.flags & 0x400) and not is_ctor
+        # The body is lifted BEFORE the signature because an `in` parameter
+        # needs it: the readonly attribute row proves what the source
+        # declared, and the body is the second half of the proof (a body that
+        # passes the parameter by `ref`/`out` or writes through it
+        # contradicts a readonly declaration -- CS8329). Lifting first only
+        # reorders two independent steps: nothing in `_lift_body` reads the
+        # signature.
         body = self._lift_body(m, td, abstract)
+        sig = (self.ctor_sig(m, td, body) if is_ctor
+               else self.method_sig(m, td, body))
         ctor_init = None
         if is_ctor:
             if body:
@@ -2122,6 +2290,10 @@ class Emitter:
         rel = [self.seg(x) for x in ns.split('.')] if ns else []
         dirp = os.path.join(asm_dir, *rel)
         buf = []
+        # per-file map of the `in` parameters this file declares (the
+        # caller-side pass below keys on it; it must never leak across
+        # files, because a name means a different method in another type)
+        self.__dict__['_in_decl_map'] = {}
         try:
             indent = '    ' if ns else ''
             self.emit_type(td, buf, indent)
@@ -2134,6 +2306,7 @@ class Emitter:
         # (matches the serial build exactly); the header's own `using
         # static __SharedBodyStubs;` decision below re-tests the POST-transform
         # text, as it always has
+        buf = self._drop_ref_for_in(buf)
         sub = self._stub_collect('\n'.join(buf))
         tr = UsingTracker(self.il)
         for l in buf:
