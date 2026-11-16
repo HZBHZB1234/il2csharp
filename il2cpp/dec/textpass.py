@@ -931,6 +931,7 @@ class _TextPassMixin:
         'GetMember', 'GetMembers', 'GetDefaultMembers', 'FindMembers',
         'GetNestedType', 'GetNestedTypes', 'GetConstructor',
         'GetConstructors', 'GetCustomAttributes', 'GetCustomAttribute',
+        'GetCustomAttributesData', 'GetTypeHandle',
         'GetInterfaces', 'GetInterface', 'GetInterfaceMap', 'GetEvent',
         'GetEvents', 'GetElementType', 'GetArrayRank', 'GetGenericArguments',
         'GetGenericTypeDefinition', 'GetEnumName', 'GetEnumNames',
@@ -999,12 +1000,14 @@ class _TextPassMixin:
           3. the member is the ONE static, non-literal FieldDef that row
              declares under that storage name (`_static_field_row`, re-derived
              from the FIELD TABLE), and no ancestor static hides it;
-          4. no local/parameter shadows the first segment, and -- for a BARE
-             spelling -- no field/property/event/nested-type/method of the
-             enclosing type carries that name, unless that member IS the
-             nested TypeDef being spelled. `members is None` means the member
-             table could not be built at all: a bare spelling then DECLINES
-             (no evidence is not the same as no shadowing).
+          4. no local/parameter shadows the FIRST SEGMENT, and no member of the
+             enclosing type (field/property/event/nested type/method) carries
+             that segment either -- for EVERY spelling shape, bare or dotted,
+             because the segment is what the emitted text binds to: a member
+             wins over a namespace in C# member lookup. The one exception is
+             the nested type that IS the resolved row (the intended target).
+          5. `members is None` (the member table could not be built) DECLINES:
+             no evidence is not the same as no shadowing.
         """
         L = getattr(self, 'L', None)
         if L is None:
@@ -1038,12 +1041,17 @@ class _TextPassMixin:
             return None                  # ambiguous owner (hidden ancestor)
         if segs[0] in scope:
             return None                  # shadowed by a local/parameter
-        if len(segs) == 1:
-            if members is None:
-                return None              # no member evidence: decline
-            names, nested = members
-            if segs[0] in names and nested.get(segs[0]) != td:
-                return None              # shadowed by a member of this type
+        # The FIRST SEGMENT decides what the emitted text binds to, whatever
+        # the spelling's shape: a member of the enclosing type wins over a
+        # namespace (C# member lookup runs before namespace lookup), so
+        # `MyGame.Widget.count` inside a type that declares `MyGame` binds to
+        # that member -- invalid C#, or another type's field. The nested type
+        # that IS the resolved row is the intended target, not a shadow.
+        if members is None:
+            return None                  # no member evidence: decline
+        names, nested = members
+        if segs[0] in names and nested.get(segs[0]) != td:
+            return None                  # shadowed by a member of this type
         return (ty, name)
 
     def _sf_rewrite_line(self, ln, masked, scope, members):

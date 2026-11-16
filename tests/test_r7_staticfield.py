@@ -256,17 +256,41 @@ def test_the_nm_helper_handles_all_three_cell_shapes():
     assert dec_int._nm(dec_int.L.meta, idx) == 'count'
 
 
-def test_missing_member_evidence_declines_a_bare_spelling():
+def test_missing_member_evidence_declines_every_spelling_shape():
     bare = 'x = typeof(Single).eps;'
+    dotted = 'x = typeof(MyGame.Widget).count;'
     assert _spell([bare], current_td=None) == [bare]
+    assert _spell([dotted], current_td=None) == [dotted]
     dec = _stub(current_td=SHADOW_HOLDER)
-    # a BARE spelling needs the member table; None means "no evidence"
+    # `members is None` means "no evidence": not the same as "no shadowing",
+    # and it declines BOTH shapes -- a dotted spelling's first segment is just
+    # as bindable to a member as a bare one (R2-1).
     assert dec._sf_proof('Single', 'eps', None, set(), None) is None
+    assert dec._sf_proof('MyGame.Widget', 'count', None, set(), None) is None
+    # ... with evidence, both prove
     assert dec._sf_proof('Single', 'eps', None, set(),
                          (set(), {})) == ('Single', 'eps')
-    # a DOTTED spelling is not shadowable by a member, so it still proves
-    assert dec._sf_proof('MyGame.Widget', 'count', None, set(), None) == \
-        ('MyGame.Widget', 'count')
+    assert dec._sf_proof('MyGame.Widget', 'count', None, set(),
+                         (set(), {})) == ('MyGame.Widget', 'count')
+
+
+def test_a_dotted_spelling_is_gated_by_its_first_segment():
+    """R2-1: the FIRST SEGMENT decides the binding whatever the shape -- a
+    member of the enclosing type wins over a namespace, so a dotted spelling
+    whose first segment is a member must keep the `typeof` spelling."""
+    dec = _stub(current_td=SHADOW_HOLDER, shadow_method='MyGame')
+    line = 'x = typeof(MyGame.Widget).count;'
+    members = dec._sf_member_names()
+    assert members is not None and 'MyGame' in members[0]
+    assert dec._spell_static_fields([line]) == [line]
+
+
+def test_a_dotted_spelling_without_a_shadowing_member_folds():
+    """... the control: the same line under an enclosing type that declares no
+    `MyGame` still rewrites."""
+    dec = _stub(current_td=HOLDER)
+    line = 'x = typeof(MyGame.Widget).count;'
+    assert dec._spell_static_fields([line]) == ['x = MyGame.Widget.count;']
 
 
 # ------------------------------------------------------------ rewrites
@@ -389,10 +413,66 @@ def test_the_klass_surface_is_pinned():
         'static_fields', 'initialized', 'name', 'namespace', 'typeHierarchy',
         'typeHierarchyDepth', 'element_class', 'parent', 'byval_arg',
         'this_arg', 'instance_size', 'natural_size', 'cast_class'})
-    assert len(dec._SFSPELL_TYPE_SURFACE) >= 60
-    for nm in ('IsSerializable', 'IsNotPublic', 'IsContextful', 'MakeByRefType',
-               'GetTypeCode', 'GetInterface'):
+
+
+# The review's own enumeration of the `System.Type` surface, pinned verbatim
+# so a later LOSS of any name becomes a test failure (the derive-from-metadata
+# gate can only grow the set; this list is the floor it must not drop below).
+_SURFACE_FLOOR = (
+    # identity / metadata
+    'Name', 'Namespace', 'FullName', 'Assembly', 'AssemblyQualifiedName',
+    'BaseType', 'DeclaringType', 'ReflectedType', 'UnderlyingSystemType',
+    'TypeHandle', 'GUID', 'Attributes', 'MemberType', 'Module',
+    'MetadataToken', 'TypeInitializer',
+    # shape predicates
+    'IsValueType', 'IsEnum', 'IsArray', 'IsClass', 'IsInterface',
+    'IsAbstract', 'IsSealed', 'IsPrimitive', 'IsPointer', 'IsByRef',
+    'IsNested', 'IsPublic', 'IsVisible', 'IsSerializable', 'IsSpecialName',
+    'IsImport', 'IsCOMObject', 'IsContextful', 'IsMarshalByRef',
+    'IsSecurityCritical', 'IsSecuritySafeCritical', 'IsSecurityTransparent',
+    'IsSzArray', 'IsVariableBoundArray', 'IsFunctionPointer',
+    'IsUnmanagedFunctionPointer', 'IsByRefLike', 'IsGenericParameter',
+    'IsGenericMethodParameter', 'IsGenericTypeParameter',
+    'IsConstructedGenericType', 'IsGenericType', 'IsGenericTypeDefinition',
+    'IsLayoutSequential', 'IsExplicitLayout', 'IsAnsiClass', 'IsUnicodeClass',
+    'IsAutoClass', 'IsNotPublic', 'IsNestedPublic', 'IsNestedPrivate',
+    'IsNestedFamily', 'IsNestedAssembly', 'IsNestedFamANDAssem',
+    'IsNestedFamORAssem', 'HasElementType',
+    # queries / reflection
+    'IsAssignableFrom', 'IsSubclassOf', 'GetField', 'GetFields', 'GetMethod',
+    'GetMethods', 'GetProperty', 'GetProperties', 'GetMember', 'GetMembers',
+    'GetDefaultMembers', 'FindMembers', 'GetNestedType', 'GetNestedTypes',
+    'GetConstructor', 'GetConstructors', 'GetCustomAttributes',
+    'GetCustomAttribute', 'GetCustomAttributesData', 'GetTypeHandle',
+    'GetInterfaces', 'GetInterface', 'GetInterfaceMap', 'GetEvent',
+    'GetEvents', 'GetElementType', 'GetArrayRank', 'GetGenericArguments',
+    'GetGenericTypeDefinition', 'GetEnumName', 'GetEnumNames',
+    'GetEnumValues', 'GetEnumUnderlyingType', 'GetTypeCode',
+    'GetTypeFromHandle', 'GetPseudoCustomAttributes', 'MakeArrayType',
+    'MakeByRefType', 'MakeGenericType', 'MakePointerType', 'InvokeMember',
+    'ToString', 'GetType', 'Equals', 'GetHashCode',
+)
+
+
+def test_the_type_surface_floor_is_pinned():
+    dec = _stub(current_td=WIDGET)
+    missing = [nm for nm in _SURFACE_FLOOR
+               if nm not in dec._SFSPELL_TYPE_SURFACE]
+    assert not missing, 'surface names lost: %s' % missing
+    assert len(dec._SFSPELL_TYPE_SURFACE) >= len(_SURFACE_FLOOR)
+    # R2-3: both names the review found uncovered, now present
+    for nm in ('GetCustomAttributesData', 'GetTypeHandle'):
         assert nm in dec._SFSPELL_TYPE_SURFACE, nm
+
+
+def test_a_same_named_static_field_keeps_the_typeof_spelling():
+    """A field X declares under a Type-surface name never becomes `X.<name>`:
+    the surface clause runs BEFORE the field-row proof."""
+    dec = _stub(current_td=WIDGET)          # Widget declares static `Name`
+    assert dec._static_field_row(WIDGET, 'Name') == (WIDGET, ROW_NAME)
+    for nm in ('Name', 'GetCustomAttributesData', 'GetTypeHandle'):
+        line = 'x = typeof(MyGame.Widget).%s;' % nm
+        assert dec._spell_static_fields([line]) == [line], nm
 
 
 def test_a_type_api_member_keeps_the_typeof_spelling():

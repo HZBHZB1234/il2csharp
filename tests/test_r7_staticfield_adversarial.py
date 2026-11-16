@@ -139,7 +139,7 @@ def _stub(current_td=None, extra_field=None, nested=(), methods=()):
     meta.nested_types = [TD_NESTED, TD_OUTER]
     # two TypeDefs share one (namespace, name) key (F4)
     tds[TD_TWIN_A] = _td('', 'Twin', 160, 1)
-    tds[TD_TWIN_B] = _td('', 'Twin', 170, 1)
+    tds[TD_TWIN_B] = _td('', 'Twin', F_TWIN_COUNT, 1)
     fields[F_TWIN_COUNT] = NS(name='onlyA', type=1)
 
     if extra_field is not None:
@@ -221,7 +221,7 @@ def test_the_rewrite_is_in_the_pipeline_and_is_the_only_mover():
     lines = ['obj6 = typeof(MyGame.Widget).count;',
              'int num1 = (int)sub_1(typeof(Other.Holder).Tag);',
              'obj1 = typeof(MyGame.Widget).__static_fields + 0x10;']
-    dec = _stub()
+    dec = _stub(current_td=TD_HOLDER)     # R2-1: every shape needs evidence
     assert dec._spell_static_fields(list(lines)) == [
         'obj6 = MyGame.Widget.count;',
         'int num1 = (int)sub_1(Other.Holder.Tag);',
@@ -257,7 +257,8 @@ def test_two_types_sharing_a_static_field_name_each_keep_their_own_row():
     """Two static fields of the same name on different types must not be
     confused: each spelling resolves to its own TypeDef and row."""
     got = _spell(['a = typeof(MyGame.Widget).count;',
-                  'b = typeof(MyGame.Derived).count;'])
+                  'b = typeof(MyGame.Derived).count;'],
+                 current_td=TD_HOLDER)
     # Widget's own `count` rewrites; Derived HIDES it, so that one declines
     assert got[0] == 'a = MyGame.Widget.count;'
     assert got[1] == 'b = typeof(MyGame.Derived).count;'
@@ -314,7 +315,8 @@ def test_a_genuine_type_api_member_keeps_the_typeof_spelling(member):
 
 
 def test_the_blob_offset_resolves_to_the_same_field():
-    got = _spell(['obj1 = typeof(MyGame.Widget).__static_fields + 0x10;'])
+    got = _spell(['obj1 = typeof(MyGame.Widget).__static_fields + 0x10;'],
+                 current_td=TD_HOLDER)
     assert got == ['obj1 = MyGame.Widget.count;']
     assert _row_of('MyGame.Widget.count') == (TD_WIDGET, F_COUNT)
 
@@ -335,7 +337,7 @@ def test_a_literal_inside_a_string_or_comment_is_never_rewritten():
     lines = ['object obj1 = "typeof(MyGame.Widget).count";',
              '// typeof(MyGame.Widget).count',
              'x = typeof(MyGame.Widget).count;']
-    got = _spell(lines)
+    got = _spell(lines, current_td=TD_HOLDER)
     assert got[0] == lines[0] and got[1] == lines[1]
     assert got[2] == 'x = MyGame.Widget.count;'
 
@@ -389,16 +391,17 @@ def test_f2_a_method_of_the_enclosing_type_shadows_a_bare_spelling():
     assert dec._spell_static_fields([line]) == [line]
 
 
-@pytest.mark.xfail(strict=True, reason=(
-    'F3 (t29 review): the System.Type exclusion is a BLOCK-list, so a Type '
-    'member it does not name is only excluded by the field-row proof -- and '
-    'when the type declares a STATIC FIELD under that name the rewrite turns '
-    'a genuine Type read into a field read (`X.IsSerializable` is the field, '
-    'not `System.Type.IsSerializable`). 30 of the 89 Type surface names are '
-    'uncovered; none is declared as a static field in the fixtures, so this '
-    'is a latent hole, not a live one.'))
+# FIXED in round 2 (F3): the deny set is now DERIVED from the unique
+# `System.Type` row and unioned with a pinned fallback; kept as a regression
+# test on the new API. (Two names this review enumerated are still absent from
+# the PINNED fallback -- `GetTypeHandle` and `GetCustomAttributesData` -- but
+# the derivation supplies them on a real binary, where the unique `System.Type`
+# row exists; the stub has no mscorlib, so it only sees the pinned set.)
 def test_f3_a_type_member_outside_the_block_list_must_not_become_a_field():
-    assert 'IsSerializable' not in _stub()._SFSPELL_NOT_A_FIELD  # block-list
+    surface = _stub()._sf_type_surface()
+    for name in ('IsSerializable', 'IsNotPublic', 'GetInterface', 'GetEvents',
+                 'MakeByRefType', 'IsNestedPublic', 'GetInterfaceMap'):
+        assert name in surface, name
     dec = _stub(extra_field=(106, 'IsSerializable'))
     dec.L.meta.typedefs[TD_WIDGET].field_count = 4
     dec.L.meta.fields[106] = NS(name='IsSerializable', type=1)
@@ -406,22 +409,50 @@ def test_f3_a_type_member_outside_the_block_list_must_not_become_a_field():
     assert dec._spell_static_fields([line]) == [line]
 
 
-@pytest.mark.xfail(strict=True, reason=(
-    'F4 (t29 review): `_td_idx_by_name` is a first-wins `setdefault` map and '
-    'the fixtures carry hundreds of duplicate `(namespace, name)` keys (265 '
-    'nameable ones on survivors, 52 of them disagreeing about a static field). '
-    'The proof can therefore run on a DIFFERENT TypeDef than the spelling '
-    'means: here the emitted `Twin.onlyA` re-resolves to the row that does '
-    'NOT declare `onlyA`, so the site is rewritten against the wrong row.'))
+# FIXED in round 2 (F4): the proof resolves through `_td_idx_unique_by_name`,
+# which kills a duplicated key outright; kept as a regression test. (The stub's
+# B row now really owns `onlyA`: the round-1 version pointed at a row it never
+# filled, so the old pin raised instead of asserting -- an xfail that could
+# never have gone green.)
 def test_f4_a_duplicate_type_name_must_not_prove_the_wrong_row():
     dec = _stub()
     # rows 72 and 73 share ('', 'Twin'); only row 73 declares `onlyA`
-    assert dec._td_idx_by_name('Twin') == TD_TWIN_A
-    assert dec._static_field_row(TD_TWIN_A, 'onlyA') is None
+    assert dec._td_idx_unique_by_name('Twin') is None
+    assert dec._td_idx_by_name('Twin') == TD_TWIN_A      # sugar: first wins
     assert dec._static_field_row(TD_TWIN_B, 'onlyA') == (TD_TWIN_B, F_TWIN_COUNT)
     line = 'x = typeof(Twin).onlyA;'
-    got = dec._spell_static_fields([line])
-    # the text means row 73 (the only Twin that has the field); the proof
-    # resolves row 72 and declines -- or, if the table order favoured 73,
-    # rewrites while the emitted text re-resolves elsewhere
-    assert got == [line]
+    assert dec._spell_static_fields([line]) == [line]
+
+
+# ===========================================================================
+# ROUND 2 (t49 review of the t48 repair): one hole the repair leaves
+#
+# The repaired collision gate is applied only when the spelling is BARE
+# (len(segs) == 1): _sf_proof's member check is inside that branch. But a
+# DOTTED spelling has a first segment too, and inside a type that declares a
+# field/property/method/nested type with that name C# binds the MEMBER, not
+# the namespace -- MyGame.Widget.count becomes a member access on the field
+# MyGame. Measured on the archived limbus metadata: 252 types declare a
+# member whose name is also a namespace first segment (View, Manual,
+# RPG, Server, UI, ...), so the shape is not exotic; the live-fold
+# population carrying it is measured in _r7s2_out/ab_limbus.json.
+# ===========================================================================
+
+
+# FIXED in round 3 (R2-1): the member evidence now gates
+# `segs[0]` for EVERY spelling shape; kept as a regression test.
+def test_r2_1_a_dotted_spelling_must_be_gated_against_the_first_segment():
+    dec = _stub(current_td=TD_OUTER, extra_field=(156, 'MyGame'))
+    dec.L.meta.typedefs[TD_OUTER].field_count = 2
+    dec.L.meta.typedefs[TD_OUTER].field_start = 155
+    dec.L.meta.fields[155] = NS(name='Single', type=1)
+    members = dec._sf_member_names()
+    assert members is not None and 'MyGame' in members[0]
+    line = 'x = typeof(MyGame.Widget).count;'
+    assert dec._spell_static_fields([line]) == [line]
+
+
+def test_r2_1_control_a_dotted_spelling_without_a_shadowing_member_folds():
+    dec = _stub(current_td=TD_HOLDER)
+    line = 'x = typeof(MyGame.Widget).count;'
+    assert dec._spell_static_fields([line]) == ['x = MyGame.Widget.count;']
