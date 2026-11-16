@@ -456,3 +456,37 @@ def test_r2_1_control_a_dotted_spelling_without_a_shadowing_member_folds():
     dec = _stub(current_td=TD_HOLDER)
     line = 'x = typeof(MyGame.Widget).count;'
     assert dec._spell_static_fields([line]) == ['x = MyGame.Widget.count;']
+
+
+# ===========================================================================
+# ROUND 3 review (t55): the pins that prove the dotted gate is complete
+#
+# R2-1 is closed by gating `segs[0]` for EVERY spelling shape. These pins hold
+# the closure in place from the angles the review used to find it: the other
+# member kinds, and the no-evidence branch (a dotted spelling may not proceed
+# without a member table).
+# ===========================================================================
+
+
+def test_r2_1_the_dotted_gate_covers_every_member_kind():
+    # a FIELD named like the namespace
+    dec = _stub(current_td=TD_OUTER, extra_field=(156, 'MyGame'))
+    dec.L.meta.typedefs[TD_OUTER].field_count = 2
+    dec.L.meta.typedefs[TD_OUTER].field_start = 155
+    dec.L.meta.fields[155] = NS(name='Single', type=1)
+    line = 'x = typeof(MyGame.Widget).count;'
+    assert dec._spell_static_fields([line]) == [line]
+    # a METHOD named like the namespace
+    dec = _stub(current_td=TD_OUTER, methods=((0, 'MyGame'),))
+    dec.L.meta.typedefs[TD_OUTER].method_count = 1
+    assert dec._spell_static_fields([line]) == [line]
+
+
+def test_r2_1_a_dotted_spelling_without_member_evidence_declines():
+    """No enclosing TypeDef means no member evidence, and R2-1 makes that a
+    DECLINE for a dotted spelling too (no evidence is not no shadowing)."""
+    line = 'x = typeof(MyGame.Widget).count;'
+    assert _stub(current_td=None)._spell_static_fields([line]) == [line]
+    # ... while the same spelling WITH evidence and no shadowing still folds
+    assert _stub(current_td=TD_HOLDER)._spell_static_fields([line]) == \
+        ['x = MyGame.Widget.count;']
