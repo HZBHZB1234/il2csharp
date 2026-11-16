@@ -688,11 +688,16 @@ class _TextPassMixin:
         r'typeof\(([A-Za-z_][\w.]*)\)\.__static_fields'
         r'\s*\+\s*(0x[0-9a-fA-F]+|\d+)')
     _SFSPELL_MEMBER_RX = re.compile(r'typeof\(([A-Za-z_][\w.]*)\)\.([A-Za-z_][\w]*)')
-    # The tail of a WRITE (an assignment / compound assignment / `++` / `--`).
-    # A recognizer only, and deliberately narrow: `==`, `!=`, `<=`, `>=` are
-    # reads, so a store can never be admitted on a comparison's text.
+    # The tail of a WRITE: plain/compound assignment, `??=`, `++`/`--`.
+    # A recognizer only, and deliberately narrow. `==`, `!=`, `<=`, `>=` are
+    # reads, and so is `=>` (a lambda arrow is not an assignment), which is
+    # why the plain `=` arm excludes a following `=` OR `>`.
     _SFSPELL_WRITE_TAIL_RX = re.compile(
-        r'\s*(?:=(?!=)|<<=|>>=|[-+*/%&|^]=|\+\+|--)')
+        r'\s*(?:=(?![=>])|\?\?=|<<=|>>=|[-+*/%&|^]=|\+\+|--)')
+    # `_mask_line_spans` blanks literals and comments with NULs; for the
+    # statement-form classifier a masked run is just whitespace (a comment
+    # between the member and its `=` is not an operator).
+    _SFSPELL_NUL_RX = re.compile('\x00+')
     _SFSPELL_LOCAL_RX = re.compile(
         r'(?:^|[;{}(]\s*|\bout\s+|\bref\s+|\bin\s+)'
         r'[A-Za-z_][\w.<>,\[\]?]*(?:<[^<>()]*>)?[\[\]?]*\s+'
@@ -976,11 +981,19 @@ class _TextPassMixin:
     def _sf_write_tail(self, masked, pos):
         """True when the access ending at `pos` is WRITTEN, not read.
 
-        A recognizer for the statement form only: `= v`, `+= v`, `++` are
-        writes; `== v`, `!= v`, `<= v`, `>= v` are reads. The write-specific
-        FACTS are `_sf_proof(..., write=True)`'s business.
+        A recognizer for the statement form only: `= v`, `+= v`, `??= v`,
+        `++` are writes; `== v`, `!= v`, `<= v`, `>= v` and `=>` are reads.
+        The write-specific FACTS are `_sf_proof(..., write=True)`'s business.
+
+        `_mask_line_spans` NUL-blanks every literal and comment, so the raw
+        characters after `pos` are not the operators as written: a comment
+        between the member and its `=` (`typeof(X).f /* note */ = 1;`) leaves
+        a NUL run, and matching the raw text would classify that STORE as a
+        read and slip it past the assignability clause. So the NUL runs are
+        folded to a space first, which is what they are to the grammar.
         """
-        return self._SFSPELL_WRITE_TAIL_RX.match(masked, pos) is not None
+        tail = self._SFSPELL_NUL_RX.sub(' ', masked[pos:pos + 48])
+        return self._SFSPELL_WRITE_TAIL_RX.match(tail) is not None
 
     def _sf_split_instantiation(self, ty):
         """`(base text, arity)` for a constructed-generic C# spelling.
@@ -1093,26 +1106,36 @@ class _TextPassMixin:
         return (td, base.split('.')[0], arity)
 
     def _sf_unwritable(self, row):
-        """True when the proved static field cannot be ASSIGNED.
+        """True when the proved member cannot be WRITTEN from this body.
 
-        The store-only second fact. `_static_field_row` filters `FA_STATIC`
-        and `!FA_LITERAL` and nothing else, so it proves OWNERSHIP -- that
-        `X.f` is that one static FieldDef -- while saying nothing about
-        write access. Two metadata facts make the WRITE illegal and leave
-        the READ legal, so both live here and neither belongs in the
-        ownership clause:
-          * `FA_INITONLY` -- a `static readonly` field; `X.f = v` is CS0198.
-            Census over unitask's metadata: 1,661 of its 3,177 static
-            non-literal fields are initonly, and the ownership clause admits
-            every one of them (the review counted 966 among the spellings it
-            exercised);
-          * an auto-property backing field whose property has no `set_`
-            accessor -- `_storage_name` respells the access as `X.Prop`, and
-            assigning a get-only property is CS0200 (census: 7 of the 16
-            static auto-property backing fields; 9 have a setter, the review
-            counted 31 get-only among its spellings).
-        No evidence declines: `None` from `auto_property_name` is evidence
-        ("not a backing field"), an exception is not.
+        THE ONE PLACE holding the write-only facts. `_static_field_row`
+        filters `FA_STATIC` and `!FA_LITERAL` and nothing else, so it proves
+        OWNERSHIP -- that `X.f` is that one static FieldDef -- while saying
+        nothing about writing. A write needs three things and a read needs
+        only the first:
+          1. OWNERSHIP (the caller's gate, `_static_field_row`);
+          2. ASSIGNABILITY: `FA_INITONLY` is `static readonly` and `X.f = v`
+             is CS0198; a get-only auto-property is CS0200;
+          3. ACCESSIBILITY from the body being emitted: the emitter keeps the
+             modifier (`internal static bool X { get; private set; }`,
+             PlayerLoopHelper.cs:74), so a private setter is CS0272 from
+             another type, and CS0122 for a private FIELD.
+        Census, reproduced by the scratch helper `%TEMP%\\r8_write_census.py`
+        (static, non-literal fields; the setter read from the property row):
+        unitask 3,177 static non-literal fields, 1,661 initonly, 19 further
+        backing-shaped fields -> 16 with a resolvable property row (7
+        get-only, **9 settable, NONE with a public setter: 5 private, 4
+        assembly**); survivors 6,138 / 3,309 initonly / 59 -> 54 resolvable (9
+        get-only, **45 settable: 24 private, 11 assembly, 10 public**). So 44
+        of the 54 settable backings on these two fixtures would be CS0272
+        from another type -- that is the population this clause serves, and
+        the reason a setter's mere existence is not the fact.
+        The auto-property case reads the setter FROM THE PROPERTY ROW (whose
+        accessor indices are RELATIVE to the type's method range) and checks
+        that setter's own access bits against the body's type; the
+        plain-field case checks the FIELD's access bits the same way. No
+        body type, no metadata, an unknown mask (0 = compiler-controlled), or
+        an unresolvable property row all DECLINE.
         """
         L = getattr(self, 'L', None)
         if L is None:
@@ -1120,41 +1143,191 @@ class _TextPassMixin:
         il = L.il
         meta = L.meta
         td_idx, fi = row
+        body = self._current_td_index()
+        if body is None:
+            return True                  # cannot tell where this is called
         try:
-            if field_attrs(il, meta.fields[fi]) & FA_INITONLY:
-                return True
+            attrs = field_attrs(il, meta.fields[fi])
         except Exception:
             return True
+        if attrs & FA_INITONLY:
+            return True                  # CS0198
         try:
             prop = auto_property_name(il, fi)
         except Exception:
             return True                  # cannot tell: decline
         if prop is None:
-            return False                 # a plain field: writable
-        return not self._sf_has_setter(td_idx, prop)
+            raw = meta.fields[fi].name
+            if not isinstance(raw, str):
+                raw = self._nm(meta, raw)
+            if isinstance(raw, str) and raw.startswith('<') \
+                    and raw.endswith('>k__BackingField'):
+                return True              # backing shape, property did not resolve
+            return not self._sf_accessible(td_idx, attrs & 7, body)
+        setter = self._sf_property_setter(td_idx, prop)
+        if setter is None:
+            return True                  # get-only: CS0200
+        try:
+            bits = meta.methods[setter].flags & 7
+        except Exception:
+            return True                  # unknown accessor flags: decline
+        return not self._sf_accessible(td_idx, bits, body)
 
-    def _sf_has_setter(self, td_idx, prop):
-        """True when the TypeDef declares a `set_<prop>` accessor."""
+    def _sf_property_setter(self, td_idx, prop):
+        """Setter METHOD index from the property row of `td_idx`, else None.
+
+        Read from the row, not by scanning for a method named `set_<prop>`:
+        the row is the compiler's own (name, getter, setter) triple, and the
+        method scan cannot tell an accessor from an ordinary method that
+        happens to carry that name. The row's accessor indices are RELATIVE
+        to the type's method range (`Emitter._rel_method` is the other
+        reader), so the returned index is the absolute MethodDef index.
+        """
         L = getattr(self, 'L', None)
         if L is None:
-            return False
+            return None                  # no metadata: decline
         meta = L.meta
         try:
             td = meta.typedefs[td_idx]
         except Exception:
+            return None
+        for k in range(getattr(td, 'property_count', 0)):
+            pi = getattr(td, 'property_start', 0) + k
+            if not (0 <= pi < len(meta.properties)):
+                continue
+            row = meta.properties[pi]
+            if self._nm(meta, row[0]) != prop:
+                continue
+            rel = row[2] if len(row) > 2 else None
+            if not isinstance(rel, int) or rel < 0:
+                return None              # declared with no setter
+            # property/event accessor rows are RELATIVE to the type's method
+            # range (metadata v27+; `Emitter._rel_method` is the other reader)
+            mi = getattr(td, 'method_start', 0) + rel
+            return mi if 0 <= mi < len(meta.methods) else None
+        return None
+
+    def _sf_td_image(self, td_idx):
+        """Image (assembly) index of a TypeDef, or None.
+
+        IL2CPP splits a binary's metadata into images, one per assembly, and
+        `internal` visibility is per image -- so this is the fact the
+        accessibility check needs. Cached per instance: image ranges are
+        binary-local.
+        """
+        L = getattr(self, 'L', None)
+        if L is None:
+            return None
+        cache = self.__dict__.setdefault('_sf_td_image_cache', None)
+        if cache is None:
+            cache = {}
+            try:
+                for i, im in enumerate(L.meta.images):
+                    start = getattr(im, 'type_start', 0)
+                    count = getattr(im, 'type_count', 0)
+                    for k in range(start, start + count):
+                        cache.setdefault(k, getattr(im, 'index', i))
+            except Exception:
+                cache = {}
+            self.__dict__['_sf_td_image_cache'] = cache
+        if not cache:
+            return None                  # no image table: decline
+        return cache.get(td_idx)
+
+    def _sf_accessible(self, decl_td, bits, body):
+        """True when a member of `decl_td` with access mask `bits` may be
+        assigned from `body` (both TypeDef indices).
+
+        The C# rules, decline-by-default on anything unproven:
+          6/7 public             -> always;
+          body == declaring type -> any mask (a type may use its own members);
+          body NESTED inside it  -> any mask too (C# gives a nested type the
+                                    enclosing type's private/protected access;
+                                    the walk is `_sf_nested_inside`);
+          1   private            -> only inside the declaring TypeDef itself
+                                    (or nested in it);
+          3   internal           -> only in the same image/assembly;
+          4   protected          -> only from a type deriving from it;
+          2   private protected  -> derived (or nested) AND same image;
+          5   protected internal -> derived OR same image;
+          0   compiler-controlled, or any unreadable fact -> decline.
+        """
+        if bits in (6, 7):
+            return True
+        L = getattr(self, 'L', None)
+        if L is None or body is None or decl_td is None or bits == 0:
+            return False                 # no evidence / unreadable mask
+        if body == decl_td:
+            return True                  # inside the declaring type: any member
+        # a NESTED type is inside its enclosing type's body: C# lets it use
+        # the enclosing type's private/protected members, and the emitter
+        # emits it nested there. `declaring` is the enclosing TypeDef index,
+        # so walk it up (bounded, cycle-safe) -- `base_chain_tds` is the
+        # CLASS hierarchy and says nothing about nesting.
+        nested = self._sf_nested_inside(body, decl_td)
+        if bits in (1, 2) and nested:
+            if bits == 1:
+                return True              # private: enclosing type + its nesteds
+            same_image = (self._sf_td_image(body) is not None
+                          and self._sf_td_image(body)
+                          == self._sf_td_image(decl_td))
+            return same_image            # private protected: nested AND assembly
+        if bits == 1:
+            return False                 # private: only inside it
+        same_image = (self._sf_td_image(body) is not None
+                      and self._sf_td_image(body) == self._sf_td_image(decl_td))
+        try:
+            chain = L.il.base_chain_tds(body) or (body,)
+        except Exception:
             return False
-        want = 'set_' + prop
-        for k in range(getattr(td, 'method_count', 0)):
-            mi = getattr(td, 'method_start', 0) + k
-            if 0 <= mi < len(meta.methods):
-                if self._nm(meta, meta.methods[mi].name) == want:
-                    return True
+        derived = decl_td in chain and decl_td != body
+        if bits == 3:
+            return same_image
+        if bits == 4:
+            return derived
+        if bits == 2:
+            return derived and same_image
+        if bits == 5:
+            return derived or same_image
+        return False
+
+    def _sf_nested_inside(self, body, decl_td):
+        """True when `body` is `decl_td` or nested (at any depth) inside it.
+
+        Walks the `declaring` chain: for a nested TypeDef that is the
+        ENCLOSING TypeDef index; for a top-level one it is the module, so the
+        walk ends. Bounded at 32 hops and cycle-safe (a malformed chain must
+        not hang the pass), and a chain that never reaches `decl_td` says no.
+        """
+        L = getattr(self, 'L', None)
+        if L is None or body is None or decl_td is None:
+            return False
+        if body == decl_td:
+            return True
+        meta = L.meta
+        seen = set()
+        cur = body
+        for _ in range(32):
+            if cur in seen:
+                return False
+            seen.add(cur)
+            try:
+                td = meta.typedefs[cur]
+            except Exception:
+                return False
+            nxt = getattr(td, 'declaring', None)
+            if not isinstance(nxt, int) or nxt < 0 or nxt >= len(meta.typedefs):
+                return False
+            if nxt == decl_td:
+                return True
+            cur = nxt
         return False
 
     def _sf_generic_write_sites(self, masked):
         """`(start, end, type text, member)` for STORE shapes whose type text
         the read matcher cannot parse (a constructed generic), scanned on the
-        masked line.
+        masked line (a literal is never a spelling; the statement form is
+        classified by `_sf_write_tail` from the same masked text).
 
         A recognizer, not a decision: it only finds the question. Every site
         is answered by `_sf_proof(type_text, member, ..., write=True)`, which
@@ -1386,8 +1559,14 @@ class _TextPassMixin:
     def _sf_rewrite_line(self, ln, masked, scope, members):
         edits = []
         for m in self._SFSPELL_BLOB_RX.finditer(masked):
+            # the blob form is a READ of the addressed field UNLESS the tail
+            # assigns to it (`... + 0x10 = 1;`); the statement form decides
+            # whether `_sf_proof` adds the assignability clause. `m.end()`
+            # sits right after the offset digits, so the tail starts exactly
+            # where the `=` (or the `;`) does.
+            write = self._sf_write_tail(masked, m.end())
             proof = self._sf_proof(m.group(1), None, m.group(2), scope,
-                                   members)
+                                   members, write=write)
             if proof is None:
                 continue
             # same address-hop guard the fold uses: a following `.` is the

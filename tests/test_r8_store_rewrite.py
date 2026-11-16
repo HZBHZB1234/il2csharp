@@ -44,22 +44,35 @@ from il2cpp.csharp import FA_INITONLY, FA_STATIC
 from il2cpp.dec import textpass as textpass_mod
 from il2cpp.dec.textpass import _TextPassMixin as TP
 
+# field/type attributes: the low 16 bits ARE FieldAttributes, access mask
+# included (`attrs & 7`: 1 private, 3 assembly, 4 protected, 6 public). A
+# mask of 0 is compiler-controlled and must decline, so the stubs spell it.
+PUB, PRIV, ASM, PROT = 6, 1, 3, 4
 CP_TY = (0, 0x08 << 16)                      # System.Int32, no attributes
-STATIC_INT = (0, (0x08 << 16) | FA_STATIC)   # static int
-INSTANCE_REF = (0, 0x12 << 16)               # a class-typed instance field
-STATIC_RO = (0, (0x08 << 16) | FA_STATIC | FA_INITONLY)   # static readonly
+STATIC_INT = (0, (0x08 << 16) | FA_STATIC | PUB)      # public static int
+STATIC_PRIV = (0, (0x08 << 16) | FA_STATIC | PRIV)    # private static int
+STATIC_ASM = (0, (0x08 << 16) | FA_STATIC | ASM)      # internal static int
+STATIC_PROT = (0, (0x08 << 16) | FA_STATIC | PROT)    # protected static int
+INSTANCE_REF = (0, 0x12 << 16 | PUB)         # a class-typed instance field
+STATIC_RO = (0, (0x08 << 16) | FA_STATIC | FA_INITONLY | PUB)  # static readonly
 
 WIDGET, HOLDER, BARE, OUTER = 20, 30, 60, 70
 NESTED_TIP, TYPE_TD, DERIVED_OF_WIDGET = 80, 90, 40
 VECTOR = 15                                  # `Vector`1`, a generic type
 MAP = 16                                     # `Map`2`, a rank-2 generic
+NESTED_HOLDER = 17                           # nested inside HOLDER
 ROW_COUNT, ROW_VALUE, ROW_NAME = 100, 101, 102
 ROW_TAG, ROW_EPS, ROW_NESTED_EPS = 110, 120, 130
 ROW_DERIVED_BASE_ONLY = 140
+ROW_PRIV, ROW_ASM, ROW_PROT = 111, 112, 113
+ROW_WPRIV = 106                       # Widget's private static
+ROW_WPROT = 107                      # Widget's protected static
+ROW_PRIVPROP, ROW_PRIVSET = 108, 114
 ROW_RO, ROW_GETONLY, ROW_SETTABLE = 103, 104, 105
-ROW_SCOUNT = 164                              # a static on Vector1 (a generic)
-ROW_MAP_COUNT = 166                          # a static on Map2 (arity 2)
-ROW_DELIMITER = 165                          # a static field on System.Type
+# each TypeDef owns its own contiguous field island
+ROW_SCOUNT, ROW_VRO, ROW_VGETONLY = 170, 171, 172   # Vector`1`'s statics
+ROW_MAP_COUNT = 175                                 # Map`2`'s static
+ROW_DELIMITER, ROW_BINDER = 180, 181  # Type: readonly + private/writable
 
 
 def _td(ns, name, field_start, field_count, parent=-1, **kw):
@@ -95,14 +108,18 @@ def _stub(current_td=None, *, shadow_nested=False, shadow_method=None,
     types = [None] * 12
     types[0], types[1], types[2] = CP_TY, STATIC_INT, INSTANCE_REF
     types[3] = STATIC_RO
+    types[4], types[5], types[6] = STATIC_PRIV, STATIC_ASM, STATIC_PROT
 
     # the type whose static field a proved spelling must name
     tds[WIDGET] = _td('MyGame', 'Widget', 100, 3)
     fields[ROW_COUNT] = NS(name='count', type=1)      # static
     fields[ROW_VALUE] = NS(name='value', type=2)      # instance
     fields[ROW_NAME] = NS(name='Name', type=1)        # static, Type-surface
-    tds[HOLDER] = _td('Other', 'Holder', 110, 1)
-    fields[ROW_TAG] = NS(name='Tag', type=1)
+    tds[HOLDER] = _td('Other', 'Holder', 110, 4)
+    fields[ROW_TAG] = NS(name='Tag', type=1)             # public
+    fields[ROW_PRIV] = NS(name='priv', type=4)           # private
+    fields[ROW_ASM] = NS(name='asm', type=5)             # internal
+    fields[ROW_PROT] = NS(name='prot', type=6)           # protected
     tds[BARE] = _td('', 'Single', 120, 1)
     fields[ROW_EPS] = NS(name='eps', type=1)
     # Derived : Widget, and it HIDES `count` -> the owner is ambiguous
@@ -112,23 +129,41 @@ def _stub(current_td=None, *, shadow_nested=False, shadow_method=None,
 
     # -- the WRITE-only facts (F1): a static readonly field and a get-only
     # static auto-property, both PROVED by the ownership clause
-    tds[WIDGET].field_count = 6
+    tds[WIDGET].field_count = 9
     fields[ROW_RO] = NS(name='ro', type=3)                     # static readonly
     fields[ROW_GETONLY] = NS(name='<Get>k__BackingField', type=1)
     fields[ROW_SETTABLE] = NS(name='<Set>k__BackingField', type=1)
+    fields[ROW_WPRIV] = NS(name='wpriv', type=4)               # private static
+    fields[ROW_WPROT] = NS(name='wprot', type=6)               # protected static
+    # an auto-property whose SETTER IS PRIVATE (`X.Prop = v` is CS0272)
+    fields[ROW_PRIVPROP] = NS(name='<Priv>k__BackingField', type=1)
     # ... properties: (name idx, getter, setter, attrs, token). An
     # auto-property always has a getter; `Get` has NO setter (CS0200),
     # `Set` does (assignable).
-    tds[WIDGET].property_count = 2
+    tds[WIDGET].property_count = 3
     tds[WIDGET].property_start = 0
-    tds[WIDGET].method_count = 3
+    tds[WIDGET].method_count = 4
     tds[WIDGET].method_start = 2
     # `Vector`1`: a constructed generic whose metadata arity name the store
-    # resolves, the shape the READ matcher cannot parse
-    tds[VECTOR] = _td('', 'Vector`1', ROW_SCOUNT, 1)
+    # resolves, the shape the READ matcher cannot parse. It carries the same
+    # two write-only refusals a generic owner can have -- a `static readonly`
+    # field and a get-only static auto-property -- so the generic-store pins
+    # test assignability and not merely a missing field.
+    tds[VECTOR] = _td('', 'Vector`1', ROW_SCOUNT, 3)
     fields[ROW_SCOUNT] = NS(name='s_count', type=1)
+    fields[ROW_VRO] = NS(name='s_ro', type=3)                  # static readonly
+    fields[ROW_VGETONLY] = NS(name='<VGet>k__BackingField', type=1)
+    tds[VECTOR].property_count = 1
+    tds[VECTOR].property_start = 3          # after WIDGET's three rows
+    tds[VECTOR].method_count = 1
+    tds[VECTOR].method_start = 5            # after WIDGET's accessors
     tds[MAP] = _td('', 'Map`2', ROW_MAP_COUNT, 1)
     fields[ROW_MAP_COUNT] = NS(name='count', type=1)
+    # a type NESTED inside Holder: C# gives it Holder's private access, which
+    # is a different rule from the CLASS hierarchy (`declaring`, not `parent`)
+    tds[NESTED_HOLDER] = _td('Other', 'NestedInHolder', 115, 1,
+                             declaring=HOLDER)
+    fields[115] = NS(name='', type=0)
 
     # the type the body belongs to, and the members that shadow a spelling.
     # It declares a FIELD named `MyGame`: C# binds `MyGame.Widget` to that
@@ -148,8 +183,9 @@ def _stub(current_td=None, *, shadow_nested=False, shadow_method=None,
 
     # System.Type: the deny surface is DERIVED from these rows (a real static
     # field called `Delimiter` too -- writing it is legal C#)
-    tds[TYPE_TD] = _td('System', 'Type', ROW_DELIMITER, 1)
-    fields[ROW_DELIMITER] = NS(name='Delimiter', type=1)
+    tds[TYPE_TD] = _td('System', 'Type', ROW_DELIMITER, 2)
+    fields[ROW_DELIMITER] = NS(name='Delimiter', type=3)   # static readonly
+    fields[ROW_BINDER] = NS(name='s_defaultBinder', type=4)  # private, writable
     tds[TYPE_TD].property_count = len(type_props)
     tds[TYPE_TD].property_start = 0
     tds[TYPE_TD].method_count = 1
@@ -165,18 +201,30 @@ def _stub(current_td=None, *, shadow_nested=False, shadow_method=None,
               DERIVED_OF_WIDGET: (DERIVED_OF_WIDGET, WIDGET),
               OUTER: (OUTER,), TYPE_TD: (TYPE_TD,), VECTOR: (VECTOR,),
               MAP: (MAP,)}
-    smap = {WIDGET: {0x10: ('count', 1), 0x18: ('Name', 1)},
+    smap = {WIDGET: {0x10: ('count', 1), 0x18: ('Name', 1),
+                     0x20: ('ro', 1)},
             HOLDER: {0x10: ('Tag', 1)}, BARE: {0x10: ('eps', 1)},
             DERIVED_OF_WIDGET: {0x10: ('count', 1)},
             VECTOR: {0x10: ('s_count', 1)},
             MAP: {0x10: ('count', 1)}}
     # methods[0] is System.Type's own; Widget's two accessors follow
-    method_rows = [NS(name='Finalize'), NS(name=shadow_method or 'NoShadow')]
-    method_rows.append(NS(name='get_Get'))
-    method_rows.append(NS(name='set_Set'))
-    method_rows.append(NS(name='get_Set'))
-    prop_rows = [((stridx('Get')), 1, -1, 0, 0),
-                 ((stridx('Set')), 3, 2, 0, 0)]
+    method_rows = [NS(name='Finalize', flags=PUB),
+                   NS(name=shadow_method or 'NoShadow', flags=PUB)]
+    method_rows.append(NS(name='get_Get', flags=PUB))
+    method_rows.append(NS(name='set_Set', flags=PUB))
+    method_rows.append(NS(name='get_Set', flags=PUB))
+    method_rows.append(NS(name='get_VGet', flags=PUB))   # Vector's get-only
+    method_rows.append(NS(name='get_Priv', flags=PUB))
+    method_rows.append(NS(name='set_Priv', flags=PRIV))   # PRIVATE setter
+    # `flags` is the CLI MethodAttributes word (access mask in bits 0-2), the
+    # same field `emitter.emit_property` reads to spell `{ get; private set; }`.
+    # accessor indices are RELATIVE to the type's method range, exactly as the
+    # production rows are (`Emitter._rel_method` reads them the same way):
+    # Widget.method_start is 2, Vector's is 5.
+    prop_rows = [((stridx('Get')), 0, -1, 0, 0),     # mi 2 get_Get
+                 ((stridx('Set')), 2, 1, 0, 0),      # mi 4 get_Set / 3 set_Set
+                 ((stridx('Priv')), 4, 5, 0, 0),     # mi 6 get_Priv / 7 set_Priv
+                 ((stridx('VGet')), 0, -1, 0, 0)]    # mi 5 get_VGet
     prop_rows.extend(((stridx(p), 1, 2, 0, 0) for p in type_props))
 
     class _Meta:
@@ -296,7 +344,8 @@ def _forms(name, ty, **kw):
     ('Get', 'MyGame.Widget', WIDGET, True, False, 'W: a get-only auto-property is CS0200'),
     # F2: the deny set is READ-only -- a store cannot be a Type member read
     ('Name', 'MyGame.Widget', WIDGET, False, True, 'R: a Type surface name, but also a real static field'),
-    ('Delimiter', 'System.Type', WIDGET, False, True, 'R: `System.Type.Delimiter` is a real static field'),
+    ('s_defaultBinder', 'System.Type', TYPE_TD, False, True, 'R: private writable field, spelled from INSIDE System.Type'),
+    ('Delimiter', 'System.Type', WIDGET, False, False, 'R+W: deny-set-named AND static readonly (12 of 13 are)'),
 ])
 def test_the_store_form_is_decided_by_the_read_paths_proof(name, ty, enclosing,
                                                            read_ok, store_ok,
@@ -334,7 +383,8 @@ def test_the_only_shapes_a_store_accepts_and_a_read_refuses_are_the_write_only_f
         ('ro', 'MyGame.Widget', 'W'),           # static readonly: CS0198
         ('Get', 'MyGame.Widget', 'W'),          # get-only auto-property: CS0200
         ('Name', 'MyGame.Widget', 'R'),         # deny set is read-only
-        ('Delimiter', 'System.Type', 'R'),
+        ('s_defaultBinder', 'System.Type', None),  # private: outside refuses
+        ('Delimiter', 'System.Type', None),     # deny-set name AND readonly: both refuse
         ('GetField', 'MyGame.Widget', None),
         ('initialized', 'MyGame.Widget', None),
         ('__static_fields', 'MyGame.Widget', None),
@@ -498,15 +548,16 @@ def test_a_write_to_a_static_readonly_field_is_refused():
 def test_a_write_to_a_get_only_auto_property_is_refused():
     """The backing field's access spelling is the PROPERTY (`_storage_name`),
     so a store would be `MyGame.Widget.Get = 0;` -- CS0200 for a get-only
-    auto-property. The field row proves; the write leg refuses."""
+    auto-property. The field row proves; the write leg refuses, and the
+    setter it asks about is read FROM THE PROPERTY ROW."""
     dec = _stub(current_td=WIDGET)
     from il2cpp.csharp import auto_property_name
     il = dec.L.il
     # evidence is real on the production property-row shape (int cells)
     assert auto_property_name(il, ROW_GETONLY) == 'Get'
     assert auto_property_name(il, ROW_SETTABLE) == 'Set'
-    assert dec._sf_has_setter(WIDGET, 'Get') is False
-    assert dec._sf_has_setter(WIDGET, 'Set') is True
+    assert dec._sf_property_setter(WIDGET, 'Get') is None          # get-only
+    assert dec._sf_property_setter(WIDGET, 'Set') == 3             # abs MethodDef idx
     assert dec._static_field_row(WIDGET, 'Get') == (WIDGET, ROW_GETONLY)
     assert dec._sf_unwritable((WIDGET, ROW_GETONLY)) is True
     store = _store('Get', 'MyGame.Widget')
@@ -517,6 +568,108 @@ def test_a_write_to_a_get_only_auto_property_is_refused():
     # ... and the property that DOES have a setter is writable
     assert dec._spell_static_fields([_store('Set', 'MyGame.Widget')]) == \
         ['MyGame.Widget.Set = 0;']
+
+
+def test_a_store_through_a_non_public_setter_declines_from_another_type():
+    """R2-1: the emitter KEEPS the modifier (`{ get; private set; }`), so a
+    store through a private setter is CS0272 from outside the declaring type
+    -- measured on unitask: all 9 settable static backings it admits have a
+    non-public setter (5 private, 4 assembly); survivors 45, of which 35 are
+    non-public (24 private, 11 assembly, 10 public).
+
+    The production witness (`%TEMP%\\r8_setter_receipt.py`): unitask's
+    `Cysharp.Threading.Tasks.PlayerLoopHelper.<IsEditorApplicationQuitting>
+    k__BackingField` is not initonly, resolves to property
+    `IsEditorApplicationQuitting`, and its setter row (absolute MethodDef
+    20026) has `flags & 7 == 1` -- the `{ get; private set; }` the emitter
+    prints at PlayerLoopHelper.cs:74. `_sf_unwritable` refuses it from
+    `System.Type` and admits it from inside `PlayerLoopHelper`, which is the
+    C# rule.
+    """
+    store = _store('Priv', 'MyGame.Widget')
+    # from another type: refused, byte-identically
+    outside = _stub(current_td=HOLDER)
+    assert outside._sf_property_setter(WIDGET, 'Priv') == 7
+    assert outside._spell_static_fields([store]) == [store]
+    # from the declaring type itself: admitted (C# allows private here)
+    inside = _stub(current_td=WIDGET)
+    assert inside._spell_static_fields([store]) == \
+        ['MyGame.Widget.Priv = 0;']
+    # the READ is not an accessor call and keeps folding from either body
+    read = _read('Priv', 'MyGame.Widget')
+    assert outside._spell_static_fields([read]) == \
+        ['x = MyGame.Widget.Priv;']
+
+
+def test_a_store_of_a_non_public_field_is_governed_by_the_field_bits():
+    """The plain-field case: the emitted text names the FIELD, so the FIELD's
+    own access mask decides. Private is legal inside the declaring type,
+    internal only in the same image, protected only from a derived type."""
+    outside = _stub(current_td=WIDGET)              # a DIFFERENT type
+    for name in ('priv', 'asm', 'prot'):
+        line = _store(name, 'Other.Holder')
+        assert outside._spell_static_fields([line]) == [line], name
+    # the same shape with HOLDER's PUBLIC field still moves: the gate is the
+    # mask, not the spelling
+    assert outside._spell_static_fields([_store('Tag', 'Other.Holder')]) == \
+        ['Other.Holder.Tag = 0;']
+    # inside the declaring type, private/internal/protected all admit
+    inside = _stub(current_td=HOLDER)
+    assert inside._sf_accessible(HOLDER, PRIV, HOLDER) is True
+    assert inside._sf_accessible(HOLDER, ASM, HOLDER) is True
+    assert inside._sf_accessible(HOLDER, PROT, HOLDER) is True
+    for name in ('priv', 'asm', 'prot'):
+        assert inside._spell_static_fields([_store(name, 'Other.Holder')]) == \
+            ['Other.Holder.%s = 0;' % name], name
+    # a protected static is also legal from a DERIVED type ...
+    derived = _stub(current_td=DERIVED_OF_WIDGET)
+    assert derived._sf_accessible(WIDGET, PROT, DERIVED_OF_WIDGET) is True
+    # ... but a private one is not
+    assert derived._sf_accessible(WIDGET, PRIV, DERIVED_OF_WIDGET) is False
+    assert derived._spell_static_fields([_store('wprot', 'MyGame.Widget')]) == \
+        ['MyGame.Widget.wprot = 0;']
+    assert derived._spell_static_fields([_store('wpriv', 'MyGame.Widget')]) == \
+        [_store('wpriv', 'MyGame.Widget')]
+
+
+def test_internal_is_per_image(monkeypatch):
+    """`internal` (and the two mixed masks) turn on the image/assembly the
+    body is emitted into. Same image admits, a different image declines, and
+    no image table at all declines."""
+    dec = _stub(current_td=HOLDER)
+    # state A: the stub has no image table -> every non-public relation declines
+    assert dec._sf_td_image(HOLDER) is None
+    assert dec._sf_accessible(WIDGET, ASM, HOLDER) is False
+    # state B: both types in image 0 -> same assembly
+    monkeypatch.setattr(TP, '_sf_td_image',
+                        lambda self, td: 0 if td in (HOLDER, WIDGET,
+                                                    DERIVED_OF_WIDGET) else None)
+    assert dec._sf_accessible(WIDGET, ASM, HOLDER) is True
+    assert dec._sf_accessible(WIDGET, 5, HOLDER) is True    # internal OR derived
+    assert dec._sf_accessible(WIDGET, 2, HOLDER) is False   # needs derived too
+    assert dec._sf_accessible(WIDGET, 2, DERIVED_OF_WIDGET) is True
+    # state C: HOLDER in another image -> internal declines again
+    monkeypatch.setattr(TP, '_sf_td_image',
+                        lambda self, td: 1 if td == HOLDER else 0)
+    assert dec._sf_accessible(WIDGET, ASM, HOLDER) is False
+    assert dec._sf_accessible(WIDGET, 5, HOLDER) is False   # neither holds
+    assert dec._sf_accessible(WIDGET, 4, DERIVED_OF_WIDGET) is True   # derived
+    # state D: the DERIVED type in another image -> private protected declines
+    monkeypatch.setattr(TP, '_sf_td_image',
+                        lambda self, td: 1 if td == DERIVED_OF_WIDGET else 0)
+    assert dec._sf_accessible(WIDGET, 2, DERIVED_OF_WIDGET) is False
+    # an unknown/compiler-controlled mask never admits
+    assert dec._sf_accessible(WIDGET, 0, HOLDER) is False
+    assert dec._sf_accessible(WIDGET, 0, WIDGET) is False
+
+
+def test_a_store_with_no_body_type_declines():
+    """Accessibility needs to know where the store is emitted; a body with no
+    resolvable TypeDef (`_current_td` unset, the ~80 `__new__` doubles) is no
+    evidence, so every store declines."""
+    dec = _stub(current_td=None)
+    for line in (_store('count', 'MyGame.Widget'), _store('ro', 'MyGame.Widget')):
+        assert dec._spell_static_fields([line]) == [line], line
 
 
 def test_the_write_gates_are_not_inert_on_the_production_shape():
@@ -536,27 +689,147 @@ def test_the_write_gates_are_not_inert_on_the_production_shape():
     assert dec._sf_unwritable((WIDGET, ROW_COUNT)) is False      # plain field
 
 
+def test_a_nested_type_can_write_its_enclosing_types_private_member():
+    """C# gives a NESTED type the enclosing type's private/protected access,
+    and the emitter emits it nested there. Nesting is read from `declaring`
+    (the enclosing TypeDef), never from `parent` (the base class) -- the two
+    are different rules and conflating them would admit a derived type's
+    private member access."""
+    nested = _stub(current_td=NESTED_HOLDER)
+    assert nested._sf_nested_inside(NESTED_HOLDER, HOLDER) is True
+    assert nested._sf_nested_inside(WIDGET, HOLDER) is False
+    # the derived type is NOT nested: `parent` is the base class
+    assert nested._sf_nested_inside(DERIVED_OF_WIDGET, WIDGET) is False
+    line = _store('priv', 'Other.Holder')
+    assert nested._spell_static_fields([line]) == ['Other.Holder.priv = 0;']
+    # ... while a body outside the nesting still declines
+    assert _stub(current_td=WIDGET)._spell_static_fields([line]) == [line]
+    # and the private setter takes the same rule
+    prop = _store('Priv', 'MyGame.Widget')
+    nested_in_widget = NESTED_HOLDER      # nested in Holder, not in Widget
+    assert _stub(current_td=nested_in_widget)._spell_static_fields([prop]) == \
+        [prop]
+
+
+def test_the_blob_leg_and_the_named_fold_agree_on_a_store():
+    """Criterion-2 ordering: `structure._structure` runs `_member_fold`
+    (`sugar._fold_static_addrs`) BEFORE the render, and that fold mints the
+    NAMED form for every resolvable blob -- including a store. So a blob
+    store that reaches `textpass` is one whose offset did NOT resolve (and
+    declines anyway); the `write=` on the blob leg is belt-and-braces so a
+    future reordering cannot spell an unassignable store. Both halves are
+    measured here."""
+    from il2cpp.dec.sugar import _SugarMixin        # noqa: F401  (documents the owner)
+    dec = _stub(current_td=WIDGET)
+    # half 1: the fold turns the blob store into the named store
+    src = 'typeof(MyGame.Widget).__static_fields + 0x10 = 1;'
+    folded = dec._fold_static_addrs(src)
+    assert folded == 'typeof(MyGame.Widget).count = 1;', folded
+    # ... and the readonly offset folds too, leaving the named form to decide
+    folded_ro = dec._fold_static_addrs(
+        'typeof(MyGame.Widget).__static_fields + 0x20 = 1;')
+    assert folded_ro == 'typeof(MyGame.Widget).ro = 1;', folded_ro
+    # half 2: the named form then takes the write leg (refused here)
+    assert dec._spell_static_fields([folded_ro]) == [folded_ro]
+    assert dec._spell_static_fields([folded]) == \
+        ['MyGame.Widget.count = 1;']
+    # and an UNRESOLVED blob is what the blob leg still sees -- declined by
+    # the ownership clause on both forms
+    unres = 'typeof(MyGame.Widget).__static_fields + 0x40 = 1;'
+    assert dec._fold_static_addrs(unres) == unres
+    assert dec._spell_static_fields([unres]) == [unres]
+
+
 def test_the_write_gates_decline_without_metadata():
     """No `il` is no evidence: a store must not be admitted on it."""
     dec = Decompiler.__new__(Decompiler)
     assert dec._sf_unwritable((WIDGET, ROW_COUNT)) is True
-    assert dec._sf_has_setter(WIDGET, 'Set') is False
+    assert dec._sf_property_setter(WIDGET, 'Set') is None    # no metadata
+    assert dec._sf_accessible(WIDGET, 6, HOLDER) is True     # public: always
+    assert dec._sf_accessible(WIDGET, 1, HOLDER) is False    # no il: decline
+
+
+def test_a_blob_store_to_a_readonly_field_declines_byte_identically():
+    """F1: the blob leg (`typeof(X).__static_fields + N`) is a READ of the
+    addressed field unless its tail assigns to it, so the statement form has
+    to reach `_sf_proof` from THAT leg too. `m.end()` sits right after the
+    offset digits, so `... + 0x20 = 1;` classifies as a write and the
+    assignability clause refuses it -- while the read of the same field still
+    spells `X.ro`."""
+    dec = _stub(current_td=WIDGET)
+    store = 'typeof(MyGame.Widget).__static_fields + 0x20 = 1;'
+    assert dec._spell_static_fields([store]) == [store]
+    read = 'x = typeof(MyGame.Widget).__static_fields + 0x20;'
+    assert dec._spell_static_fields([read]) == ['x = MyGame.Widget.ro;']
+    # ... the same blob offset of a WRITABLE field still stores (the mode is
+    # not a blanket refuse of the blob form)
+    assert dec._spell_static_fields(
+        ['typeof(MyGame.Widget).__static_fields + 0x10 = 1;']) == \
+        ['MyGame.Widget.count = 1;']
+    # a `++` tail is declined by the PRE-EXISTING address-hop guard (a `+`
+    # after the offset is indistinguishable from an address hop), which is
+    # conservative and unchanged here -- the store shape that matters is the
+    # plain `= v` one.
+    assert dec._spell_static_fields(
+        ['typeof(MyGame.Widget).__static_fields + 0x10++;']) == \
+        ['typeof(MyGame.Widget).__static_fields + 0x10++;']
+
+
+def test_a_blob_store_to_a_get_only_property_slot_declines():
+    """The same leg, through the second write-only clause: a backing field
+    whose property has no setter is refused on the blob WRITE and still
+    spelled on the blob READ."""
+    dec = _stub(current_td=WIDGET)
+    orig = dec.L.il.static_off_path
+    dec.L.il.static_off_path = lambda td, k, ty=None: (
+        ('Get', CP_TY) if (td, k) == (WIDGET, 0x28) else orig(td, k, ty))
+    store = 'typeof(MyGame.Widget).__static_fields + 0x28 = 1;'
+    assert dec._spell_static_fields([store]) == [store]
+    read = 'x = typeof(MyGame.Widget).__static_fields + 0x28;'
+    assert dec._spell_static_fields([read]) == ['x = MyGame.Widget.Get;']
+
+
+def test_the_blob_leg_consults_the_statement_form_in_the_source():
+    """The structural half of F1: every leg of `_sf_rewrite_line` passes a
+    mode, or one of them can spell a store another would refuse."""
+    src = inspect.getsource(TP._sf_rewrite_line)
+    assert src.count('_sf_write_tail(') == 2, src
+    assert 'write=write' in src
 
 
 def test_the_statement_form_classifier_reads_comparisons_as_reads():
     """`_sf_write_tail` is the recognizer the mode is chosen with: a
-    comparison must never be handed to the write leg."""
+    comparison must never be handed to the write leg, and a masked comment or
+    literal between the member and its `=` must not hide the write.
+
+    F2's three cases: a COMMENT-SPLIT `=` is a write (the masked NUL run is
+    whitespace, not an operator), `??=` is a write, and `=>` stays a read --
+    a lambda arrow is not an assignment, so treating it as one would hand a
+    non-store to the assignability clause.
+    """
     dec = _stub(current_td=WIDGET)
     cases = [('f = 0;', True), ('f  =  0;', True), ('f += 1;', True),
              ('f -= 1;', True), ('f *= 1;', True), ('f /= 1;', True),
              ('f %= 1;', True), ('f &= 1;', True), ('f |= 1;', True),
              ('f ^= 1;', True), ('f <<= 1;', True), ('f >>= 1;', True),
-             ('f++;', True), ('f--;', True),
+             ('f ??= 0;', True), ('f++;', True), ('f--;', True),
+             # a comment/literal between the member and its `=` arrives as a
+             # NUL run in the masked text -- whitespace, not an operator
+             ('f \x00\x00\x00\x00\x00 = 0;', True),
+             ('f\x00\x00\x00\x00\x00??= 0;', True),
              ('f == 0;', False), ('f != 0;', False), ('f <= 0;', False),
              ('f >= 0;', False), ('f > 0;', False), ('f < 0;', False),
+             ('f => 0;', False), ('f ?? 0;', False), ('f ? 0 : 1;', False),
              ('f.x', False), ('f;', False), ('f)', False)]
     for text, write in cases:
         assert dec._sf_write_tail(text, 1) is write, text
+    # ... and end to end: the comment-split store takes the write leg, so a
+    # readonly field refuses it instead of being spelled
+    line = 'typeof(MyGame.Widget).ro /* n */ = 1;'
+    assert dec._spell_static_fields([line]) == [line]
+    line2 = 'typeof(MyGame.Widget).count /* n */ = 1;'
+    assert dec._spell_static_fields([line2]) == \
+        ['MyGame.Widget.count /* n */ = 1;']
 
 
 def test_a_compound_assignment_takes_the_write_leg_too():
@@ -632,10 +905,31 @@ def test_a_generic_store_whose_type_text_is_not_c_sharp_declines():
         assert _spell([line], current_td=WIDGET) == [line], ty
 
 
-def test_the_generic_store_also_refuses_an_unassignable_field():
-    line = 'typeof(Vector<int>).nosuchreadonly = 1;'
+def test_the_generic_store_refuses_the_fields_a_write_cannot_assign():
+    """F4: `Vector`1` carries the two write-only refusals a generic owner can
+    have, so this pin tests ASSIGNABILITY and not merely a missing field.
+
+    Before this, the old test proved only that a name the definition row does
+    not declare declines -- which says nothing about the write clause.
+    """
     dec = _stub(current_td=WIDGET)
-    assert dec._spell_static_fields([line]) == [line]
+    # the rows exist and the ownership clause admits them
+    assert dec._static_field_row(VECTOR, 's_ro') == (VECTOR, ROW_VRO)
+    assert dec._sf_unwritable((VECTOR, ROW_VRO)) is True
+    assert dec._static_field_row(VECTOR, 'VGet') == (VECTOR, ROW_VGETONLY)
+    assert dec._sf_unwritable((VECTOR, ROW_VGETONLY)) is True
+    for line in ('typeof(Vector<int>).s_ro = 1;',
+                 'typeof(Vector<int>).s_ro += 1;',
+                 'typeof(Vector<int>).VGet = 1;',
+                 'typeof(Vector<int>).nosuchreadonly = 1;'):
+        assert dec._spell_static_fields([line]) == [line], line
+    # ... while a writable generic static still moves (the gate is not blanket)
+    assert dec._spell_static_fields(['typeof(Vector<int>).s_count = 1;']) == \
+        ['Vector<int>.s_count = 1;']
+    # and the two refused ones stay refused on another instantiation
+    for ty in ('Vector<string>', 'Vector<Vector<int>>'):
+        line = 'typeof(%s).s_ro = 1;' % ty
+        assert dec._spell_static_fields([line]) == [line], ty
 
 
 def test_the_generic_store_needs_the_shared_predicate(monkeypatch):
@@ -649,30 +943,54 @@ def test_the_generic_store_needs_the_shared_predicate(monkeypatch):
     assert dec._spell_static_fields([line]) == [line]
 
 
-def test_a_store_to_a_read_only_deny_set_name_is_admitted_while_the_read_is_not():
-    """F2 receipt: `Widget` really does declare a static field called `Name`,
-    and `System.Type` really does declare `Delimiter`. The deny set exists so a
-    READ does not turn a `System.Type` INSTANCE member into a field read; a
-    store cannot be a Type member access at all, so on the store form the
-    field-row proof is the whole name proof. Both shapes then spell valid C#
-    (`MyGame.Widget.Name = 1;`) where the read leg keeps `typeof(...)`.
+def test_the_read_only_deny_set_receipt_on_the_real_metadata():
+    """F2/F1 receipt, with the counters the fixtures really have.
+
+    Two independent checks of the deny set, both measured with
+    `%TEMP%\\r8_denyset_census.py` on the fixtures' own metadata:
+      * unitask declares 13 statics whose storage name is in the deny set:
+        12 are `static readonly` (so the WRITE clause refuses them and the
+        READ clause keeps them declined) and exactly ONE is writable --
+        `System.Type.s_defaultBinder`, which is PRIVATE. survivors declares
+        14 (8 readonly), limbus 19 (10 readonly); the writable extras there
+        are the real `initialized`-named client fields (`DG.Tweening.DOTween`,
+        `Steamworks.SteamClient`, ...) that make a name-keyed fold unsafe.
+      * `%TEMP%\\r8_write_census.py`: a private member (field or setter) is
+        spellable ONLY from inside its own type, so a store from any other
+        type is CS0122/CS0272 -- which is the accessibility clause's job.
+    So the pair here is: `s_defaultBinder` (private, writable) = store
+    spelled from INSIDE `System.Type` and kept on every other body; and
+    `Delimiter` (initonly) = read kept / store refused everywhere.
     """
+    # ... both rows are real static FieldDefs, proved by the ownership clause
     dec = _stub(current_td=WIDGET)
-    assert dec._static_field_row(WIDGET, 'Name') == (WIDGET, ROW_NAME)
+    assert dec._static_field_row(TYPE_TD, 's_defaultBinder') == (TYPE_TD,
+                                                                 ROW_BINDER)
     assert dec._static_field_row(TYPE_TD, 'Delimiter') == (TYPE_TD,
                                                            ROW_DELIMITER)
-    for ty, mem in (('MyGame.Widget', 'Name'), ('System.Type', 'Delimiter')):
-        read = _read(mem, ty)
-        assert dec._spell_static_fields([read]) == [read]
-        store = _store(mem, ty)
-        assert dec._spell_static_fields([store]) == ['%s.%s = 0;' % (ty, mem)]
-    # every OTHER surface name still declines on the store form too: there is
-    # no static field of that name, so the ownership clause refuses it
+    # the read of each is NOT an accessor call: the deny set keeps both
+    for mem in ('s_defaultBinder', 'Delimiter'):
+        assert dec._spell_static_fields([_read(mem, 'System.Type')]) == \
+            [_read(mem, 'System.Type')]
+    # a private writable field: refused from another type, spelled inside it
+    outside = _store('s_defaultBinder', 'System.Type')
+    assert dec._spell_static_fields([outside]) == [outside]
+    inside = _stub(current_td=TYPE_TD)
+    assert inside._spell_static_fields([outside]) == \
+        ['System.Type.s_defaultBinder = 0;']
+    # the readonly one: refused by the write clause on every body
+    for body in (WIDGET, TYPE_TD):
+        d = _stub(current_td=body)
+        assert d._spell_static_fields([_store('Delimiter', 'System.Type')]) == \
+            [_store('Delimiter', 'System.Type')]
+    # every surface name with no field row declines on BOTH forms
     for mem in ('FullName', 'GetField', 'GetFields', 'initialized',
                 'typeHierarchyDepth', '__static_fields', 'static_fields',
-                'IsAssignableFrom', 'GetCustomAttributesData'):
-        line = _store(mem, 'MyGame.Widget')
-        assert dec._spell_static_fields([line]) == [line], mem
+                'IsAssignableFrom', 'GetCustomAttributeData'):
+        for body in (WIDGET, TYPE_TD):
+            line = _store(mem, 'MyGame.Widget')
+            assert _stub(current_td=body)._spell_static_fields([line]) == \
+                [line], (mem, body)
 
 
 def test_a_store_into_a_derived_owner_with_a_hidden_ancestor_static_declines():
