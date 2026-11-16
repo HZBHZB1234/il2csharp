@@ -3241,7 +3241,15 @@ task record (t61) for the measurement.
         width now resolves through `_call_class_args` when that
         instantiation is provable (`_sf_field_size_closed`).
 
-        An UNPROVABLE width still declines the store, exactly as before.
+        An UNPROVABLE width still declines the store, exactly as before, and
+        now also RECORDS the slot's address in `_slot_escapes()`
+        (audit-binder-m1-r8 §2.1): the callee writes through that address and
+        no width claim exists, so `aggregates._stack_piece` must not answer a
+        later read that covers it -- the pre-call zero-init tile was being
+        forwarded into guard arguments as a fabricated `((byte*)16)[0]`
+        (mi 19/57 DrawTransparentDepthRendererFeature / CustomGrabPassFeature).
+        Recording emits nothing and drops no tile, so a decline still costs
+        only the fold at that slot.
         A blanket pointer-sized fallback was tried and reverted: it fires
         at sites whose real pointee is narrower or whose home is not the
         one the callee writes, and the extra `!mem:` fact then makes the
@@ -3280,14 +3288,6 @@ task record (t61) for the measurement.
             off = getattr(e, '_stack_offset', None)
             if off is None:
                 continue
-            name = e.text[1:] if e.text.startswith('&') and _REFARG_RX.fullmatch(e.text[1:]) else None
-            if name is None:
-                for addr, nm in self.stack_map.items():
-                    if addr == off:
-                        name = nm
-                        break
-            if name is None:
-                continue
             pointee = (pt[0], pt[1] & ~(1 << 29))
             # the closed-instantiation resolver falls back to the plain
             # span authority, so a host without it (a unit-test double)
@@ -3297,7 +3297,27 @@ task record (t61) for the measurement.
                 size = closed(pointee, 0, subst)
             else:
                 size = self.il._sf_field_size(pointee, 0)
-            if size is not None:
+            name = e.text[1:] if e.text.startswith('&') and _REFARG_RX.fullmatch(e.text[1:]) else None
+            if name is None:
+                for addr, nm in self.stack_map.items():
+                    if addr == off:
+                        name = nm
+                        break
+            if name is None:
+                continue
+            if size is None:
+                # round 8 (audit-binder-m1-r8 §2.1): NO width proof. Do NOT
+                # invent one -- the blanket pointer-sized fallback above was
+                # tried and reverted. RECORD that a call received this
+                # slot's ADDRESS, so `aggregates._stack_piece` refuses a read
+                # that covers it and the compiler's pre-call zero-init tile
+                # cannot forward a fabricated `((byte*)16)[0]` into a guard
+                # argument (mi 19/57 DrawTransparentDepthRendererFeature /
+                # CustomGrabPassFeature). Record ONLY: no store is emitted
+                # and no tile is dropped, so every site whose width resolves
+                # -- and every site with no escape -- is byte-identical.
+                self._slot_escapes().add(off)
+            else:
                 self._stack_store(off, size, None)
             self.stack_values.pop(name, None)
             self._kill_stale(name)

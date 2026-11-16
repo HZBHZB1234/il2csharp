@@ -287,6 +287,120 @@ def _stack_expr(text, offset):
     return e
 
 
+# --- B-3: the escape record (round 8, docs/audit-binder-m1-r8.md §2.1-2.3) ---
+#
+# The unprovable-width branch used to leave only the by-NAME invalidation
+# (`stack_values.pop` + `_kill_stale`), which cannot touch a `!mem:` tile: the
+# compiler's pre-call zero-init tile then survived and `_stack_piece`
+# forwarded it into a guard argument as a fabricated `((byte*)16)[0]`
+# (mi 19/57). The fix RECORDS the slot's address and `_stack_piece` refuses a
+# read that covers it -- record only, so nothing is emitted and no tile is
+# dropped where the width resolves.
+
+def _tile(address, width):
+    """A `!mem:` tile carrying the `_slice` provenance `_stack_piece` needs."""
+    t = Expr('0', None, 'bits')
+    t._slice = (t, 0, width)
+    return t
+
+
+def test_unprovable_width_records_the_escape_without_a_store():
+    """Record-only: the escape is remembered, the store still declines.
+
+    Fails if the record is dropped (the witness regresses) AND fails if the
+    record ever becomes a store (that is the reverted pointer-sized fallback,
+    pinned by `test_unknown_pointee_width_declines_the_store` above).
+    """
+    lift = make_lifter([VAR_KEY, VAR_VALUE_OUT],
+                       class_args=[CLOSED_INT, CLOSED_STRING],
+                       stack_sizes={})
+    lift.stack_map = {0x30: 's_30'}
+    lift.stack_values = {'s_30': Expr('0', None, 'int')}
+    lift.regs['!mem:48:8'] = _tile(48, 8)
+    lift._kill_byref_slots(0, None, [Expr('d', None, 'obj'), Expr('k', None, 'int'),
+                                     _stack_expr('&s_30', 0x30)])
+    assert lift.stack_store_calls == []          # no store, no width claim
+    assert lift._slot_escapes() == {0x30}        # ...but the address is recorded
+    assert 's_30' not in lift.stack_values       # fix 199's name invalidation
+    assert '!mem:48:8' in lift.regs              # record only: no tile dropped
+
+
+def test_the_escape_declines_the_covering_read_and_keeps_the_ones_below():
+    """The predicate is the COVERING test, `start <= E < start + width`.
+
+    All four reads come out of one 32-byte tile spanning 0x20..0x40 so the
+    tile exists for every case: declining the below/above reads as well would
+    be the rejected `start + width > E` predicate (`docs/audit-binder-m1-r8.md`
+    §3.3), which every read above an escaped home would hit.
+    """
+    lift = make_lifter([VAR_KEY, VAR_VALUE_OUT],
+                       class_args=[CLOSED_INT, CLOSED_STRING],
+                       stack_sizes={})
+    lift.stack_map = {0x30: 's_30'}
+    lift.regs['!mem:32:32'] = _tile(32, 32)      # covers 0x20..0x40
+    assert lift._stack_piece(0x30, 8) is not None      # baseline: no escape yet
+    lift._kill_byref_slots(0, None, [Expr('d', None, 'obj'), Expr('k', None, 'int'),
+                                     _stack_expr('&s_30', 0x30)])
+    assert lift._stack_piece(0x30, 8) is None          # the read covers 0x30
+    assert lift._stack_piece(0x28, 16) is None         # straddles it
+    assert lift._stack_piece(0x20, 16) is not None     # ends exactly AT it
+    assert lift._stack_piece(0x38, 8) is not None      # entirely above it
+
+
+def test_provable_width_and_a_by_value_argument_record_no_escape():
+    """Only the unprovable byref branch records: the provable width already
+    dropped the tile at the right size, and a by-value parameter is no write
+    through an address at all."""
+    provable = make_lifter([VAR_KEY, VAR_VALUE_OUT],
+                           class_args=[CLOSED_INT, CLOSED_STRING],
+                           stack_sizes={CLOSED_STRING: 8})
+    provable.stack_map = {0x30: 's_30'}
+    provable._kill_byref_slots(0, None, [Expr('d', None, 'obj'),
+                                         Expr('k', None, 'int'),
+                                         _stack_expr('&s_30', 0x30)])
+    assert provable.stack_store_calls == [(0x30, 8, None)]
+    assert provable._slot_escapes() == set()
+
+    by_value = make_lifter([VAR_KEY, VAR_VALUE_IN],
+                           class_args=[CLOSED_INT, CLOSED_STRING],
+                           stack_sizes={CLOSED_STRING: 8})
+    by_value.stack_map = {0x30: 's_30'}
+    by_value._kill_byref_slots(0, None, [Expr('d', None, 'obj'),
+                                         Expr('k', None, 'int'),
+                                         _stack_expr('&s_30', 0x30)])
+    assert by_value._slot_escapes() == set()
+
+
+def test_a_new_method_or_pass_starts_with_no_escapes():
+    """The escape set is per (method, analyze pass), not per Lifter.
+
+    One Lifter/Decompiler serves every method of a build and `regs` is
+    replaced wholesale per pass, so a never-reset set would carry the dry
+    pass's escapes into the real pass -- declining reads that PRECEDE the
+    escape -- and leak into the next method.
+    """
+    lift = make_lifter([VAR_KEY, VAR_VALUE_OUT],
+                       class_args=[CLOSED_INT, CLOSED_STRING],
+                       stack_sizes={})
+    lift.stack_map = {0x30: 's_30'}
+    lift.regs['!mem:32:32'] = _tile(32, 32)
+    lift._kill_byref_slots(0, None, [Expr('d', None, 'obj'), Expr('k', None, 'int'),
+                                     _stack_expr('&s_30', 0x30)])
+    assert lift._slot_escapes() == {0x30}
+    assert lift._stack_piece(0x30, 8) is None
+    lift.dry = True                              # the other analyze pass
+    assert lift._slot_escapes() == set()
+    assert lift._stack_piece(0x30, 8) is not None
+    lift.dry = False
+    assert lift._slot_escapes() == set()        # the map keeps only the current key
+    lift._kill_byref_slots(0, None, [Expr('d', None, 'obj'), Expr('k', None, 'int'),
+                                     _stack_expr('&s_30', 0x30)])
+    assert lift._slot_escapes() == {0x30}        # the walk re-records it here
+    lift._current_method = object()               # the next method
+    assert lift._slot_escapes() == set()
+    assert lift._stack_piece(0x30, 8) is not None
+
+
 # --- _sf_field_size_closed's VAR branch -------------------------------
 
 class _Sizes(_FieldsMixin):

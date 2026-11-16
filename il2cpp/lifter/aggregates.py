@@ -389,7 +389,58 @@ class _AggregatesMixin:
                 for delta, origin, offset, count in self._scalar_parts(value, 0, take):
                     self.regs[f'!mem:{start+delta}:{count}'] = self._fragment(origin, offset, count)
 
+    def _slot_escapes(self):
+        """The stack addresses a call has been handed, for THIS pass.
+
+        `_kill_byref_slots` records every byref/out argument whose pointee
+        width it cannot prove: the callee writes through that address and no
+        width claim is available, so the pre-call tile over it is not an
+        authority any more (audit-binder-m1-r8 §2.1).
+
+        Keyed by (method, analyze pass) rather than reset by hand. `regs` is
+        replaced wholesale per pass (analyze.fresh_regs) and one
+        Lifter/Decompiler serves every method of a build, so a never-reset
+        set would carry the dry pass's escapes into the real pass -- there
+        declining reads that PRECEDE the escape, which change correct output
+        -- and would leak into the next method. The map holds only the CURRENT
+        key's set: a new key starts empty and the walk re-records the escapes
+        as it reaches them, in the same block order as the other pass.
+        `_current_method` is set per pass by `_setup_entry`, `dry` per block
+        by `exec_block`; both reads are getattr-defensive because ~80 tests
+        build a Lifter with `__new__` and never run `__init__`, hence
+        `self.__dict__` and never `self._slot_esc = ...` on an uninitialized
+        attribute.
+        """
+        key = (getattr(self, '_current_method', None),
+               bool(getattr(self, 'dry', False)))
+        st = self.__dict__.get('_slot_esc')
+        if st is None or st[0] != key:
+            st = (key, set())
+            self.__dict__['_slot_esc'] = st
+        return st[1]
+
+    def _slot_escaped(self, start, width):
+        """True when a call received an address inside [start, start+width).
+
+        The escape carries no provable width (that is why it was recorded
+        instead of dropped), so the only provable overlap is the one that
+        needs no width: the read covers the escaped address itself. A read
+        entirely BELOW the escape is untouched by a write that starts at it
+        and keeps today's tile -- that minimality is the whole point.
+        """
+        for e in self._slot_escapes():
+            if start <= e < start + width:
+                return True
+        return False
+
     def _stack_piece(self, start, width, expected=None, allow_gaps=False):
+        if self._slot_escaped(start, width):
+            # a call received this slot's address, so no cached tile over it
+            # is an authority any more. None is the EXISTING decline path:
+            # `_aggregate_load` then falls through to `_read_mem_raw`'s
+            # stack-home branch, which names the slot honestly instead of
+            # forwarding the stale pre-call value (audit-binder-m1-r8 §2.2).
+            return None
         for key, value in self.regs.items():
             if not key.startswith('!mem:'):
                 continue
