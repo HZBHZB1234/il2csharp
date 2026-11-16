@@ -990,9 +990,12 @@ class _TextPassMixin:
         between the member and its `=` (`typeof(X).f /* note */ = 1;`) leaves
         a NUL run, and matching the raw text would classify that STORE as a
         read and slip it past the assignability clause. So the NUL runs are
-        folded to a space first, which is what they are to the grammar.
+        folded to a space first, which is what they are to the grammar. The
+        fold runs over the WHOLE remainder before the match, not over a fixed
+        window: a comment longer than the window would hide the operator and
+        hand a store to the read leg (`typeof(X).ro /*60 chars*/ = 0;`).
         """
-        tail = self._SFSPELL_NUL_RX.sub(' ', masked[pos:pos + 48])
+        tail = self._SFSPELL_NUL_RX.sub(' ', masked[pos:])
         return self._SFSPELL_WRITE_TAIL_RX.match(tail) is not None
 
     def _sf_split_instantiation(self, ty):
@@ -1120,27 +1123,38 @@ class _TextPassMixin:
              modifier (`internal static bool X { get; private set; }`,
              PlayerLoopHelper.cs:74), so a private setter is CS0272 from
              another type, and CS0122 for a private FIELD.
-        Census, reproduced by the scratch helper `%TEMP%\\r8_write_census.py`
-        and `%TEMP%\\r8_backing_count.py`. SCOPING, so the numbers can be
-        re-derived: rows are STATIC, non-literal fields whose RAW name has
-        the compiler's auto-property shape `<X>k__BackingField`; "resolvable"
-        means the owning TypeDef's property row with that name exists, and
-        ONLY a resolvable row can be admitted (an unresolvable one is
-        refused). Buckets per fixture -- total / initonly / unresolvable row
-        / get-only / settable:
+        Census, reproduced by the scratch helpers `%TEMP%\\r8_write_census.py`,
+        `%TEMP%\\r8_backing_count.py` and `%TEMP%\\r8_bucket_audit.py`.
+        SCOPING: rows are STATIC, non-literal fields whose RAW name has the
+        compiler's auto-property shape `<X>k__BackingField`. Every one of them
+        HAS a property row (0 rows lack one on both fixtures), so the bucket
+        that used to be called "unresolvable" is really **set-only**: the row
+        exists with no getter cell (< 0), `auto_property_maps` maps only
+        getter-bearing rows, and `_sf_unwritable`'s BACKING-SHAPE clause
+        refuses it (`auto_property_name` is None while the name has the
+        compiler's shape) -- a set-only property cannot be a C# auto-property
+        (CS8051), so the property is not the right spelling and the store is
+        refused.
+        Buckets per fixture -- total / initonly / set-only-unmapped /
+        get-only / settable-and-mapped:
           unitask              48 / 29 / 3 /  7 /  9
           survivors         79 / 20 / 5 /  9 / 45
+        (29+3+7+9 = 48 and 20+5+9+45 = 79; `r8_bucket_audit.py` also reports
+        the raw setter-bearing counts 12 and 50, i.e. settable-and-mapped plus
+        the set-only rows.)
         The settable setters: unitask **NONE public (5 private, 4 assembly)**,
         survivors 24 private, 11 assembly, 10 public. So 44 of the 54
         settable backings on these two fixtures would be CS0272 from another
         type -- the population this clause serves.
-        The two accounting styles reconcile: counting every NON-SETTABLE
-        backing as refused (initonly + unresolvable + get-only) gives
-        unitask 39 refused / 9 admitted and survivors 34 / 45; counting only
-        the RESOLVABLE rows gives unitask 16 / 7 refused / 9 admitted and
-        survivors 74 / 29 refused / 45 admitted (the reviewer's 74/29). The
-        1,661 and 3,309 initonly totals are over ALL static non-literal
-        fields, which is why they exceed the backing buckets.
+        The accounting styles reconcile: counting every NON-SETTABLE backing
+        as refused (initonly + set-only + get-only) gives unitask 39 refused /
+        9 admitted and survivors 34 / 45; counting only the MAPPED rows gives
+        unitask 16 (7 refused + 9 admitted) and survivors 74 (29 refused + 45
+        admitted). The 1,661 and 3,309 initonly totals are over ALL static
+        non-literal fields, which is why they exceed the backing buckets.
+        NOT CHECKED HERE, and pre-existing for reads too: TYPE-level
+        accessibility (a private/internal TYPE named from another image) --
+        this clause proves the MEMBER's access, not its type's.
         The auto-property case reads the setter FROM THE PROPERTY ROW (whose
         accessor indices are RELATIVE to the type's method range) and checks
         that setter's own access bits against the body's type; the
@@ -1252,15 +1266,18 @@ class _TextPassMixin:
         The C# rules, decline-by-default on anything unproven:
           6/7 public             -> always;
           body == declaring type -> any mask (a type may use its own members);
-          body NESTED inside it  -> any mask too (C# gives a nested type the
-                                    enclosing type's private/protected access;
-                                    the walk is `_sf_nested_inside`);
+          body NESTED inside it  -> any mask too, at any depth and PROTECTED
+                                    included (Roslyn receipt in the body
+                                    comment; the walk is `_sf_nested_inside`,
+                                    whose fact is the metadata owner table);
           1   private            -> only inside the declaring TypeDef itself
                                     (or nested in it);
           3   internal           -> only in the same image/assembly;
-          4   protected          -> only from a type deriving from it;
-          2   private protected  -> derived (or nested) AND same image;
-          5   protected internal -> derived OR same image;
+          4   protected          -> from a type deriving from it, INCLUDING
+                                    when the body is nested inside such a
+                                    derived type (`_sf_enclosing_chain`);
+          2   private protected  -> that family relation AND same image;
+          5   protected internal -> that family relation OR same image;
           0   compiler-controlled, or any unreadable fact -> decline.
         """
         if bits in (6, 7):
@@ -1270,64 +1287,157 @@ class _TextPassMixin:
             return False                 # no evidence / unreadable mask
         if body == decl_td:
             return True                  # inside the declaring type: any member
-        # a NESTED type is inside its enclosing type's body: C# lets it use
-        # the enclosing type's private/protected members, and the emitter
-        # emits it nested there. `declaring` is the enclosing TypeDef index,
-        # so walk it up (bounded, cycle-safe) -- `base_chain_tds` is the
-        # CLASS hierarchy and says nothing about nesting.
-        nested = self._sf_nested_inside(body, decl_td)
-        if bits in (1, 2) and nested:
-            if bits == 1:
-                return True              # private: enclosing type + its nesteds
-            same_image = (self._sf_td_image(body) is not None
-                          and self._sf_td_image(body)
-                          == self._sf_td_image(decl_td))
-            return same_image            # private protected: nested AND assembly
+        # a NESTED type is inside its enclosing type's body, at any depth: C#
+        # lets it use EVERY member of the enclosing type, protected included.
+        # Roslyn receipt (SDK 10.0.301, langversion 10):
+        #   class A { private static int Q; protected static int S;
+        #             class N { void M() { A.Q = 1; A.S = 1; } } }
+        # compiles clean. The owner fact comes from `_sf_nested_inside` (the
+        # metadata owner table), never from `TypeDef.declaring`.
+        if self._sf_nested_inside(body, decl_td):
+            return True
         if bits == 1:
             return False                 # private: only inside it
         same_image = (self._sf_td_image(body) is not None
                       and self._sf_td_image(body) == self._sf_td_image(decl_td))
-        try:
-            chain = L.il.base_chain_tds(body) or (body,)
-        except Exception:
-            return False
-        derived = decl_td in chain and decl_td != body
+        # `family` (protected) is evaluated over the body's ENCLOSING chain,
+        # not its base chain alone: a type nested inside a DERIVED type has
+        # the same protected access to the base. Roslyn receipts (csc 6.0.428,
+        # C# 10) for both cells this fixes:
+        #   class C1 { protected static int P; class N { static void M() {
+        #              C1.P = 1; } } }                       // nested in owner
+        #   class B { protected static int P; }
+        #   class D : B { class N { static void M() { B.P = 1; } } }
+        # `base_chain_tds(body)` never sees the enclosing chain, which is why
+        # the protected arm answered False for both.
+        family = False
+        for t in self._sf_enclosing_chain(body):
+            if t == decl_td:
+                continue
+            try:
+                sup = L.il.base_chain_tds(t) or (t,)
+            except Exception:
+                return False
+            if decl_td in sup:
+                family = True
+                break
         if bits == 3:
             return same_image
         if bits == 4:
-            return derived
+            return family
         if bits == 2:
-            return derived and same_image
+            return family and same_image
         if bits == 5:
-            return derived or same_image
+            return family or same_image
         return False
+
+    def _sf_enclosing_chain(self, body):
+        """`(body, its owner, the owner's owner, ...)` via the owner table.
+
+        Bounded at 32 hops and cycle-safe, exactly like `_sf_nested_inside`
+        (which is this chain minus the first element). The ENCLOSING chain is
+        a different relation from `base_chain_tds` (the class hierarchy): a
+        nested type inherits its owner's protected/private access to the
+        owner's base types, and only this walk knows that.
+        """
+        out = []
+        cur = body
+        for _ in range(32):
+            if not isinstance(cur, int) or cur in out:
+                break
+            out.append(cur)
+            nxt = self._sf_td_owner(cur)
+            if not isinstance(nxt, int):
+                break
+            cur = nxt
+        return tuple(out)
+
+    def _sf_td_owner(self, td_idx):
+        """The TypeDef that declares `td_idx` as its NESTED type, or None.
+
+        THE FACT SOURCE IS THE METADATA'S OWN OWNER TABLE: every TypeDef
+        carries `nested_start`/`nested_count` into the flat `nested_types`
+        list, so inverting that list once per instance gives child -> owner.
+        Built lazily through `self.__dict__.setdefault` (TypeDef indices are
+        binary-local, CLAUDE.md) and cached whole: the table is one pass over
+        the type rows.
+
+        NOT `TypeDef.declaring`. That field is an Il2CppType index -- the same
+        coordinate system as `parent`, which `Il2Cpp.base_chain_tds` resolves
+        through `self.types` -- so as a TYPEDEF index it is never valid for
+        the nested rows: census on the fixtures (unitask n=5,534: 3,560
+        negative and 1,974 >= typedef count; survivors n=11,570: 7,462
+        negative and 4,108 >= typedef count), where the out-of-range counts
+        are exactly the `nested_types` row counts (1,974 / 4,108). A walk
+        over the raw field therefore answered False for every real pair, i.e.
+        the nested-access clause could never fire on production metadata.
+        A child listed by TWO owners is a malformed table: it maps to None
+        (decline), not to whichever row came first.
+
+        WHAT `declaring` ACTUALLY IS, so nobody re-tries the raw reading: it is
+        an Il2CppType index (the `parent` coordinate system, which
+        `Il2Cpp.base_chain_tds` resolves through `self.types`). Measured on
+        unitask by resolving it through `il.types`: all 1,974 nested rows are
+        readable, 1,972 resolve to exactly their owner's TypeDef (kinds:
+        CLASS 1,685 / VALUETYPE 287 / STRING 2), so the field is usable ONLY
+        through the type table. The owner table is used instead because it is
+        metadata-direct (no binary, no registration phase), exact
+        (1,974 / 1,974 and 4,108 / 4,108 pairs) and cycle-free by
+        construction.
+        """
+        L = getattr(self, 'L', None)
+        if L is None:
+            return None
+        cache = self.__dict__.setdefault('_sf_nested_owner_cache', None)
+        if cache is None:
+            cache = {}
+            try:
+                meta = L.meta
+                owners = {}
+                for td in meta.typedefs:
+                    start = getattr(td, 'nested_start', 0)
+                    count = getattr(td, 'nested_count', 0)
+                    for k in range(start, start + count):
+                        if not (0 <= k < len(meta.nested_types)):
+                            continue
+                        child = meta.nested_types[k]
+                        if not isinstance(child, int):
+                            continue
+                        owners[child] = None if child in owners else td.index
+                cache = owners
+            except Exception:
+                cache = {}
+            self.__dict__['_sf_nested_owner_cache'] = cache
+        return cache.get(td_idx)
 
     def _sf_nested_inside(self, body, decl_td):
         """True when `body` is `decl_td` or nested (at any depth) inside it.
 
-        Walks the `declaring` chain: for a nested TypeDef that is the
-        ENCLOSING TypeDef index; for a top-level one it is the module, so the
-        walk ends. Bounded at 32 hops and cycle-safe (a malformed chain must
-        not hang the pass), and a chain that never reaches `decl_td` says no.
+        C# gives a nested type the enclosing type's private/protected access
+        (Roslyn: `class A { private static int Q; class N { void M() {
+        A.Q = 1; } } }` compiles), so this is what makes a non-public member
+        of the owner writable from a nested body.
+
+        The walk follows `_sf_td_owner` -- the metadata's owner table, NOT
+        `TypeDef.declaring` (see that docstring: `declaring` is an Il2CppType
+        index, so the walk over it answered False for 1,974 / 4,108 real
+        pairs). Bounded at 32 hops and cycle-safe (a malformed table must not
+        hang the pass), and a chain that never reaches `decl_td` says no --
+        in particular a type nested inside a DIFFERENT type is not admitted.
         """
         L = getattr(self, 'L', None)
         if L is None or body is None or decl_td is None:
             return False
         if body == decl_td:
             return True
-        meta = L.meta
         seen = set()
         cur = body
         for _ in range(32):
             if cur in seen:
                 return False
             seen.add(cur)
-            try:
-                td = meta.typedefs[cur]
-            except Exception:
-                return False
-            nxt = getattr(td, 'declaring', None)
-            if not isinstance(nxt, int) or nxt < 0 or nxt >= len(meta.typedefs):
+            nxt = self._sf_td_owner(cur)
+            if not isinstance(nxt, int):
                 return False
             if nxt == decl_td:
                 return True

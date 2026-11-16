@@ -61,6 +61,9 @@ NESTED_TIP, TYPE_TD, DERIVED_OF_WIDGET = 80, 90, 40
 VECTOR = 15                                  # `Vector`1`, a generic type
 MAP = 16                                     # `Map`2`, a rank-2 generic
 NESTED_HOLDER = 17                           # nested inside HOLDER
+NESTED_DEEP = 18                             # nested inside NESTED_HOLDER
+NESTED_DERIVED = 19                          # nested inside DERIVED_OF_WIDGET
+NESTED_WIDGET = 21                           # nested inside WIDGET
 ROW_COUNT, ROW_VALUE, ROW_NAME = 100, 101, 102
 ROW_TAG, ROW_EPS, ROW_NESTED_EPS = 110, 120, 130
 ROW_DERIVED_BASE_ONLY = 140
@@ -159,11 +162,13 @@ def _stub(current_td=None, *, shadow_nested=False, shadow_method=None,
     tds[VECTOR].method_start = 5            # after WIDGET's accessors
     tds[MAP] = _td('', 'Map`2', ROW_MAP_COUNT, 1)
     fields[ROW_MAP_COUNT] = NS(name='count', type=1)
-    # a type NESTED inside Holder: C# gives it Holder's private access, which
-    # is a different rule from the CLASS hierarchy (`declaring`, not `parent`)
-    tds[NESTED_HOLDER] = _td('Other', 'NestedInHolder', 115, 1,
-                             declaring=HOLDER)
+    # a type NESTED inside Holder, and a type nested inside THAT: C# gives a
+    # nested type the enclosing type's private access at any depth. The fact
+    # comes from the owner table below, never from `declaring`.
+    tds[NESTED_HOLDER] = _td('Other', 'NestedInHolder', 115, 1)
     fields[115] = NS(name='', type=0)
+    tds[NESTED_DEEP] = _td('Other', 'DeepInNested', 116, 1)
+    fields[116] = NS(name='', type=0)
 
     # the type the body belongs to, and the members that shadow a spelling.
     # It declares a FIELD named `MyGame`: C# binds `MyGame.Widget` to that
@@ -171,15 +176,37 @@ def _stub(current_td=None, *, shadow_nested=False, shadow_method=None,
     # cannot be proved from inside this type.
     tds[OUTER] = _td('MyGame', 'Outer', 150, 1)
     fields[150] = NS(name='MyGame', type=2)
-    nested_rows = []
+    # THE OWNER TABLE, exactly the production shape: a flat `nested_types`
+    # list ranged by each owner's `nested_start`/`nested_count`. `declaring`
+    # stays at its default (-1): on production metadata that field is an
+    # Il2CppType index and must never be the fact source, so a stub that
+    # hard-coded it would be measuring the stub (round 4's blocker).
+    nested_rows = [NESTED_HOLDER, NESTED_DEEP]
+    tds[HOLDER].nested_start, tds[HOLDER].nested_count = 0, 1
+    tds[NESTED_HOLDER].nested_start, tds[NESTED_HOLDER].nested_count = 1, 1
+    tds[OUTER].nested_start = len(nested_rows)
     if shadow_nested:
         tds[NESTED_TIP] = _td('MyGame', 'Single', 130, 1)
         fields[ROW_NESTED_EPS] = NS(name='eps', type=1)
         nested_rows.append(NESTED_TIP)
-    tds[OUTER].nested_count = len(nested_rows)
-    tds[OUTER].nested_start = 0
+    tds[OUTER].nested_count = len(nested_rows) - tds[OUTER].nested_start
     tds[OUTER].method_count = 1 if shadow_method else 0
     tds[OUTER].method_start = 1          # methods[0] is System.Type's own
+    # a type nested inside the DERIVED type: it has the derived type's
+    # protected access to the BASE (`Derived : Widget`, `NestedInDerived`
+    # nested in Derived), which the body's base chain alone never shows
+    tds[NESTED_DERIVED] = _td('MyGame', 'NestedInDerived', 117, 1,
+                              parent=DERIVED_OF_WIDGET)
+    fields[117] = NS(name='', type=0)
+    tds[DERIVED_OF_WIDGET].nested_start = len(nested_rows)
+    nested_rows.append(NESTED_DERIVED)
+    tds[DERIVED_OF_WIDGET].nested_count = 1
+    # ... and a type nested directly inside Widget itself (cell 1)
+    tds[NESTED_WIDGET] = _td('MyGame', 'NestedInWidget', 118, 1)
+    fields[118] = NS(name='', type=0)
+    tds[WIDGET].nested_start = len(nested_rows)
+    nested_rows.append(NESTED_WIDGET)
+    tds[WIDGET].nested_count = 1
 
     # System.Type: the deny surface is DERIVED from these rows (a real static
     # field called `Delimiter` too -- writing it is legal C#)
@@ -285,6 +312,11 @@ def _stub(current_td=None, *, shadow_nested=False, shadow_method=None,
     dec.L = lift
     dec._var_types = {}
     return dec
+
+
+def _mask_one(line, in_block=False):
+    from il2cpp.dec import textpass as _tp
+    return _tp._mask_line_spans(line, in_block)
 
 
 def _spell(lines, **kw):
@@ -697,25 +729,223 @@ def test_the_write_gates_are_not_inert_on_the_production_shape():
 
 
 def test_a_nested_type_can_write_its_enclosing_types_private_member():
-    """C# gives a NESTED type the enclosing type's private/protected access,
-    and the emitter emits it nested there. Nesting is read from `declaring`
-    (the enclosing TypeDef), never from `parent` (the base class) -- the two
-    are different rules and conflating them would admit a derived type's
-    private member access."""
+    """C# gives a NESTED type the enclosing type's private/protected access
+    (Roslyn: `class A { private static int Q; class N { void M() { A.Q = 1;
+    } } }` compiles), and the emitter emits it nested there.
+
+    The fact comes from the metadata's OWN owner table (`nested_start` /
+    `nested_count` + `nested_types`), not from `TypeDef.declaring` -- that
+    field is an Il2CppType index on production metadata, which is what made
+    this gate dead (round 4's blocker). The stub therefore carries a real
+    owner table and leaves `declaring` at -1.
+    """
     nested = _stub(current_td=NESTED_HOLDER)
+    assert nested._sf_td_owner(NESTED_HOLDER) == HOLDER
+    assert nested._sf_td_owner(NESTED_DEEP) == NESTED_HOLDER
+    assert nested._sf_td_owner(HOLDER) is None          # top-level: no owner
     assert nested._sf_nested_inside(NESTED_HOLDER, HOLDER) is True
+    assert nested._sf_nested_inside(NESTED_DEEP, HOLDER) is True   # 2 hops
     assert nested._sf_nested_inside(WIDGET, HOLDER) is False
     # the derived type is NOT nested: `parent` is the base class
     assert nested._sf_nested_inside(DERIVED_OF_WIDGET, WIDGET) is False
     line = _store('priv', 'Other.Holder')
     assert nested._spell_static_fields([line]) == ['Other.Holder.priv = 0;']
+    # ... at depth two as well
+    deep = _stub(current_td=NESTED_DEEP)
+    assert deep._spell_static_fields([line]) == ['Other.Holder.priv = 0;']
     # ... while a body outside the nesting still declines
     assert _stub(current_td=WIDGET)._spell_static_fields([line]) == [line]
+    # the PROTECTED static of the owner is legal from the nested type too
+    prot = _store('prot', 'Other.Holder')
+    assert nested._spell_static_fields([prot]) == ['Other.Holder.prot = 0;']
+    assert _stub(current_td=WIDGET)._spell_static_fields([prot]) == [prot]
     # and the private setter takes the same rule
     prop = _store('Priv', 'MyGame.Widget')
     nested_in_widget = NESTED_HOLDER      # nested in Holder, not in Widget
     assert _stub(current_td=nested_in_widget)._spell_static_fields([prop]) == \
         [prop]
+
+
+def test_the_two_protected_cells_roslyn_accepts():
+    """R3-1: the protected arm (`family`) must be evaluated over the body's
+    ENCLOSING chain, not its base chain alone. Two cells that compile
+    (csc 6.0.428, C# 10) and that a body-only reading refuses:
+
+      class C1 { protected static int P; class N { static void M() {
+                   C1.P = 1; } } }                    // nested in the owner
+      class B { protected static int P; }
+      class D : B { class N { static void M() { B.P = 1; } } }
+                                                      // nested in a derived type
+    and the two cells it must still refuse: the base's PRIVATE static from
+    either place.
+    """
+    # cell 1 -- nested in the OWNER itself: NestedInWidget writes Widget's
+    # protected static (and its private one, which any nested type may use)
+    prot = _store('wprot', 'MyGame.Widget')
+    owner_nested = _stub(current_td=NESTED_WIDGET)
+    assert owner_nested._sf_accessible(WIDGET, PROT, NESTED_WIDGET) is True
+    assert owner_nested._spell_static_fields([prot]) == \
+        ['MyGame.Widget.wprot = 0;']
+    assert owner_nested._spell_static_fields(
+        [_store('wpriv', 'MyGame.Widget')]) == ['MyGame.Widget.wpriv = 0;']
+    # cell 2 -- nested in a DERIVED type: NestedInDerived (parent=Derived,
+    # Derived : Widget) writes Widget's protected static
+    dec = _stub(current_td=NESTED_DERIVED)
+    assert dec._sf_enclosing_chain(NESTED_DERIVED) == (NESTED_DERIVED,
+                                                       DERIVED_OF_WIDGET)
+    assert dec._sf_accessible(WIDGET, PROT, NESTED_DERIVED) is True
+    assert dec._spell_static_fields([prot]) == ['MyGame.Widget.wprot = 0;']
+    # ... the derived type itself, too (the plain family relation)
+    assert _stub(current_td=DERIVED_OF_WIDGET)._sf_accessible(
+        WIDGET, PROT, DERIVED_OF_WIDGET) is True
+    # the private cell stays refused from both places (private is not
+    # inherited, and nesting in a derived type does not reach the base's
+    # private members either)
+    priv = _store('wpriv', 'MyGame.Widget')
+    assert _stub(current_td=NESTED_DERIVED)._spell_static_fields([priv]) == \
+        [priv]
+    assert _stub(current_td=NESTED_HOLDER)._spell_static_fields([priv]) == \
+        [priv]
+    # the family relation does not stretch sideways: HOLDER is not derived
+    # from Widget, so a Holder body gets nothing from Widget's protected
+    assert _stub(current_td=HOLDER)._sf_accessible(WIDGET, PROT, HOLDER) is \
+        False
+    assert _stub(current_td=HOLDER)._sf_accessible(WIDGET, PROT,
+                                                   NESTED_HOLDER) is False
+    # famandassem needs the family relation as well (and, with no image
+    # table in the stub, cannot prove the assembly half either)
+    assert _stub(current_td=NESTED_DERIVED)._sf_accessible(
+        WIDGET, 2, NESTED_DERIVED) is False
+
+
+def test_a_long_comment_cannot_hide_a_store_from_the_classifier():
+    """R3-2: the NUL fold runs over the whole remainder before the match, so
+    a comment of ANY length between the member and its `=` still classifies
+    as a write. A fixed 48-character window hid the operator for a longer
+    comment and handed the store to the READ leg."""
+    dec = _stub(current_td=WIDGET)
+    for pad in (0, 47, 48, 60, 200):
+        comment = '/*' + 'y' * pad + '*/'
+        masked, _blk = _mask_one('typeof(MyGame.Widget).ro %s = 0;' % comment)
+        assert dec._sf_write_tail(masked, len('typeof(MyGame.Widget).ro')) \
+            is True, pad
+    long_comment = '/*' + 'x' * 60 + '*/'
+    store = 'typeof(MyGame.Widget).ro %s = 0;' % long_comment
+    assert dec._spell_static_fields([store]) == [store]
+    ok = 'typeof(MyGame.Widget).count %s = 0;' % long_comment
+    assert dec._spell_static_fields([ok]) == \
+        ['MyGame.Widget.count %s = 0;' % long_comment]
+
+
+def test_the_nested_walk_is_bounded_and_cycle_safe():
+    """The owner walk keeps its 32-hop bound and cycle guard on the NEW fact
+    source: a malformed table (a cycle, a self-owner) must answer False, not
+    hang or admit a distant type."""
+    dec = _stub(current_td=HOLDER)
+    # a self-owner and a two-type cycle, injected through the public cache
+    dec._sf_nested_owner_cache = {HOLDER: HOLDER,
+                                  NESTED_HOLDER: NESTED_DEEP,
+                                  NESTED_DEEP: NESTED_HOLDER}
+    assert dec._sf_nested_inside(HOLDER, WIDGET) is False      # self-owner
+    assert dec._sf_nested_inside(NESTED_HOLDER, BARE) is False  # cycle
+    # a 40-hop chain is cut by the bound, and only a true ancestor answers
+    chain = {1000 + i: 1001 + i for i in range(40)}
+    dec._sf_nested_owner_cache = chain
+    assert dec._sf_nested_inside(1000, 1040) is False          # beyond 32
+    assert dec._sf_nested_inside(1000, 1010) is True
+    dec._sf_nested_owner_cache = {1000 + i: 1001 + i for i in range(31)}
+    assert dec._sf_nested_inside(1000, 1031) is True           # inside 32
+    # an unknown child (not in the table) is False, never a crash
+    dec._sf_nested_owner_cache = {}
+    assert dec._sf_nested_inside(WIDGET, HOLDER) is False
+
+
+def test_the_nested_owner_fact_comes_from_the_owner_table_in_the_source():
+    """Structural half of the fix: `_sf_nested_inside` must read
+    `_sf_td_owner`, and `_sf_td_owner` must read `nested_types` -- never
+    `TypeDef.declaring`. Reverting the fact source to `declaring` fails here
+    AND in every real-metadata pair assertion below."""
+    import inspect
+    walk = inspect.getsource(TP._sf_nested_inside)
+    owner = inspect.getsource(TP._sf_td_owner)
+    # the WALK reads the owner fact ...
+    assert '_sf_td_owner(' in walk
+    # ... and the OWNER reads `nested_types` ...
+    assert 'nested_types' in owner and 'nested_start' in owner
+    # ... and NEITHER reads `TypeDef.declaring` in code (the docstrings may
+    # name it -- they record why it is unusable)
+    for src in (walk, owner):
+        code_only = src.split('"""')[-1]           # drop the docstring text
+        assert 'declaring' not in code_only, src
+    # ... and the cache is per instance, never a class attribute
+    assert not hasattr(TP, '_sf_nested_owner_cache')
+
+
+def test_the_nested_owner_fact_is_live_on_the_real_metadata():
+    """REAL-METADATA pin, and the fail-if-reverted proof.
+
+    On unitask the owner table has 1,974 (owner, nested) rows and on survivors
+    4,108. Every one is a REAL pair: `_sf_nested_inside(child, owner)` must
+    answer True for all of them, so reverting the fact source to
+    `TypeDef.declaring` (which is an Il2CppType index: 3,560 negative /
+    1,974 out of range on unitask, 7,462 / 4,108 on survivors, ZERO valid
+    TypeDef indices) fails this test on the first pair. A nested-in-nested
+    pair is walked to its true owner, and a distant type is not admitted.
+    """
+    for fixture, expected in (('unitask', 1974),
+                              ('survivors-roguelike-kit', 4108)):
+        meta = _fixture_metadata(fixture)
+        dec = _meta_only_decompiler(meta)
+        n = len(meta.typedefs)
+        pairs = 0
+        deep = None
+        for td in meta.typedefs:
+            start = td.nested_start
+            for k in range(start, start + td.nested_count):
+                child = meta.nested_types[k]
+                pairs += 1
+                assert 0 <= child < n
+                # the walk answers TRUE on the real pair ...
+                assert dec._sf_nested_inside(child, td.index) is True, \
+                    (fixture, td.index, child)
+                # ... and the OLD fact source answers False, on real data
+                d = meta.typedefs[child].declaring
+                assert not (0 <= d < n), (fixture, child, d)
+                # the owner table says the child is td's, directly
+                assert dec._sf_td_owner(child) == td.index
+                if deep is None:
+                    for k2 in range(meta.typedefs[child].nested_start,
+                                    meta.typedefs[child].nested_start
+                                    + meta.typedefs[child].nested_count):
+                        deep = (td.index, child, meta.nested_types[k2])
+                        break
+        assert pairs == expected, (fixture, pairs)
+        # a nested-in-nested chain reaches the TOP owner, not just its parent
+        assert deep is not None, fixture
+        top, mid, leaf = deep
+        assert dec._sf_nested_inside(leaf, mid) is True
+        assert dec._sf_nested_inside(leaf, top) is True
+        # ... and a type from OUTSIDE the subtree is not admitted
+        distant = next(i for i in range(n)
+                       if i not in (top, mid, leaf)
+                       and not dec._sf_nested_inside(i, top))
+        assert dec._sf_nested_inside(distant, top) is False
+
+
+def _fixture_metadata(game_id):
+    """Cached `Metadata` for a registered fixture, or skip."""
+    from il2cpp import Metadata
+    cache = _fixture_metadata.__dict__.setdefault('_cache', {})
+    if game_id not in cache:
+        cache[game_id] = Metadata(_fixture_paths(game_id)[0])
+    return cache[game_id]
+
+
+def _meta_only_decompiler(meta):
+    """A Decompiler double with only `L.meta`, for metadata-only facts."""
+    dec = Decompiler.__new__(Decompiler)
+    dec.L = NS(meta=meta)
+    return dec
 
 
 def test_the_blob_leg_and_the_named_fold_agree_on_a_store():
