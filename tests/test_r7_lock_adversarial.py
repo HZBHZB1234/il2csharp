@@ -537,3 +537,71 @@ def test_r2c_the_alias_carrier_chain_must_survive_a_cast():
     out = _pass(_lines(head=head, outer=outer,
                        body=('*(obj9 + 0x0) = 0;', 'Work();')))
     assert not _counts(out)[2], out
+
+
+# ===========================================================================
+# ROUND 3 (t51 review of the t50 repair): two residual holes of the same class
+#
+# The t50 repair closed the round-2 findings (R2a/R2b/R2c pins above are
+# passing). Two shapes one step further out still folded, each a constructed
+# witness with 0 live sites on unitask and survivors (measured with
+# _r7r3_probe.py) and each pre-existing (they fold on the pre-repair pass too).
+# CLOSED in t52: both are PASSING decline pins now; the comments above each
+# def name the gate that closed it, and the two `*_control_*` tests below them
+# keep the shapes that must still fold.
+# ===========================================================================
+
+
+# CLOSED in t52: `_lock_monitor_proved` now measures `st[:tri]` with
+# `_lock_surviving` and requires the definition at brace depth 0, so a
+# token whose only values sit inside a braced block above the try is out
+# of scope at the lock and the fold declines.
+def test_r3a_the_monitor_definition_must_be_in_scope_at_the_lock():
+    lines = _lines(outer=('if (c)', '{', 'object obj5 = this.a;',
+                          'obj5 = this.b;', '}', 'object obj1 = obj2;'),
+                   head=('bool flag1 = false;',),
+                   enter='System.Threading.Monitor.Enter(obj5, ref flag1);',
+                   fin=['}', 'finally', '{', 'if (!flag1)', '{', '}', 'else',
+                        '{', 'System.Threading.Monitor.Exit(obj5);', '}', '}'],
+                   twin=['if (!(!flag1))', '{',
+                         'System.Threading.Monitor.Exit(obj5);', '}'],
+                   )
+    out = _pass(lines)
+    assert not _counts(out)[2], out
+
+
+def test_r3a_control_the_same_definitions_at_top_level_still_fold():
+    lines = _lines(outer=('object obj5 = this.a;', 'obj5 = this.b;',
+                          'object obj1 = obj2;'),
+                   head=('bool flag1 = false;',),
+                   enter='System.Threading.Monitor.Enter(obj5, ref flag1);',
+                   fin=['}', 'finally', '{', 'if (!flag1)', '{', '}', 'else',
+                        '{', 'System.Threading.Monitor.Exit(obj5);', '}', '}'],
+                   twin=['if (!(!flag1))', '{',
+                         'System.Threading.Monitor.Exit(obj5);', '}'],
+                   )
+    assert _counts(_pass(lines))[2], lines
+
+
+# CLOSED in t52: ONE depth coordinate system -- `_lock_dead_tokens`
+# licenses a bare write only at depth 0, by a declaration also at depth
+# 0 and earlier, so a declaration in one braced block can no longer
+# license a write in a sibling block.
+def test_r3b_a_declaration_in_another_block_must_not_license_the_write():
+    lines = _lines(outer=('if (a)', '{', 'int num2 = 0;', '}',
+                          'object obj1 = obj2;'),
+                   head=('object obj5 = this.syncLock;',
+                         'bool flag1 = false;', 'int num2 = 0;'),
+                   enter='System.Threading.Monitor.Enter(this.syncLock, ref flag1);',
+                   body=('if (b)', '{', 'num2 = 1;', '}'))
+    out = _pass(lines)
+    assert not _counts(out)[2], out
+
+
+def test_r3b_control_declaration_and_write_in_the_same_block_fold():
+    lines = _lines(outer=('int num2 = 0;', 'object obj1 = obj2;'),
+                   head=('object obj5 = this.syncLock;',
+                         'bool flag1 = false;', 'int num2 = 0;'),
+                   enter='System.Threading.Monitor.Enter(this.syncLock, ref flag1);',
+                   body=('num2 = 1;',))
+    assert _counts(_pass(lines))[2], lines

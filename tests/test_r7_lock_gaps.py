@@ -519,3 +519,60 @@ def test_declines_are_byte_identical_end_to_end():
         assert out != neutral or out == lines      # nothing else moved
         # and the only change is the twin (4 lines: if/{/Exit/})
         assert len(neutral) - len(out) in (0, 4, 7), (len(out), len(neutral))
+
+
+# ============ ROUND 4 (t51 review): the same licence, one range further out
+def test_gate_removal_for_r3a_readmits_an_out_of_scope_monitor():
+    """FAILING-IF-REVERTED: with `_lock_monitor_proved` neutralised the fold
+    emits `lock (obj5)` on a token whose only definitions sit inside a braced
+    block above the try -- out of scope at the lock (CS0103), the R3a
+    finding."""
+    lines = _lines(outer=('if (c)', '{', 'object obj5 = this.a;',
+                          'obj5 = this.b;', '}', 'object obj1 = obj2;'),
+                   head=('bool flag1 = false;',),
+                   enter='System.Threading.Monitor.Enter(obj5, ref flag1);',
+                   twin=('if (!(!flag1))', '{',
+                         'System.Threading.Monitor.Exit(obj5);', '}'))
+    assert not _counts(_pass(lines))[2]            # the gate declines it
+    out = _pass(lines,
+                _lock_monitor_proved=lambda self, st, tri, fb, o, tk: True)
+    assert _counts(out)[2] == ['lock (obj5)'], out
+
+
+def test_gate_removal_for_r3b_readmits_a_sibling_block_licence():
+    """FAILING-IF-REVERTED: restore the round-3 relative-depth licence (the
+    `relative` patch below is that rule verbatim) and a declaration inside one
+    braced block above licenses a write inside a DIFFERENT braced block of the
+    body -- the write names a local declared in a sibling block (CS0103), the
+    R3b finding."""
+    lines = _lines(outer=('if (a)', '{', 'int num2 = 0;', '}',
+                          'object obj1 = obj2;'),
+                   head=('object obj5 = this.syncLock;',
+                         'bool flag1 = false;', 'int num2 = 0;'),
+                   body=('if (b)', '{', 'num2 = 1;', '}'))
+    assert not _counts(_pass(lines))[2]            # the shipped gate declines
+
+    def relative(self, surv, toks):
+        """t50's rule: a declaration licenses a write at the SAME RELATIVE
+        depth of the surviving text, whatever block that depth names."""
+        d0 = _dec()
+        for t in toks:
+            rx = re.compile(r'(?<![\w.])%s(?![\w])' % re.escape(t))
+            for i, depth, s in surv:
+                if not rx.search(s):
+                    continue
+                if d0._lock_pure_stmt(s) == t and ' = ' in s \
+                        and not rx.search(s.split(' = ', 1)[1]):
+                    if d0._lock_declares(s, t):
+                        continue
+                    if any(d0._lock_declares(x, t) and dd == depth and j < i
+                           for j, dd, x in surv):
+                        continue
+                    return False
+                if d0._lock_declares(s, t):
+                    continue
+                return False
+        return True
+
+    out = _pass(lines, _lock_dead_tokens=relative)
+    assert _counts(out)[2], out

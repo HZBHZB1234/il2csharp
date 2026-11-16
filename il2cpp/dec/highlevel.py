@@ -554,9 +554,18 @@ class _HighLevelMixin:
                     # a pure write to t that does not read it
                     if self._lock_declares(s, t):
                         continue            # `T t = rhs;` declares it
-                    if any(self._lock_declares(x, t) and d == depth and j < i
-                           for j, d, x in surv):
-                        continue            # same block, declared earlier
+                    # R3b (t51 review): ONE depth coordinate system. Relative
+                    # depth is per surviving slice, so a declaration in one
+                    # braced block above and a write in a DIFFERENT braced
+                    # block of the body both read depth 1 and used to license
+                    # each other while the write named a local declared in a
+                    # sibling block (CS0103). A bare write is therefore
+                    # licensed only at depth 0 -- no enclosing block -- by a
+                    # declaration also at depth 0, earlier in the text.
+                    if depth == 0 and any(
+                            self._lock_declares(x, t) and d == 0 and j < i
+                            for j, d, x in surv):
+                        continue            # same (top) block, declared earlier
                     return False            # the write would dangle
                 if self._lock_declares(s, t):
                     continue                # `T t;` / `T t = rhs;`: not a use
@@ -619,10 +628,16 @@ class _HighLevelMixin:
         `object obj5;` before the try and every definition AFTER the twin, the
         fold emitted `lock (obj5)` before any assignment (CS0165); with no
         declaration above the lock at all it is CS0103. So a plain identifier
-        needs a surviving declaration or definition in `st[:tri]` -- the text
-        above the fold point -- unless it is `this`, `base`, or one of the
-        current method's metadata parameters, which are in scope without a
-        statement.
+        needs a surviving definition in `st[:tri]` -- the text above the fold
+        point -- unless it is `this`, `base`, or one of the current method's
+        metadata parameters, which are in scope without a statement.
+
+        R3a (t51 review): "defined above" must also mean "defined HERE", not
+        merely "defined somewhere above". `if (c) { object obj5 = this.a;
+        obj5 = this.b; }` above the try gives the token a value at a depth the
+        lock cannot see, and the fold emitted `lock (obj5)` on an out-of-scope
+        name (CS0103). The definition must therefore sit at brace depth 0 of
+        `st[:tri]` -- the same scoping machinery `_lock_surviving` provides.
 
         A dropped token is never a proved monitor; a member/mixed expression
         cannot be deleted by the fold and needs no local proof."""
@@ -639,11 +654,12 @@ class _HighLevelMixin:
                 return False                # its declaration is dropped
             if re.match(r'^(?:.+?\s+)?%s = ' % re.escape(obj), s):
                 return False                # one of its definitions is dropped
-        # R2a: something ABOVE the fold point must already give the token a
-        # VALUE, or the emitted `lock (obj)` precedes every assignment to it
-        # (CS0165) -- a bare `object obj5;` above the try is not enough.
-        for s in st[:tri]:
-            if self._lock_defines(s, obj):
+        # R2a + R3a: something ABOVE the fold point must give the token a
+        # VALUE, at depth 0 -- a bare `object obj5;` above the try is not
+        # enough (CS0165), and a definition inside a braced block above is
+        # out of scope at the lock (CS0103).
+        for _i, depth, s in self._lock_surviving([st[:tri]]):
+            if depth == 0 and self._lock_defines(s, obj):
                 return True
         return False
 
