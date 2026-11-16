@@ -57,6 +57,14 @@ def _fp32_arg_ok(text):
 # argument.
 _IFACE_RECV_PTR_RX = re.compile(r'\*|\)\[0\]$')
 
+# Round 8: which proof channels may rewrite a generic call's printed type
+# argument away from IL2CPP's canonical `System.Object` placeholder.
+# This is an ATTRIBUTE SET, not a boolean: a decline-by-default proof empties
+# it wholesale (`INST_PROOF_ARMS = frozenset()` in the neutral arm) so every
+# site must then keep today's text byte-identically, and each channel can also
+# be exercised alone.  Read at call time, never captured at import.
+INST_PROOF_ARMS = frozenset(('C2', 'C3'))
+
 
 def _iface_recv_ok(receiver):
     """DISPLAY-ONLY spelling guard: can this text be *printed* as a receiver?
@@ -1360,6 +1368,191 @@ class _CallsMixin:
                 return None
         return cap
 
+    # -- round 8: the PROVED generic instantiation, never the fabricated
+    #    placeholder -----------------------------------------------------
+    def _note_inst_channel(self, channel, spec_index):
+        """Record one proved site in the per-image channel census.
+
+        The audit requires the channel to be named per site.  A census on
+        the image (not on the lifter, which resets every method) lets a
+        whole-tree measurement state how many sites each channel proved
+        without depending on rendering order.
+        """
+        try:
+            c = self.il.__dict__.setdefault('_inst_channels', {})
+            c[channel] = c.get(channel, 0) + 1
+        except Exception:
+            pass
+
+    def _spec_for_rendered_name(self, md, name):
+        """The one MethodSpec of `md` that renders `name`, or None.
+
+        Tails reach `_tail_generic_call` with the already-rendered name and
+        no spec index (the insn-side generic branch keeps its own), so the
+        printed row has to be recovered from the name.  Two siblings cannot
+        render identically unless their instantiations are identical, and
+        ambiguity declines rather than picking one.
+        """
+        if md is None or not name:
+            return None
+        sibs = getattr(self.il, 'method_spec_siblings', None)
+        if sibs is None:               # lightweight doubles omit the census
+            return None
+        hit = None
+        for sib in sibs(md):
+            try:
+                if self.il.generic_method_name(sib) != name:
+                    continue
+            except Exception:
+                return None
+            if hit is not None and hit != sib:
+                return None
+            hit = sib
+        return hit
+
+    def _proved_inst_spec(self, printed_si, callee_md, arg_exprs, tail=False,
+                          args=None):
+        """(spec index, channel) that PROVES a placeholder-rendered instantiation.
+
+        The printed argument list is `System.Object` only where IL2CPP shared
+        one compiled body across reference-type instantiations and wrote its
+        canonical row into the spec (docs/audit-object-instantiation-r7.md).
+        Two channels are used, in the audit's ranked order:
+
+        C2 -- the call's own hidden instantiation argument.  IL2CPP passes the
+              exact `RuntimeMethod*` for a shared instantiation as a hidden
+              argument; `_tail_hidden_generic` and `_call` already use that
+              identity for DISPATCH, but nothing consulted it when the call
+              text was rendered, which is why 154 `GetOrAddComponent<object>`
+              sites printed the canonical row while the very next argument
+              held `GetOrAddComponent<AsyncAwakeTrigger>`.  The proof: an
+              argument whose `_usg_idx` names a spec of the SAME MethodDef,
+              whose rendered text is exactly that argument's text, whose
+              method instantiation is closed and placeholder-free, whose
+              class rows are the printed spec's own, and which sits in the
+              ABI's hidden-instantiation slot (or trails every written
+              argument -- `_inst_identity_position`, the discipline
+              `_tail_hidden_generic` already ground-truthed).
+
+        Only the TAIL seam needs this: `_call` already replaces a shared
+        body's spec with the one its hidden argument names (with its own
+        RCX-position guard), and that replacement feeds the same
+        `candidate_return_type`/`_call_instantiation_args` typing seams.
+        The tail seam renders `generic_method_name(info[1])` directly and
+        never consulted the argument, which is where the 154 sites printed
+        the canonical row.
+
+        C3 -- consumer-type narrowing, TAIL sites only.  A tail jump hands the
+              callee's result straight to the caller, so a callee returning
+              exactly its own generic parameter is instantiated with a type
+              that converts to the caller's declared return type; exactly one
+              sibling spec may satisfy that (`unique_inst_sibling`'s
+              base-chain gate), otherwise the consumer names a base of
+              several instantiations and the site declines.
+
+        C1 (the argument position) is NOT used.  With a parameter declared
+        exactly `T`, C# inference from a `Tween`-typed argument accepts any
+        sibling argument that is `Tween` or one of its BASES, and the recorded
+        sibling set does not say which the source wrote -- measured on the
+        survivors fixture, `SetTarget<T>(T, object)` owns 15 distinct
+        arguments with several of them in one base chain, so an
+        argument-position rule resolves nothing that C2 does not already
+        prove.  See docs/audit-object-instantiation-r7.md and the round-8
+task record (t61) for the measurement.
+
+        Returns None -- today's `<object>` text, byte-identically -- when no
+        channel proves the list.
+        """
+        if printed_si is None or callee_md is None:
+            return None
+        try:
+            ords = self.il.placeholder_ordinals(printed_si)
+        except Exception:
+            return None
+        if not ords:
+            return None                       # already the metadata's answer
+        specs = self.il.method_specs
+        gname = getattr(self.il, 'generic_method_name', None)
+        arms = INST_PROOF_ARMS
+        # ---- C2: the call's own hidden instantiation argument ----------
+        if 'C2' in arms and gname is not None:
+            for i, ae in enumerate(arg_exprs or ()):
+                si = getattr(ae, '_usg_idx', None) if ae is not None else None
+                if si is None or si == printed_si:
+                    continue
+                txt = getattr(ae, 'text', None)
+                if not txt or not (0 <= si < len(specs)):
+                    continue
+                try:
+                    if specs[si][0] != callee_md:
+                        continue
+                    if not self.il.spec_inst_proved(si):
+                        continue
+                    if not self.il.spec_class_args_match(si, printed_si):
+                        continue
+                    if gname(si) != txt:
+                        continue
+                    if not self._inst_identity_position(si, i, args, arg_exprs):
+                        continue
+                except Exception:
+                    continue
+                return (si, 'C2')
+        # ---- C3: consumer narrowing at a tail call ---------------------
+        if tail and len(ords) == 1 and 'C3' in arms:
+            try:
+                return self._inst_consumer_spec(printed_si, callee_md, ords[0])
+            except Exception:
+                return None
+        return None
+
+    def _inst_identity_position(self, si, index, args, arg_exprs):
+        """Whether the hidden instantiation really travels at `index`.
+
+        The same two disciplines `_tail_hidden_generic` ground-truthed:
+        the ABI's own slot for the hidden MethodInfo (one past the last
+        declared GPR slot), or else a TRAILING identity -- no written,
+        non-placeholder argument after it.  An identity anywhere else is
+        stale register spray, and printing its type argument would name a
+        different instantiation than the one this call receives.
+        """
+        try:
+            slot = self._methodinfo_slot(si)
+        except Exception:
+            slot = None
+        if slot is not None and slot == index:
+            return True
+        for k in range(index + 1, len(arg_exprs or ())):
+            if k < len(args or ()) and (not args[k] or not args[k].strip()
+                                        or args[k] == '_'):
+                continue
+            e = arg_exprs[k]
+            if e is not None and not getattr(e, '_unk', False):
+                return False
+        return True
+
+    def _inst_consumer_spec(self, printed_si, callee_md, ordinal):
+        """C3: the sibling spec a TAIL's consumer type uniquely names."""
+        m = getattr(self, '_current_method', None)
+        if m is None or not (0 <= m.return_type < len(self.il.types)):
+            return None
+        want = self.il.types[m.return_type]
+        if self.il._closed_type_key(want) is None:
+            return None
+        callee = self.meta.methods[callee_md]
+        if not (0 <= callee.return_type < len(self.il.types)):
+            return None
+        crt = self.il.types[callee.return_type]
+        if ((crt[1] >> 16) & 0xFF) != 0x1e or ((crt[1] >> 29) & 1):
+            return None                        # returns something other than `T`
+        if not (0 <= crt[0] < len(self.meta.generic_parameters)):
+            return None
+        if self.meta.generic_parameters[crt[0]][4] != ordinal:
+            return None                        # not the placeholder's parameter
+        sib = self.il.unique_inst_sibling(printed_si, ordinal, want)
+        if sib is None:
+            return None
+        return (sib, 'C3')
+
     def _tail_generic_call(self, tg_name, tg_md, args, arg_exprs):
         """Render a tail resolved through its hidden instantiation argument.
 
@@ -1370,8 +1563,30 @@ class _CallsMixin:
         `base..ctor`) the emitter promotes -- a single-dot `this.ctor`
         would be dead legacy text no pass owns. Returns (call_text,
         method). -- fix 94
+
+        Round 8: the NAME may come from a spec whose method instantiation is
+        IL2CPP's canonical `System.Object` placeholder.  Before rendering,
+        `_proved_inst_spec` asks the ranked channels for the recorded
+        instantiation (C2: the hidden instantiation argument this tail
+        already carries; C3: the consumer type a tail hands the result to)
+        and, when one proves it, the name is re-rendered from THAT spec.
+        Only the type argument changes: the argument list is built from the
+        same `args`/`arg_exprs` either way, so a site that fails its proof
+        keeps today's text byte-identically.
         """
         m2 = self.meta.methods[tg_md]
+        self._inst_proof = None
+        _pspec = self._spec_for_rendered_name(tg_md, tg_name)
+        if _pspec is not None:
+            _pr = self._proved_inst_spec(_pspec, tg_md, arg_exprs, tail=True,
+                                         args=args)
+            if _pr is not None:
+                self._inst_proof = (_pr[1], _pr[0], _pspec)
+                self._note_inst_channel(_pr[1], _pr[0])
+                try:
+                    tg_name = self.il.generic_method_name(_pr[0])
+                except Exception:
+                    self._inst_proof = None
         init_kind = self._constructor_initializer_kind(
             m2, arg_exprs[0] if arg_exprs else None)
         if init_kind is not None:
@@ -1396,12 +1611,25 @@ class _CallsMixin:
         else passes through for `_closed_type_key` gating (nested-open
         and unreadable rows gate to None there). Any failure declines
         with None. -- fix 100
+
+        Round 8: `spec` is the spec the SITE printed, and for a shared
+        instantiation that row's method arguments are the canonical
+        `System.Object` placeholder -- substituting it turns the callee's
+        own `T` into `object`, which is the CS0266/CS1503 half of the
+        `<object>` defect.  When `_tail_generic_call` just proved a better
+        spec for this very site, the signature substitutes through the
+        PROVEN rows: the printed name and the printed type then come from
+        one fact.  A site with no proof keeps today's answer.
         """
         try:
             if spec is not None and ty is not None and isinstance(ty, tuple) and len(ty) == 2:
                 te = (ty[1] >> 16) & 0xFF
                 if te in (0x13, 0x1e) and 0 <= ty[0] < len(self.meta.generic_parameters):
                     ordinal = self.meta.generic_parameters[ty[0]][4]
+                    _pr = getattr(self, '_inst_proof', None)
+                    if _pr is not None and 0 <= _pr[2] < len(self.il.method_specs) \
+                            and spec is self.il.method_specs[_pr[2]]:
+                        spec = self.il.method_specs[_pr[1]]
                     inst = spec[1] if te == 0x13 else spec[2]
                     args = self.il._method_spec_type_args(inst)
                     actual = args[ordinal] if args is not None and 0 <= ordinal < len(args) else None

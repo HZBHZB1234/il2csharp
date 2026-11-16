@@ -784,6 +784,171 @@ class _TypesMixin:
         row = self.generic_insts_list[inst_index]
         return self._argv_type_tuples(*row) if row is not None else None
 
+    def _inst_is_placeholder(self, ty):
+        """True for IL2CPP's canonical sharing placeholder (`System.Object`).
+
+        A generic method that the runtime SHARES across reference-type
+        instantiations gets one canonical `MethodSpec` whose argument rows
+        are `System.Object` (IL2CPP_TYPE_OBJECT, 0x1C, or a CLASS row for
+        the `System.Object` TypeDef); the real instantiation travels at run
+        time in the hidden `RuntimeMethod*` argument.  The row is honest
+        metadata but it is NOT the source's type argument, and printing it
+        where a constraint rejects `object` is CS0311.
+
+        A byref argument is never a type ARGUMENT (the byref bit belongs to
+        a signature), so it declines rather than joining the placeholder
+        population. -- round 8
+        """
+        if not isinstance(ty, tuple) or len(ty) != 2:
+            return False
+        if (ty[1] >> 29) & 1:
+            return False
+        te = (ty[1] >> 16) & 0xFF
+        if te == 0x1c:                     # IL2CPP_TYPE_OBJECT
+            return True
+        if te == 0x12:                     # CLASS row naming System.Object
+            return not ty[0] or self._system_object_td() == ty[0]
+        return False
+
+    def method_spec_siblings(self, md):
+        """MethodSpec indices whose MethodDef is `md` (memoized per image).
+
+        One generic definition owns one spec per emitted instantiation --
+        the `GetOrAddComponent` witness owns 78 with 78 distinct arguments,
+        one of which is the source's own type (docs/audit-object-
+        instantiation-r7.md §0.6).  The map is single-def so the first call
+        pays one pass over `method_specs`; indices are binary-local, so it
+        lives on the instance, never on the class.
+        """
+        cache = self.__dict__.get('_mspec_sibling_cache')
+        if cache is None:
+            cache = {}
+            specs = getattr(self, 'method_specs', None) or ()
+            for si in range(len(specs)):
+                try:
+                    md_i = specs[si][0]
+                except Exception:
+                    continue
+                cache.setdefault(md_i, []).append(si)
+            self.__dict__['_mspec_sibling_cache'] = cache
+        return cache.get(md, ())
+
+    def placeholder_ordinals(self, spec_index):
+        """Ordinals of one spec's METHOD instantiation that are placeholders.
+
+        Empty when the instantiation is absent, unreadable, or carries no
+        canonical `System.Object` row -- i.e. exactly the sites where
+        today's text is already the metadata's own answer.  Only the METHOD
+        list is inspected: a class-argument position (`List<object>.Add`) is
+        a type SPELLING, not an omissible call argument list, and the audit
+        explicitly keeps it out of this rule's reach.
+        """
+        if not (0 <= spec_index < len(self.method_specs)):
+            return ()
+        row = self.method_specs[spec_index][2]
+        args = self._method_spec_type_args(row)
+        if not args:
+            return ()
+        return tuple(k for k, a in enumerate(args) if self._inst_is_placeholder(a))
+
+    def spec_inst_proved(self, spec_index):
+        """True when a spec's METHOD instantiation is closed and placeholder-free.
+
+        The acceptance gate for a candidate: a sibling spec that still names
+        a placeholder, or whose rows are unreadable, proves nothing. -- round 8
+        """
+        if not (0 <= spec_index < len(self.method_specs)):
+            return False
+        args = self._method_spec_type_args(self.method_specs[spec_index][2])
+        if not args:
+            return False
+        for a in args:
+            if self._inst_is_placeholder(a) or self._closed_type_key(a) is None:
+                return False
+        return True
+
+    def spec_class_args_match(self, spec_a, spec_b):
+        """Structural agreement of two specs' CLASS instantiations.
+
+        A substitution may only rewrite the printed method argument list, so
+        the class rows (which choose the receiver's ABI classification) must
+        be the same rows -- both absent, or structurally identical.
+        """
+        try:
+            ka = self._method_spec_type_args(self.method_specs[spec_a][1])
+            kb = self._method_spec_type_args(self.method_specs[spec_b][1])
+        except Exception:
+            return False
+        if not ka and not kb:
+            return True
+        if not ka or not kb or len(ka) != len(kb):
+            return False
+        return all(self._closed_type_key(x) is not None
+                   and self._closed_type_key(x) == self._closed_type_key(y)
+                   for x, y in zip(ka, kb))
+
+    def type_assignable_to(self, ty, target):
+        """True when closed `ty` is `target` or derives from it.
+
+        C# accepts a value of static type `ty` where `target` is expected in
+        exactly this case (reference conversion), so it is the relation a
+        consumer-typed proof needs.  Interfaces are not walked: a TypeDef's
+        `interfaces` table is a separate proof and not needed for the
+        measured population, so an interface `target` declines.
+        """
+        if ty is None or target is None:
+            return False
+        kt = self._closed_type_key(ty)
+        km = self._closed_type_key(target)
+        if kt is None or km is None:
+            return False
+        if kt == km:
+            return True
+        td_t = self.td_of_ty(ty)
+        td_m = self.td_of_ty(target)
+        if td_t is None or td_m is None:
+            return False
+        try:
+            return td_m in self.base_chain_tds(td_t)
+        except Exception:
+            return False
+
+    def unique_inst_sibling(self, spec_index, ordinal, want_ty, exact=False):
+        """The single sibling spec whose `ordinal` argument fits `want_ty`.
+
+        The base-chain uniqueness gate of the audit's channel C3: every
+        sibling argument that `want_ty` would also have accepted must be the
+        same one, otherwise the consumer type cannot pick the instantiation
+        (`GetOrAddComponent`'s 78 trigger rows are all siblings, so a
+        consumer typed `Component` -- or `TMP_Text`, the common base of the
+        two TMP text components -- declines).  `exact` requires structural
+        identity instead of a reference conversion.  A placeholder, an open
+        row, an unreadable row or a byref argument never qualifies, and a
+        duplicate argument (two specs naming the same type) is not unique.
+        """
+        if not (0 <= spec_index < len(self.method_specs)):
+            return None
+        md = self.method_specs[spec_index][0]
+        hits = []
+        for sib in self.method_spec_siblings(md):
+            if sib == spec_index or not self.spec_inst_proved(sib):
+                continue
+            args = self._method_spec_type_args(self.method_specs[sib][2])
+            if args is None or not (0 <= ordinal < len(args)):
+                continue
+            a = args[ordinal]
+            if exact:
+                same = (self._closed_type_key(a) is not None
+                        and self._closed_type_key(a)
+                        == self._closed_type_key(want_ty))
+            else:
+                same = self.type_assignable_to(a, want_ty)
+            if same:
+                hits.append(sib)
+        if len(hits) != 1:
+            return None
+        return hits[0]
+
     def _closed_type_key(self, ty):
         """Structural identity for a fully closed managed type.
 
