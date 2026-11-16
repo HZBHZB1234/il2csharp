@@ -1,6 +1,8 @@
 from il2cpp.prelude import *  # noqa: F401,F403
 from il2cpp.cfg import _has_arrow, _in_string
-from il2cpp.csharp import FA_LITERAL, FA_STATIC, field_attrs, safe_ident, sanitize
+from il2cpp.csharp import (FA_INITONLY, FA_LITERAL, FA_STATIC,
+                           auto_property_name, field_attrs, safe_ident,
+                           sanitize)
 from il2cpp.runtime.fields import _storage_name
 from il2cpp.stmt_text import _fix_cond_line, _rsplit_op, _split_top
 from il2cpp.text import mask_spans as _mask_spans
@@ -657,23 +659,40 @@ class _TextPassMixin:
     # LAST, after every pass that keys on the old spelling (`_sfblob_dedupe`
     # blob twins), and only where the field's metadata identity is proved.
     #
-    # ONE predicate decides BOTH statement forms. The store form
-    # `typeof(X).f = v;` asks the same question the read form asks -- "is
-    # `X.f` the one static FieldDef of the unique TypeDef named `X`?" -- and
-    # `_sf_proof` already answers it: its field-row clause is exactly the
-    # extra fact a store needs (a unique owner, and that member a static
-    # FieldDef of it), so nothing is added for the store side. Round 8
-    # removed the older `_TYPEOF_KSTORE_RX`, a line-start regex that
-    # rewrote the store with NO field-row proof and NO collision gate; two
-    # passes answering "may I spell this as `X.f`?" differently is the bug,
-    # not a design (round 7's `_fix_select` / `_strip_dangling_default`
-    # lesson). A store that fails any clause keeps `typeof(X).f = v;`
-    # byte-identically, exactly like a read.
+    # ONE predicate decides BOTH statement forms: `_sf_proof`, with an
+    # explicit `write` mode. Round 8 removed the older `_TYPEOF_KSTORE_RX`,
+    # a line-start regex that rewrote the store with NO field-row proof and
+    # NO collision gate; two passes answering "may I spell this as `X.f`?"
+    # differently is the bug, not a design (round 7's `_fix_select` /
+    # `_strip_dangling_default` lesson). Round 2 of that repair added the
+    # mode after review: the field-row clause proves OWNERSHIP, and a WRITE
+    # needs a second fact on top -- that the field is assignable (no
+    # `readonly`, no get-only auto-property). The two differences between
+    # the modes are exactly the facts a write needs and a read does not:
+    #   * W  assignability (`_sf_unwritable`): `FA_INITONLY` is CS0198 and a
+    #        get-only auto-property is CS0200 -- both legal to READ, and
+    #        `_static_field_row` never looked at either;
+    #   * R  the `System.Type`/klass deny set (`_sf_type_surface`) is
+    #        READ-only: its rationale is "do not read a Type INSTANCE member
+    #        through the type name". A store cannot be a Type member at all
+    #        -- assigning `typeof(X).f` can only mean X's static field -- so
+    #        on the store form the field-row proof is the whole name proof
+    #        and the deny set does not fire.
+    # The matchers below are RECOGNIZERS (they produce a `(type text,
+    # member, form)` question), never decisions: `_SFSPELL_MEMBER_RX` sees a
+    # closed dotted type text, `_sf_generic_write_sites` sees the
+    # constructed-generic text a store may keep. A store that fails any
+    # clause keeps `typeof(X).f = v;` byte-identically, exactly like a read.
     _SFSPELL_TYPE_RX = re.compile(r'^[A-Za-z_][\w]*(?:\.[A-Za-z_][\w]*)*$')
     _SFSPELL_BLOB_RX = re.compile(
         r'typeof\(([A-Za-z_][\w.]*)\)\.__static_fields'
         r'\s*\+\s*(0x[0-9a-fA-F]+|\d+)')
     _SFSPELL_MEMBER_RX = re.compile(r'typeof\(([A-Za-z_][\w.]*)\)\.([A-Za-z_][\w]*)')
+    # The tail of a WRITE (an assignment / compound assignment / `++` / `--`).
+    # A recognizer only, and deliberately narrow: `==`, `!=`, `<=`, `>=` are
+    # reads, so a store can never be admitted on a comparison's text.
+    _SFSPELL_WRITE_TAIL_RX = re.compile(
+        r'\s*(?:=(?!=)|<<=|>>=|[-+*/%&|^]=|\+\+|--)')
     _SFSPELL_LOCAL_RX = re.compile(
         r'(?:^|[;{}(]\s*|\bout\s+|\bref\s+|\bin\s+)'
         r'[A-Za-z_][\w.<>,\[\]?]*(?:<[^<>()]*>)?[\[\]?]*\s+'
@@ -948,6 +967,233 @@ class _TextPassMixin:
                 return True
         return False
 
+    # ------------------------------------------------------------------
+    # the WRITE side of the same decision: two store-only facts and one
+    # store-only spelling freedom. None of this is a second predicate -- the
+    # naming decision stays `_sf_proof`, called with `write=True`.
+    # ------------------------------------------------------------------
+
+    def _sf_write_tail(self, masked, pos):
+        """True when the access ending at `pos` is WRITTEN, not read.
+
+        A recognizer for the statement form only: `= v`, `+= v`, `++` are
+        writes; `== v`, `!= v`, `<= v`, `>= v` are reads. The write-specific
+        FACTS are `_sf_proof(..., write=True)`'s business.
+        """
+        return self._SFSPELL_WRITE_TAIL_RX.match(masked, pos) is not None
+
+    def _sf_split_instantiation(self, ty):
+        """`(base text, arity)` for a constructed-generic C# spelling.
+
+        `Vector<int>` -> `('Vector', 1)`, `Ns.Map<string, List<int>>` ->
+        `('Ns.Map', 2)`: the arity is the count of TOP-LEVEL arguments (a
+        nested `<...>` belongs to its argument, not to another level), which
+        is what the metadata arity name `` `N `` counts.
+
+        Declines (None) on: no `<...>`, more than one top-level group, a
+        group that is not the text's tail, an empty argument, an argument
+        that is not itself a type spelling, and any text carrying characters
+        no C# type spelling has (`\\``, `[]`, `?`, `*`, `&`, spaces).
+        """
+        if not isinstance(ty, str) or '<' not in ty:
+            return None
+        start = ty.find('<')
+        base = ty[:start]
+        if not self._SFSPELL_TYPE_RX.match(base):
+            return None
+        depth = 0
+        arity = 1
+        k = start
+        while k < len(ty):
+            c = ty[k]
+            if c == '<':
+                depth += 1
+                if depth > 8:
+                    return None          # absurd nesting: decline
+            elif c == '>':
+                depth -= 1
+                if depth == 0:
+                    if k != len(ty) - 1:
+                        return None      # something follows the group
+                    break
+            elif c == ',' and depth == 1:
+                arity += 1
+            elif c == ' ' and depth >= 1:
+                pass                     # `Map<string, List<int>>`
+            elif c not in '.,<>' and not (c.isalnum() or c == '_'):
+                return None              # `[]`, `?`, `*`, backtick, top-level space
+            k += 1
+        else:
+            return None                  # unbalanced
+        args = self._sf_top_level_args(ty[start + 1:-1])
+        if not args:
+            return None                  # `Foo<>`, `Foo<int,>`, unbalanced
+        # every argument must be a type spelling itself (recursively)
+        for arg in args:
+            if '<' in arg:
+                if self._sf_split_instantiation(arg) is None:
+                    return None
+            elif not self._SFSPELL_TYPE_RX.match(arg):
+                return None
+        return (base, arity)
+
+    @staticmethod
+    def _sf_top_level_args(text):
+        """The comma-separated arguments of a generic list, or None."""
+        out = []
+        depth = 0
+        cur = []
+        for c in text:
+            if c == '<':
+                depth += 1
+            elif c == '>':
+                depth -= 1
+                if depth < 0:
+                    return None
+            if c == ',' and depth == 0:
+                out.append(''.join(cur).strip())
+                cur = []
+                continue
+            cur.append(c)
+        if depth != 0:
+            return None
+        out.append(''.join(cur).strip())
+        return out if all(out) else None
+
+    def _sf_write_target(self, ty):
+        """`(TypeDef index, binding first segment, arity)` for a WRITE, else None.
+
+        A write does not need the type text to be a closed, NAMEABLE spelling
+        the way a read does. A read through `X.f` binds to whatever `X` names
+        in scope, so the read leg insists on a name it can resolve to exactly
+        one TypeDef (`_SFSPELL_TYPE_RX`). A store cannot be a `System.Type`
+        member access at all -- assigning `typeof(X).f` can only mean X's
+        static field -- and the text is already the C# type spelling the
+        store will emit, so a constructed generic keeps it (`Vector<int>.f =
+        v;` is valid C#, `typeof(Vector<int>).f = v;` is not).
+
+        What the store still has to prove is OWNERSHIP, so the text must name
+        exactly ONE TypeDef: the base spelling resolves as-is, a constructed
+        generic resolves through the metadata arity name `` `N `` (the row
+        the FIELD TABLE lives on). Anything else declines.
+        """
+        split = self._sf_split_instantiation(ty)
+        if split is None:
+            if not self._SFSPELL_TYPE_RX.match(ty):
+                return None
+            base, arity = ty, 0
+        else:
+            base, arity = split
+        if any(seg.startswith('__') for seg in base.split('.')):
+            return None                  # `__c`-style display classes
+        key = base if not arity else '%s`%d' % (base, arity)
+        td = self._td_idx_unique_by_name(key)
+        if td is None:
+            return None                  # no unique TypeDef for this spelling
+        return (td, base.split('.')[0], arity)
+
+    def _sf_unwritable(self, row):
+        """True when the proved static field cannot be ASSIGNED.
+
+        The store-only second fact. `_static_field_row` filters `FA_STATIC`
+        and `!FA_LITERAL` and nothing else, so it proves OWNERSHIP -- that
+        `X.f` is that one static FieldDef -- while saying nothing about
+        write access. Two metadata facts make the WRITE illegal and leave
+        the READ legal, so both live here and neither belongs in the
+        ownership clause:
+          * `FA_INITONLY` -- a `static readonly` field; `X.f = v` is CS0198.
+            Census over unitask's metadata: 1,661 of its 3,177 static
+            non-literal fields are initonly, and the ownership clause admits
+            every one of them (the review counted 966 among the spellings it
+            exercised);
+          * an auto-property backing field whose property has no `set_`
+            accessor -- `_storage_name` respells the access as `X.Prop`, and
+            assigning a get-only property is CS0200 (census: 7 of the 16
+            static auto-property backing fields; 9 have a setter, the review
+            counted 31 get-only among its spellings).
+        No evidence declines: `None` from `auto_property_name` is evidence
+        ("not a backing field"), an exception is not.
+        """
+        L = getattr(self, 'L', None)
+        if L is None:
+            return True                  # no metadata: decline
+        il = L.il
+        meta = L.meta
+        td_idx, fi = row
+        try:
+            if field_attrs(il, meta.fields[fi]) & FA_INITONLY:
+                return True
+        except Exception:
+            return True
+        try:
+            prop = auto_property_name(il, fi)
+        except Exception:
+            return True                  # cannot tell: decline
+        if prop is None:
+            return False                 # a plain field: writable
+        return not self._sf_has_setter(td_idx, prop)
+
+    def _sf_has_setter(self, td_idx, prop):
+        """True when the TypeDef declares a `set_<prop>` accessor."""
+        L = getattr(self, 'L', None)
+        if L is None:
+            return False
+        meta = L.meta
+        try:
+            td = meta.typedefs[td_idx]
+        except Exception:
+            return False
+        want = 'set_' + prop
+        for k in range(getattr(td, 'method_count', 0)):
+            mi = getattr(td, 'method_start', 0) + k
+            if 0 <= mi < len(meta.methods):
+                if self._nm(meta, meta.methods[mi].name) == want:
+                    return True
+        return False
+
+    def _sf_generic_write_sites(self, masked):
+        """`(start, end, type text, member)` for STORE shapes whose type text
+        the read matcher cannot parse (a constructed generic), scanned on the
+        masked line.
+
+        A recognizer, not a decision: it only finds the question. Every site
+        is answered by `_sf_proof(type_text, member, ..., write=True)`, which
+        proves ownership through the metadata arity name and keeps the C#
+        spelling the line already carries. A read of the same shape stays
+        declined -- a read binds through the type NAME, which is why the read
+        leg still insists on `_SFSPELL_TYPE_RX`.
+        """
+        out = []
+        i = masked.find('typeof(')
+        while i >= 0:
+            j = i + 7
+            depth = 0
+            k = j
+            closed = -1
+            while k < len(masked):
+                c = masked[k]
+                if c == '(':
+                    depth += 1
+                elif c == ')':
+                    if depth == 0:
+                        closed = k
+                        break
+                    depth -= 1
+                k += 1
+            if closed < 0:
+                break
+            inner = masked[j:closed]
+            if '<' in inner:
+                m2 = re.match(r'\s*\.\s*([A-Za-z_]\w*)', masked[closed + 1:])
+                if m2 is not None:
+                    # the edit span stops at the member name so the `= v`
+                    # tail is left exactly as written
+                    end = closed + 1 + m2.end()
+                    if self._sf_write_tail(masked, end):
+                        out.append((i, end, inner, m2.group(1)))
+            i = masked.find('typeof(', closed + 1)
+        return out
+
     # Il2CppClass fields this decompiler spells through a `typeof(...)` value
     # (`_klass_member`'s own vocabulary). Not metadata names, so they cannot
     # be derived from the tables -- a new one can only be added deliberately.
@@ -1043,18 +1289,30 @@ class _TextPassMixin:
         self.__dict__['_sf_type_surface_cache'] = cache
         return cache
 
-    def _sf_proof(self, ty, member, off, scope, members):
+    def _sf_proof(self, ty, member, off, scope, members, write=False):
         """`(type text, field name)` for a provable `X.field`, else None.
 
+        ONE decision for both statement forms; `write=True` adds exactly the
+        facts a store needs and a read does not (clause 6) and drops exactly
+        the clause that is read-only (clause 2).
+
         Every clause is decline-by-default and every clause is required:
-          1. `X` is a closed, nameable spelling (no `<...>` instantiation, no
-             `__`-mangled display-class segment) that resolves to exactly ONE
-             TypeDef (`_td_idx_unique_by_name`, duplicate names decline);
-          2. the member is not `System.Type`/Il2CppClass surface (deny set
-             derived from the metadata, see `_sf_type_surface`);
-          3. the member is the ONE static, non-literal FieldDef that row
-             declares under that storage name (`_static_field_row`, re-derived
-             from the FIELD TABLE), and no ancestor static hides it;
+          1. `X` resolves to exactly ONE TypeDef. For a READ the text must be
+             a closed, nameable spelling with no `<...>` instantiation and no
+             `__`-mangled display-class segment; for a WRITE
+             (`_sf_write_target`) a constructed generic C# spelling is
+             allowed -- the text is kept verbatim as the emitted LHS, and
+             ownership is proved through the metadata arity name `` `N ``.
+             Duplicate names decline either way.
+          2. READ ONLY: the member is not `System.Type`/Il2CppClass surface
+             (deny set derived from the metadata, see `_sf_type_surface`).
+             Its rationale is "do not read a Type INSTANCE member through the
+             type name"; a store cannot be a Type member access at all, so on
+             the store form the field-row proof is the whole name proof.
+          3. OWNERSHIP: the member is the ONE static, non-literal FieldDef
+             that row declares under that storage name (`_static_field_row`,
+             re-derived from the FIELD TABLE), and no ancestor static hides
+             it. This says nothing about write access -- see clause 6.
           4. no local/parameter shadows the FIRST SEGMENT, and no member of the
              enclosing type (field/property/event/nested type/method) carries
              that segment either -- for EVERY spelling shape, bare or dotted,
@@ -1063,21 +1321,30 @@ class _TextPassMixin:
              the nested type that IS the resolved row (the intended target).
           5. `members is None` (the member table could not be built) DECLINES:
              no evidence is not the same as no shadowing.
+          6. WRITE ONLY: the proved field is assignable (`_sf_unwritable`) --
+             no `FA_INITONLY` (CS0198) and no get-only auto-property whose
+             access spelling is the property (CS0200).
         """
         L = getattr(self, 'L', None)
         if L is None:
             return None                  # bare mixin instance: decline
-        if not isinstance(ty, str) or not self._SFSPELL_TYPE_RX.match(ty):
-            return None                  # generic/instantiated/unnameable
-        segs = ty.split('.')
-        if any(seg.startswith('__') for seg in segs):
-            return None                  # `__c`-style display classes
-        surface = self._sf_type_surface()
-        if member is not None and member in surface:
-            return None                  # Type API / klass member, never a field
-        td = self._td_idx_unique_by_name(ty)
-        if td is None:
-            return None                  # no unique TypeDef for this spelling
+        if write:
+            target = self._sf_write_target(ty)
+            if target is None:
+                return None              # not a provable owner spelling
+            td, bind, arity = target
+        else:
+            if not isinstance(ty, str) or not self._SFSPELL_TYPE_RX.match(ty):
+                return None              # generic/instantiated/unnameable
+            if any(seg.startswith('__') for seg in ty.split('.')):
+                return None              # `__c`-style display classes
+            td = self._td_idx_unique_by_name(ty)
+            if td is None:
+                return None              # no unique TypeDef for this spelling
+            bind, arity = ty.split('.')[0], 0
+            surface = self._sf_type_surface()
+            if member is not None and member in surface:
+                return None              # Type API / klass member: never a field
         try:
             tdrow = L.meta.typedefs[td]
         except Exception:
@@ -1090,22 +1357,29 @@ class _TextPassMixin:
             name = self._sf_blob_field(ty, off)
             if not name or '.' in name:
                 return None              # inner value-type component: decline
-        if self._static_field_row(td, name) is None:
+        row = self._static_field_row(td, name)
+        if row is None:
             return None                  # not a static FieldDef of X
+        if write and self._sf_unwritable(row):
+            return None                  # proved owner, but not assignable
         if self._sf_name_hidden(td, name):
             return None                  # ambiguous owner (hidden ancestor)
-        if segs[0] in scope:
+        if bind in scope:
             return None                  # shadowed by a local/parameter
         # The FIRST SEGMENT decides what the emitted text binds to, whatever
         # the spelling's shape: a member of the enclosing type wins over a
         # namespace (C# member lookup runs before namespace lookup), so
         # `MyGame.Widget.count` inside a type that declares `MyGame` binds to
         # that member -- invalid C#, or another type's field. The nested type
-        # that IS the resolved row is the intended target, not a shadow.
+        # that IS the resolved row is the intended target, not a shadow. A
+        # constructed generic spelling (`Vector<int>`) binds through its
+        # uninstantiated name, and a nested type of the enclosing type can
+        # carry either spelling, so both are tested.
         if members is None:
             return None                  # no member evidence: decline
         names, nested = members
-        if segs[0] in names and nested.get(segs[0]) != td:
+        shadow = (bind,) if not arity else (bind, '%s`%d' % (bind, arity))
+        if any(k in names and nested.get(k) != td for k in shadow):
             return None                  # shadowed by a member of this type
         return (ty, name)
 
@@ -1125,10 +1399,22 @@ class _TextPassMixin:
         for m in self._SFSPELL_MEMBER_RX.finditer(masked):
             if any(s <= m.start() < e for s, e, _r in edits):
                 continue                  # inside the blob edit above
-            proof = self._sf_proof(m.group(1), m.group(2), None, scope, members)
+            # the statement form is the matcher's finding; `_sf_proof` owns
+            # what to do with it (`write=True` adds assignability, drops the
+            # read-only deny set)
+            write = self._sf_write_tail(masked, m.end())
+            proof = self._sf_proof(m.group(1), m.group(2), None, scope,
+                                   members, write=write)
             if proof is None:
                 continue
             edits.append((m.start(), m.end(), '%s.%s' % proof))
+        for s, e, ty, name in self._sf_generic_write_sites(masked):
+            if any(x <= s < y for x, y, _r in edits):
+                continue                  # overlaps a handled site
+            proof = self._sf_proof(ty, name, None, scope, members, write=True)
+            if proof is None:
+                continue
+            edits.append((s, e, '%s.%s' % proof))
         if not edits:
             return ln
         edits.sort()
@@ -1147,13 +1433,18 @@ class _TextPassMixin:
         """Rewrite the provable `typeof(X).field` spellings to `X.field`.
 
         The only pass that answers "may this `typeof(X).f` be spelled `X.f`?",
-        for every statement form: a read (`x = typeof(X).f;`) and a store
-        (`typeof(X).f = v;`) take the same `_sf_rewrite_line` -> `_sf_proof`
-        decision, so they cannot disagree (round 8 removed the separate,
-        unproved store rewrite). `_SFSPELL_MEMBER_RX` matches the shape
-        wherever it sits on the line, so an assignment LHS needs no extra
-        matcher and no extra fact: the proof's static-FieldDef clause IS the
-        store's "unique owner of a static field" requirement.
+        for every statement form. A read (`x = typeof(X).f;`) and a store
+        (`typeof(X).f = v;`) both end in `_sf_rewrite_line` -> `_sf_proof`;
+        the store passes `write=True` and inherits every naming clause plus
+        the one fact only a write needs (assignability). Round 8 removed the
+        separate, unproved store rewrite; round 2 of that repair added the
+        mode, because "the field is X's" is NOT "the field can be assigned".
+
+        Two recognizers feed the one decision, both purely positional:
+        `_SFSPELL_MEMBER_RX` (any form whose type text is a closed dotted
+        name) and `_sf_generic_write_sites` (a STORE whose type text is a
+        constructed generic the read leg cannot parse but the store may keep,
+        since it is already the C# spelling). Neither decides anything.
 
         Decline-by-default at the entry too: a Decompiler double built with
         __new__ (the ~80 in-tree test stubs) has no `L`, so there is no
@@ -1187,10 +1478,11 @@ class _TextPassMixin:
         # statement after the label, and a comment alone doesn't count.
         raw = [self._sub_outside_literals(self._TYPEOF_STORE_0_RX, r'\1/* typeof(X) blob store at offset 0 */;', ln, _mask_line_spans(ln, False)[0]) for ln in raw]
         # `typeof(X).field` / `typeof(X).__static_fields + N` -> `X.field`,
-        # for READS and STORES alike (see _spell_static_fields): one proof
-        # decides both statement forms, so a store can never be spelled by a
-        # path the read refuses. Runs after every pass that keys on the old
-        # spelling, so the blob-twin dedupe keeps behaving exactly as it did.
+        # for READS and STORES alike (see _spell_static_fields): one decision
+        # (`_sf_proof`) answers both statement forms, with `write` adding the
+        # store-only assignability fact and dropping the read-only deny set.
+        # Runs after every pass that keys on the old spelling, so the
+        # blob-twin dedupe keeps behaving exactly as it did.
         raw = self._spell_static_fields(raw)
         raw = [self._sub_outside_literals(self._RCONST_RX, r'return ((byte*)\1)[0];', ln, _mask_line_spans(ln, False)[0]) for ln in raw]
         raw = [self._sub_outside_literals(self._DEFAULT_OP_RX, '0', ln, _mask_line_spans(ln, False)[0]) for ln in raw]
