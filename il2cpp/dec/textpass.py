@@ -341,8 +341,6 @@ class _TextPassMixin:
     _CAST_NCONST_RX = re.compile(
         r'\(([A-Za-z_.<>\,\[\]\*? ]+\*)\)\*(0x[0-9a-fA-F]+|\d+)')
     _RCONST_RX = re.compile(r'\breturn\s+\*(0x[0-9a-fA-F]+|\d+)\s*;')
-    _TYPEOF_KSTORE_RX = re.compile(
-        r'^(\s*)typeof\(([^()]*)\)\s*\.\s*[A-Za-z_][\w$]*\s*=\s*[^=].*;')
     _LVAL_OFF_RX = re.compile(
         r'^((?:[A-Za-z_$][\w$]*|typeof\([^()]*\))(?:\.[A-Za-z_$][\w$]*)*)'
         r'\s*\+\s*((?:\([^=]*?\)|[^=;])+?)\s*=')
@@ -648,7 +646,7 @@ class _TextPassMixin:
         return ''.join(out)
 
     # ------------------------------------------------------------------
-    # static-field spelling: `typeof(X).f` -> `X.f`
+    # static-field spelling: `typeof(X).f` -> `X.f`, READ or STORED
     #
     # `typeof(X)` is a System.Type, so `typeof(X).f` is not a static-field
     # access at all -- it is a MISSING MEMBER on Type, a binding error the
@@ -657,8 +655,20 @@ class _TextPassMixin:
     # klass-chain named-slot path mints the same shape for a named static;
     # both are one defect one layer apart, so both are rewritten here --
     # LAST, after every pass that keys on the old spelling (`_sfblob_dedupe`
-    # blob twins, `_TYPEOF_KSTORE_RX` stores), and only where the field's
-    # metadata identity is proved.
+    # blob twins), and only where the field's metadata identity is proved.
+    #
+    # ONE predicate decides BOTH statement forms. The store form
+    # `typeof(X).f = v;` asks the same question the read form asks -- "is
+    # `X.f` the one static FieldDef of the unique TypeDef named `X`?" -- and
+    # `_sf_proof` already answers it: its field-row clause is exactly the
+    # extra fact a store needs (a unique owner, and that member a static
+    # FieldDef of it), so nothing is added for the store side. Round 8
+    # removed the older `_TYPEOF_KSTORE_RX`, a line-start regex that
+    # rewrote the store with NO field-row proof and NO collision gate; two
+    # passes answering "may I spell this as `X.f`?" differently is the bug,
+    # not a design (round 7's `_fix_select` / `_strip_dangling_default`
+    # lesson). A store that fails any clause keeps `typeof(X).f = v;`
+    # byte-identically, exactly like a read.
     _SFSPELL_TYPE_RX = re.compile(r'^[A-Za-z_][\w]*(?:\.[A-Za-z_][\w]*)*$')
     _SFSPELL_BLOB_RX = re.compile(
         r'typeof\(([A-Za-z_][\w.]*)\)\.__static_fields'
@@ -1136,6 +1146,15 @@ class _TextPassMixin:
     def _spell_static_fields(self, lines):
         """Rewrite the provable `typeof(X).field` spellings to `X.field`.
 
+        The only pass that answers "may this `typeof(X).f` be spelled `X.f`?",
+        for every statement form: a read (`x = typeof(X).f;`) and a store
+        (`typeof(X).f = v;`) take the same `_sf_rewrite_line` -> `_sf_proof`
+        decision, so they cannot disagree (round 8 removed the separate,
+        unproved store rewrite). `_SFSPELL_MEMBER_RX` matches the shape
+        wherever it sits on the line, so an assignment LHS needs no extra
+        matcher and no extra fact: the proof's static-FieldDef clause IS the
+        store's "unique owner of a static field" requirement.
+
         Decline-by-default at the entry too: a Decompiler double built with
         __new__ (the ~80 in-tree test stubs) has no `L`, so there is no
         metadata to prove anything with -- the text passes through untouched.
@@ -1167,13 +1186,11 @@ class _TextPassMixin:
         # store) left a MISSING-node parse error: `L_x: /* ... */` needs a
         # statement after the label, and a comment alone doesn't count.
         raw = [self._sub_outside_literals(self._TYPEOF_STORE_0_RX, r'\1/* typeof(X) blob store at offset 0 */;', ln, _mask_line_spans(ln, False)[0]) for ln in raw]
-        raw = [self._TYPEOF_KSTORE_RX.sub(
-            lambda m: m.group(0).replace('typeof(' + m.group(2) + ')', m.group(2), 1),
-            ln) for ln in raw]
-        # `typeof(X).field` / `typeof(X).__static_fields + N` -> `X.field`
-        # (see _spell_static_fields). Runs after every pass that keys on the
-        # old spelling, so the blob-twin dedupe and the store rewrite above
-        # keep behaving exactly as they did.
+        # `typeof(X).field` / `typeof(X).__static_fields + N` -> `X.field`,
+        # for READS and STORES alike (see _spell_static_fields): one proof
+        # decides both statement forms, so a store can never be spelled by a
+        # path the read refuses. Runs after every pass that keys on the old
+        # spelling, so the blob-twin dedupe keeps behaving exactly as it did.
         raw = self._spell_static_fields(raw)
         raw = [self._sub_outside_literals(self._RCONST_RX, r'return ((byte*)\1)[0];', ln, _mask_line_spans(ln, False)[0]) for ln in raw]
         raw = [self._sub_outside_literals(self._DEFAULT_OP_RX, '0', ln, _mask_line_spans(ln, False)[0]) for ln in raw]
