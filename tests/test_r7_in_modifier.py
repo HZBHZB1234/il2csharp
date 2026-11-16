@@ -501,23 +501,23 @@ def test_the_argument_splitter_respects_nesting_literals_and_unclosed_calls():
 
 
 @pytest.mark.parametrize('table,line,expected', [
-    ({('M', 2): {0: True}}, 'obj.M(ref x, y);', 'obj.M(x, y);'),
-    ({('M', 2): {0: False}}, 'obj.M(ref x, y);', 'obj.M(ref x, y);'),
-    ({('M', 3): {0: True}}, 'obj.M(a, ref b, ref c);', 'obj.M(a, ref b, ref c);'),
-    ({('M', 3): {0: False, 1: True}}, 'obj.M(a, ref b, ref c);',
+    ({('', 'M', 2): {0: True}}, 'obj.M(ref x, y);', 'obj.M(x, y);'),
+    ({('', 'M', 2): {0: False}}, 'obj.M(ref x, y);', 'obj.M(ref x, y);'),
+    ({('', 'M', 3): {0: True}}, 'obj.M(a, ref b, ref c);', 'obj.M(a, ref b, ref c);'),
+    ({('', 'M', 3): {0: False, 1: True}}, 'obj.M(a, ref b, ref c);',
      'obj.M(a, b, ref c);'),
     # arity-aware: the 1-arg `in` overload and the 2-arg `object` overload
     # of the same name are different call shapes
-    ({('M', 1): {0: True}, ('M', 2): {0: False}}, 'obj.M(ref x);',
+    ({('', 'M', 1): {0: True}, ('', 'M', 2): {0: False}}, 'obj.M(ref x);',
      'obj.M(x);'),
-    ({('M', 2): {0: True}}, 'obj.M(ref x);', 'obj.M(ref x);'),
-    ({('M', 1): {0: True}}, 'obj.M(out x);', 'obj.M(out x);'),
-    ({('Other', 1): {0: True}}, 'obj.M(ref x);', 'obj.M(ref x);'),
-    ({('N', 1): {0: True}}, 'M(outer(ref q), N(ref p));',
+    ({('', 'M', 2): {0: True}}, 'obj.M(ref x);', 'obj.M(ref x);'),
+    ({('', 'M', 1): {0: True}}, 'obj.M(out x);', 'obj.M(out x);'),
+    ({('', 'Other', 1): {0: True}}, 'obj.M(ref x);', 'obj.M(ref x);'),
+    ({('', 'N', 1): {0: True}}, 'M(outer(ref q), N(ref p));',
      'M(outer(ref q), N(p));'),
-    ({('M', 1): {0: True}}, 'Debug.Log("M(ref x)");', 'Debug.Log("M(ref x)");'),
-    ({('M', 1): {0: True}}, '// M(ref x)', '// M(ref x)'),
-    ({('M', 2): {0: True}}, 'obj.M(ref x,', 'obj.M(ref x,'),
+    ({('', 'M', 1): {0: True}}, 'Debug.Log("M(ref x)");', 'Debug.Log("M(ref x)");'),
+    ({('', 'M', 1): {0: True}}, '// M(ref x)', '// M(ref x)'),
+    ({('', 'M', 2): {0: True}}, 'obj.M(ref x,', 'obj.M(ref x,'),
 ])
 def test_the_caller_side_pass_drops_only_the_proved_keyword(table, line, expected):
     assert _pass([line], table) == [expected]
@@ -528,12 +528,12 @@ def test_a_disagreeing_overload_set_never_rewrites():
     e.__dict__['_in_decl_map'] = {}
     e._note_in_decl('M', ['in ', 'ref '])       # arity 2: 0 in, 1 ref
     e._note_in_decl('M', ['ref ', 'in '])       # same arity, disagrees on 0
-    assert e.__dict__['_in_decl_map'][('M', 2)][0] is False
+    assert e.__dict__['_in_decl_map'][('', 'M', 2)][0] is False
     e.__dict__['_in_decl_map'] = {}
     e._note_in_decl('M', ['in '])               # arity 1
     e._note_in_decl('M', ['ref ', 'ref '])      # arity 2: different shape
-    assert e.__dict__['_in_decl_map'] == {('M', 1): {0: True},
-                                          ('M', 2): {0: False, 1: False}}
+    assert e.__dict__['_in_decl_map'] == {('', 'M', 1): {0: True},
+                                          ('', 'M', 2): {0: False, 1: False}}
 
 
 @pytest.mark.game
@@ -566,3 +566,128 @@ def test_the_proved_in_declarations_have_no_ref_argument_left():
     e.__dict__['_in_decl_map'] = {}
     e._note_in_decl('M', ['in ', 'ref '])
     assert e._drop_ref_for_in(['M(ref a, ref b);']) == ['M(a, ref b);']
+
+# ---------------------------------------------------------------------------
+# 7. both sides at once (repair round 4): the (declaring type, name, arity)
+#    key, and the declaring-side group veto that closes the asymmetry -- a
+#    same-(name, arity) overload without `in` must not leave the OTHER
+#    declaration spelled `in` while its call site keeps `ref`.
+# ---------------------------------------------------------------------------
+def _slots(table, line):
+    e = Emitter.__new__(Emitter)
+    e.__dict__['_in_decl_map'] = table
+    from il2cpp.emitter import _CALL_NAME_RX
+    for hit in _CALL_NAME_RX.finditer(line):
+        split = _split_arg_spans(line, hit.end() - 1)
+        if split is None:
+            continue
+        return e._in_slots(table, line, hit, len(split[0]))
+    return None
+
+
+def test_a_qualified_call_resolves_against_its_own_declaring_type():
+    table = {('System.TimeZoneInfo', 'M', 3): {0: True},
+             ('', 'M', 3): {0: False}}
+    assert _slots(table, 'System.TimeZoneInfo.M(ref x, out y, true)') == {0: True}
+
+
+def test_a_qualified_call_falls_back_to_an_AGREEING_aggregate():
+    # safe fallback: the aggregate holds a position True only when every
+    # same-(name, arity) declaration in the file agrees, so no target of that
+    # shape can be `ref` there -- this is what keeps `obj.M(...)` and
+    # `this.M(...)` (receiver qualifiers, not type names) rewritable
+    table = {('', 'M', 3): {0: True}}
+    assert _slots(table, 'System.TimeZoneInfo.M(ref x, out y, true)') == {0: True}
+
+
+def test_a_bare_call_uses_the_aggregate():
+    table = {('System.TimeZoneInfo', 'M', 3): {0: True},
+             ('', 'M', 3): {0: False}}
+    assert _slots(table, 'M(ref x, out y, true)') == {0: False}
+
+
+def test_the_short_owner_spelling_matches_too():
+    table = {('TimeZoneInfo', 'M', 3): {0: True}}
+    assert _slots(table, 'System.TimeZoneInfo.M(ref x, out y, true)') == {0: True}
+
+
+def test_a_disagreeing_group_declines_the_in_spelling():
+    from types import SimpleNamespace as _NS
+
+    class _Il:
+        types = [(0, 0x120000)]                       # a plain byref-int tuple
+        def __init__(self):
+            self.verdict = True
+        def has_custom_attr(self, tok, name, image=-1):
+            return self.verdict
+
+    e = Emitter.__new__(Emitter)
+    e.__dict__['_in_group_declined'] = {('M', 3, 0)}
+    assert e._in_group_declines('M', 3, 0) is True
+    assert e._in_group_declines('M', 3, 1) is False
+    assert e._in_group_declines('N', 3, 0) is False
+    assert e._in_group_declines('System.X.M', 3, 0) is True    # last segment
+
+
+def test_the_group_veto_is_empty_when_no_group_disagrees():
+    e = Emitter.__new__(Emitter)
+    e.__dict__['_in_group_declined'] = set()
+    assert e._in_group_declines('M', 3, 0) is False
+
+
+@pytest.mark.game
+def test_no_in_declaration_keeps_a_ref_call_site():
+    """THE both-sides pin: rendering the types that declare `in` must never
+    leave a `ref` argument at a position this run spelled `in`."""
+    from il2cpp.emitter import Emitter as _E, _CALL_NAME_RX
+    try:
+        il = _load_unitask()
+    except Exception as exc:                       # noqa: BLE001
+        pytest.skip('unitask fixture unavailable: %r' % (exc,))
+    md = il.meta
+    em = _E(il, '', with_bodies=True)
+    owners = set()
+    for mi, m in enumerate(md.methods):
+        if m.image is None or m.image < 0 or not (0 <= m.declaring < len(md.typedefs)):
+            continue
+        for p in md.method_params(m):
+            ty = il.types[p.type] if 0 <= p.type < len(il.types) else None
+            if ty is None or not ((ty[1] >> 29) & 1):
+                continue
+            if param_csharp_modifier(il, p, ty, m.image) == 'in ':
+                owners.add(md.typedefs[m.declaring].index)
+    assert owners, 'no `in` declarations found'
+    checked = 0
+    problems = []
+    for ti in sorted(owners):
+        td = md.typedefs[ti]
+        if getattr(td, 'declaring', -1) >= 0:
+            continue                                # rendered by its owner
+        em.__dict__['_in_decl_map'] = {}
+        em.__dict__['_in_group_declined'] = em._precompute_in_groups(td)
+        buf = []
+        try:
+            em.emit_type(td, buf, '')
+        except Exception:                           # noqa: BLE001
+            continue
+        table = em.__dict__['_in_decl_map']
+        if not table:
+            continue
+        buf = em._drop_ref_for_in(buf)
+        for ln in buf:
+            if 'ref ' not in ln:
+                continue
+            for hit in _CALL_NAME_RX.finditer(ln):
+                split = _split_arg_spans(ln, hit.end() - 1)
+                if split is None:
+                    continue
+                args, spans = split
+                slots = em._in_slots(table, ln, hit, len(args))
+                if not slots:
+                    continue
+                for k, (a, b) in enumerate(spans):
+                    checked += 1
+                    if slots.get(k) and ln[a:b].lstrip().startswith('ref '):
+                        problems.append('%s :: %s' % (td.name, ln.strip()[:110]))
+    assert checked > 0, 'no argument was checked against a proved `in`'
+    assert not problems, problems

@@ -19,6 +19,8 @@ from il2cpp import rawaddr
 # The LAST segment of a qualified call must match too (`Type.Method(`), so
 # the lookbehind only rejects a preceding identifier character.
 _CALL_NAME_RX = re.compile(r'(?<![\w])([A-Za-z_]\w*)\s*\(')
+# the dotted chain immediately before a call's name (`System.TimeZoneInfo.`)
+_QUALIFIER_RX = re.compile(r'((?:[A-Za-z_]\w*(?:<[^<>()]*>)?\.)+)$')
 
 
 def _split_arg_spans(text, open_idx):
@@ -1044,28 +1046,131 @@ class Emitter:
     # Scope, stated: the map is built from the declarations THIS FILE emits,
     # so same-file callers are covered. A caller in another top-level type
     # keeps `ref` (the lifter renders argument keywords; rewriting another
-    # file's text would need a whole-assembly pass). A position is only
-    # rewritten when EVERY same-named declaration in this file agrees it is
-    # `in`; an overload set that disagrees, or a name we never declared
-    # here, keeps today's text byte-identically.
+    # file's text would need a whole-assembly pass).
+    #
+    # THE MAP IS KEYED BY (DECLARING TYPE, name, arity), because `(name,
+    # arity)` alone let the two halves disagree: `TimeZoneInfo` declares two
+    # arity-3 `TransitionTimeFromTimeZoneInformation` overloads, only one of
+    # them `in`, so the aggregate marked the position False, the call kept
+    # `ref` -- correctly for the aggregate -- while the OTHER declaration was
+    # still emitted `in`. One file-local name+arity is not one declaration.
+    # A QUALIFIED call (`System.TimeZoneInfo.M(...)`, which is how the lifter
+    # spells a static call) is rewritten against ITS owner's entry only; an
+    # unqualified call keeps the round-3 aggregate rule (all same-(name,
+    # arity) declarations in this file must agree), so nothing that used to
+    # be declined now fires on a guess.
 
-    def _note_in_decl(self, name, mods):
+    def _note_in_decl(self, name, mods, owner=None):
         """Record where this file declared `in` parameters for `name`.
 
-        Keyed by (name, arity): `Foo(in T x)` and `Foo(object)` are different
-        call shapes, so the name alone would make the common pair decline.
-        Two same-named, same-arity declarations that disagree on a position
-        still mark it False (never rewrite).
+        Keyed by (owner, name, arity). `owner` is the DECLARING TYPE as a
+        call spells it (short name and namespace-qualified name are both
+        recorded), and `owner=''` is the aggregate consulted only by an
+        UNQUALIFIED call: it holds a position True only where every
+        same-(name, arity) declaration in this file agrees it is `in`.
+        Recording the aggregate as well as the owner entries is what keeps
+        every unqualified call byte-identical to the round-3 rule.
         """
         if not name:
             return
         table = self.__dict__.setdefault('_in_decl_map', {})
-        slots = table.setdefault((name, len(mods)), {})
-        for k, mod in enumerate(mods):
-            if k in slots and slots[k] != (mod == 'in '):
-                slots[k] = False        # an overload disagrees -> never rewrite
-            else:
-                slots.setdefault(k, mod == 'in ')
+        for key in (((owner or ''), name, len(mods)), ('', name, len(mods))):
+            slots = table.setdefault(key, {})
+            for k, mod in enumerate(mods):
+                if k in slots and slots[k] != (mod == 'in '):
+                    slots[k] = False    # a same-key declaration disagrees
+                else:
+                    slots.setdefault(k, mod == 'in ')
+
+    def _file_types(self, td, acc=None):
+        """`td` plus every nested type, in emission order."""
+        acc = [] if acc is None else acc
+        acc.append(td)
+        for k in range(getattr(td, 'nested_count', 0) or 0):
+            i = getattr(td, 'nested_start', 0) + k
+            if 0 <= i < len(self.meta.nested_types):
+                ni = self.meta.nested_types[i]
+                if 0 <= ni < len(self.meta.typedefs):
+                    self._file_types(self.meta.typedefs[ni], acc)
+        return acc
+
+    def _precompute_in_groups(self, td):
+        """Positions where a DECLARING-SIDE `in` would have no safe call rule.
+
+        The call-site rewrite can only be as precise as the key it looks up,
+        so the two halves agree by construction only if a declaration is
+        never spelled `in` where the call side would decline to strip. A
+        (name, arity) group that both does and does not carry `in` at a
+        position is exactly that case: an UNQUALIFIED call cannot tell the
+        overloads apart -- `TimeZoneInfo` has two arity-3
+        `TransitionTimeFromTimeZoneInformation` rows, one `in`, one not, and
+        they even share the declaring type, so no key short of the parameter
+        TYPE separates them. Measured on the fixture: 2 declarations.
+
+        The verdict here is ATTRIBUTE-ONLY (no body veto), and the body veto
+        can only remove more `in`, so this set is a superset of the real
+        clash: declining a superset is safe, growing `in` would not be.
+        """
+        seen = {}
+        for t in self._file_types(td):
+            for mi in range(t.method_start, t.method_start + t.method_count):
+                if not (0 <= mi < len(self.meta.methods)):
+                    continue
+                m = self.meta.methods[mi]
+                mods = []
+                for p in self.meta.method_params(m):
+                    pt = (self.il.types[p.type]
+                          if 0 <= p.type < len(self.il.types) else None)
+                    mods.append(param_csharp_modifier(
+                        self.il, p, pt, getattr(m, 'image', -1)) if pt else '')
+                key = (m.name.rpartition('.')[2], len(mods))
+                yes, no = seen.setdefault(key, (set(), set()))
+                for k, mod in enumerate(mods):
+                    (yes if mod == 'in ' else no).add(k)
+        return set((name, n, k) for (name, n), (yes, no) in seen.items()
+                   for k in (yes & no))
+
+    def _in_group_declines(self, name, nargs, k):
+        return (name.rpartition('.')[2], nargs, k) in (
+            self.__dict__.get('_in_group_declined') or ())
+
+    @staticmethod
+    def _in_decl_owners(td):
+        """How a call can spell this declaring type: short and qualified.
+
+        The last entry is the bare aggregate (`''`) that an UNQUALIFIED call
+        consults; every entry is recorded, so a call spelled either way finds
+        its own declaration.
+        """
+        short = (getattr(td, 'name', '') or '').split('`')[0]
+        ns = getattr(td, 'namespace', '') or ''
+        owners = [short] if short else []
+        if short and ns:
+            owners.append(ns + '.' + short)
+        owners.append('')
+        return owners
+
+    def _in_slots(self, table, masked, hit, nargs):
+        """Slots for one call site: its own declaration first, then the group.
+
+        A qualified call (`System.TimeZoneInfo.M(...)`) resolves against the
+        declaring type's entry, so each overload pair is rewritten
+        independently. When the qualifier is a RECEIVER expression rather than
+        a type (`obj.M(...)`, `this.M(...)`) that entry misses, and the call
+        falls back to the aggregate -- which is safe by construction because
+        the aggregate holds a position True only when EVERY same-(name,
+        arity) declaration in this file agrees it is `in`, i.e. no target of
+        that shape can be `ref` there. A bare `M(...)` uses the aggregate.
+        """
+        name = hit.group(1)
+        q = _QUALIFIER_RX.search(masked, 0, hit.start())
+        if q:
+            qual = q.group(1)[:-1]
+            for owner in (qual, qual.rsplit('.', 1)[-1]):
+                slots = table.get((owner, name, nargs))
+                if slots:
+                    return slots
+        return table.get(('', name, nargs))
 
     def _drop_ref_for_in(self, buf):
         """Emit `ref X` at an `in` parameter's call site as plain `X`."""
@@ -1088,7 +1193,7 @@ class Emitter:
                 if split is None:          # a wrapped call: keep today's text
                     continue
                 args, spans = split
-                slots = table.get((hit.group(1), len(args)))
+                slots = self._in_slots(table, masked, hit, len(args))
                 if not slots:
                     continue
                 for k, (a, b) in enumerate(spans):
@@ -1220,6 +1325,8 @@ class Emitter:
             pmod = param_csharp_modifier(
                 self.il, p, pt, getattr(m, 'image', -1),
                 body_veto=param_body_veto(body, p.name) if body else False)
+            if pmod == 'in ' and self._in_group_declines(m.name, len(params), k):
+                pmod = 'ref '     # no call rule can tell this overload apart
             _in_mods.append(pmod)
             suf, seen_opt = self._param_default_suffix(m, k, p, pt, seen_opt)
             ps.append('%s%s%s %s%s' % (
@@ -1228,8 +1335,9 @@ class Emitter:
                 pmod, tn, ident_name(p.name), suf))
             info.append(bool(suf))
         ps = self._strip_mid_defaults(ps, info)
-        self._note_in_decl(m.name.rpartition('.')[2], _in_mods)
-        self._note_in_decl(m.name, _in_mods)
+        for owner in self._in_decl_owners(td):
+            self._note_in_decl(m.name.rpartition('.')[2], _in_mods, owner)
+            self._note_in_decl(m.name, _in_mods, owner)
         if m.name in ('op_Explicit', 'op_Implicit') and m.is_static \
                 and '.' not in m.name and m.generic_container == -1 and len(params) == 1 \
                 and not any(' = ' in s for s in ps):
@@ -1590,6 +1698,9 @@ class Emitter:
             pmod = param_csharp_modifier(
                 self.il, p, pt, image,
                 body_veto=param_body_veto(body, p.name) if body else False)
+            if pmod == 'in ' and m is not None and self._in_group_declines(
+                    m.name, len(params), k):
+                pmod = 'ref '         # see _precompute_in_groups
             _in_mods.append(pmod)
             suf, seen_opt = self._param_default_suffix(m, k, p, pt, seen_opt)
             ps.append('%s%s%s %s%s' % (
@@ -1601,9 +1712,13 @@ class Emitter:
         # a constructor's call sites spell the type name, not `.ctor`.
         # `m` may be None: legacy callers render a stub parameter list.
         if m is not None:
-            self._note_in_decl(m.name.rpartition('.')[2], _in_mods)
+            owners = self._in_decl_owners(td) if td is not None else ('',)
+            for owner in owners:
+                self._note_in_decl(m.name.rpartition('.')[2], _in_mods, owner)
             if td is not None and m.name == '.ctor':
-                self._note_in_decl((td.name or '').split('`')[0], _in_mods)
+                for owner in owners:
+                    self._note_in_decl((td.name or '').split('`')[0], _in_mods,
+                                       owner)
         return ', '.join(ps)
 
     def ctor_sig(self, m: MethodDef, td: TypeDef, body=None) -> str:
@@ -2294,6 +2409,10 @@ class Emitter:
         # caller-side pass below keys on it; it must never leak across
         # files, because a name means a different method in another type)
         self.__dict__['_in_decl_map'] = {}
+        # the DECLARING side of the same invariant: where a file-local
+        # (name, arity) group cannot be told apart at a call site, the
+        # declaration is not spelled `in` at all (see _precompute_in_groups)
+        self.__dict__['_in_group_declined'] = self._precompute_in_groups(td)
         try:
             indent = '    ' if ns else ''
             self.emit_type(td, buf, indent)

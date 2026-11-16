@@ -393,3 +393,36 @@ def test_the_physics_witness_is_rewritten_in_a_real_build():
         assert 'GetCollisionToReport(contactPairHeader1' in lines[i - 1], (i, lines[i - 1].strip()[:110])
     decl = [ln for ln in lines if 'GetCollisionToReport(in ' in ln]
     assert decl, 'the declaration must still be `in`'
+
+
+def test_an_in_position_recorded_by_a_different_overload_never_strips():
+    """Name+arity is not identity: the disagreement sentinel is the guard."""
+    E = _emitter_with([('Foo', ('in ',))])
+    assert E._drop_ref_for_in(['Foo(ref a);']) == ['Foo(a);']
+    # a same-name/same-arity overload that declares `ref` appears later
+    E._note_in_decl('Foo', ('ref ',))
+    assert E._drop_ref_for_in(['Foo(ref a);']) == ['Foo(ref a);']
+    # per-position disagreement only disables that position
+    E2 = _emitter_with([('Bar', ('', 'in ')), ('Bar', ('', 'ref '))])
+    assert E2._drop_ref_for_in(['Bar(a, ref b);']) == ['Bar(a, ref b);']
+
+
+def test_a_generic_call_whose_arity_matches_another_instantiation_is_not_stripped():
+    E = _emitter_with([('Baz', ('in ',))])
+    assert E._drop_ref_for_in(['Baz(ref x);']) == ['Baz(x);']
+    # `Baz<int>(ref x)`: the recorded arity is the PARAMETER count, and the
+    # type-argument spelling is a different call shape -> keep today's text
+    assert E._drop_ref_for_in(['Baz<int>(ref x);']) == ['Baz<int>(ref x);']
+
+
+def test_a_property_or_conversion_argument_loses_the_keyword_it_could_not_use():
+    # C# forbids `ref` on a property/element/conversion; for an `in` parameter
+    # the keyword-less spelling is the legal one, so dropping it is a fix.
+    E = _emitter_with([('Foo', ('in ',))])
+    for buf, want in (
+            ('Foo(ref a.Prop);', 'Foo(a.Prop);'),
+            ('Foo(ref (int)a);', 'Foo((int)a);'),
+            ('Foo(ref a[0]);', 'Foo(a[0]);'),
+            ('Foo(ref this.f);', 'Foo(this.f);'),
+            ('Foo(ref a, ref b);', 'Foo(ref a, ref b);')):     # arity 2: no entry
+        assert E._drop_ref_for_in([buf]) == [want], buf
