@@ -1289,7 +1289,10 @@ class _TextPassMixin:
             return True                  # inside the declaring type: any member
         # a NESTED type is inside its enclosing type's body, at any depth: C#
         # lets it use EVERY member of the enclosing type, protected included.
-        # Roslyn receipt (SDK 10.0.301, langversion 10):
+        # Roslyn receipt, re-proved on the gate's OWN compiler (SDK 6.0.428
+        # Roslyn / C# 10; first observed on 10.0.301 and every cell below
+        # re-run on 6.0.428, because `tools/gate.py` uses that one and a
+        # citation the gate cannot reproduce is not evidence):
         #   class A { private static int Q; protected static int S;
         #             class N { void M() { A.Q = 1; A.S = 1; } } }
         # compiles clean. The owner fact comes from `_sf_nested_inside` (the
