@@ -279,9 +279,23 @@ class _HighLevelMixin:
         definitions pin one value: a single def `tok = &other` (an
         address-of alias) or `tok = <plain load>` (Roslyn's captured
         `objT = obj`), optionally preceded by ONE zero-literal init (the
-        compiler's `objT = null;` declaration). A token with no definition,
-        with two real ones, or with a call result stops as itself, so an
-        ambiguous value is never equated with a different one."""
+        compiler's `objT = null;` declaration).
+
+        A token with no definition, or with two real definitions, stops as
+        itself, so an ambiguous value is never equated with a different one.
+        A CALL RESULT does NOT stop at the token: `tok = sub_x(...)` resolves
+        to the call's TEXT, because that text is the value the native Enter
+        consumed (round-8/t87: the earlier wording here promised the token
+        stopped as itself, which the implementation never did -- survivors mi
+        39923's monitor resolves to `sub_1802e0210(weakHashtable1[primary],
+        typeof(IList))`). Any caller that will RE-EMIT the resolved value in a
+        place the source evaluated the call once must therefore refuse a call
+        itself; `_lock_try_fold` does, through `_LOCK_CALL_RX`, because a
+        `lock (sub_x(...))` line would evaluate the call a second time.
+        Equality callers (`_lock_alias`, `_lock_same_flag`) compare two
+        resolved texts and need no such guard: two tokens defined by the same
+        call resolve to the same text and compare equal, which is the honest
+        answer for "do these name the same monitor"."""
         e = self._lock_mon(expr)
         if depth > 4 or not self._LOCK_TOK_RX.match(e):
             return e

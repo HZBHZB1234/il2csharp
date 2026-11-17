@@ -43,6 +43,13 @@ Two changes, in this order, because a wrong fold is worse than a declined one:
    TypeDescriptor.GetAssociation) and no fold produced one before the
    clause-tail rule let folds through, so refusing it costs no fold.
 
+   Section 3b pins that fixture body, and the OTHER survivors body the guard
+   touches, gate by gate: mi 39923 is where the guard is LOAD-BEARING (with
+   it neutralised a `lock (sub_1802e0210(...))` fold APPEARS), and mi 5127
+   Task.AddException is where it only moves a census bucket -- the guard
+   refuses its call monitor before the head gate, so the body that used to be
+   filed under `head` is now filed under `other`, with byte-identical output.
+
 MEASURED (in-process A/B on a live tree, arms produced by neutralising only
 the entry points above, over every `Monitor.Enter` caller with call sites
 recovered from the binary):
@@ -347,6 +354,179 @@ def test_the_call_monitor_guard_is_what_stops_it():
     finally:
         HL._HighLevelMixin._LOCK_CALL_RX = saved
     assert _locks(out) == ['lock (sub_1801234(this.syncLock))'], out
+
+
+# ============ 3b. the two SURVIVORS bodies, measured gate by gate (t87)
+#
+# t82 reported the call guard as "no fold lost" and explained the survivors
+# census bucket move by the guard running before the head gate -- asserted,
+# never shown. These two pins show it, and they pin the ONE fixture body where
+# the guard is load-bearing (neutralising it makes a fold APPEAR).
+
+
+def _spy(name, record):
+    """`HL._HighLevelMixin.<name>`, wrapped to call `record(bound, result,
+    args)` around the original while keeping its binding kind."""
+    import inspect
+    raw = inspect.getattr_static(HL._HighLevelMixin, name)
+    if isinstance(raw, classmethod):
+        base = raw.__func__
+
+        def w(cls, *a, **k):
+            r = base(cls, *a, **k)
+            record(cls, r, a)
+            return r
+        return classmethod(w)
+    if isinstance(raw, staticmethod):
+        base = raw.__func__
+
+        def w(*a, **k):
+            r = base(*a, **k)
+            record(None, r, a)
+            return r
+        return staticmethod(w)
+
+    def w(self, *a, **k):
+        r = raw(self, *a, **k)
+        record(self, r, a)
+        return r
+    return w
+
+
+def _lift_spied(il, mi, spies):
+    """Lift `mi` on a FRESH decompiler with `spies` installed (an A/B arm must
+    not inherit the other arm's lifter state), restoring every attr after."""
+    import inspect
+    saved = {n: inspect.getattr_static(HL._HighLevelMixin, n) for n in spies}
+    for n, fn in spies.items():
+        setattr(HL._HighLevelMixin, n, fn)
+    try:
+        from il2cpp import Decompiler as _Dec, Lifter
+        dec = _Dec(Lifter(il))
+        m = il.meta.methods[mi]
+        return dec.lift_method(m, il.meta.typedefs[m.declaring])
+    finally:
+        for n, raw in saved.items():
+            setattr(HL._HighLevelMixin, n, raw)
+
+
+@pytest.mark.game('survivors-roguelike-kit')
+def test_5127_is_decided_by_the_call_guard_before_the_head_gate(
+        raw_game_decompiler):
+    """WHICH gate decides mi 5127 `Task.AddException`, measured clause by
+    clause (round-8/t87; t82 asserted the same thing and never showed it).
+
+    `_lock_try_fold` IS reached, with an EMPTY tail, so no clause-tail rule is
+    involved. Its monitor resolves to
+    `this.EnsureContingentPropertiesInitialized(true)` -- a CALL -- so
+    `_LOCK_CALL_RX` refuses the region before any head statement is even
+    classified. That is exactly why the survivors census moved this body from
+    the `head` bucket to `other`: the old instrumentation recorded the
+    `_lock_pure_stmt` refusal on `if (!(obj10 != null))`, and the guard now
+    returns first, so the head check never runs. With the guard neutralised
+    the same region proceeds to that head-glue refusal, and the output is
+    byte-identical either way -- the bucket move is ATTRIBUTION, not
+    behaviour.
+    """
+    import hashlib
+    il, _dec = raw_game_decompiler
+
+    def sha(lines):
+        return hashlib.sha256('\n'.join(lines).encode('utf-8')).hexdigest()[:16]
+
+    def arm(neutralise):
+        ev = {'folds': [], 'pure': [], 'monitor': [], 'dead': []}
+
+        def on_fold(self, r, a):
+            ev['folds'].append((len(a[-1]), r))
+
+        def on_pure(cls, r, a):
+            if r is None:
+                ev['pure'].append(a[0])
+
+        def on_mon(self, r, a):
+            ev['monitor'].append(r)
+
+        spies = {'_lock_try_fold': _spy('_lock_try_fold', on_fold),
+                 '_lock_pure_stmt': _spy('_lock_pure_stmt', on_pure),
+                 '_lock_monitor_proved': _spy('_lock_monitor_proved', on_mon)}
+        saved = HL._HighLevelMixin._LOCK_CALL_RX
+        if neutralise:
+            HL._HighLevelMixin._LOCK_CALL_RX = re.compile(r'(?!)')
+        try:
+            return _lift_spied(il, 5127, spies), ev
+        finally:
+            HL._HighLevelMixin._LOCK_CALL_RX = saved
+
+    live, ev_live = arm(False)
+    off, ev_off = arm(True)
+
+    # the region IS reached, with no clause tail to blame
+    assert [(n, r) for n, r in ev_live['folds']] == [(0, None)], ev_live
+    assert _locks(live) == [], live
+    # the guard refused it before the head gate ran at all
+    assert ev_live['pure'] == [], ev_live
+    assert ev_live['monitor'] == [], ev_live
+    # ... and the monitor really is a call
+    assert HL._HighLevelMixin._LOCK_CALL_RX.search(
+        'this.EnsureContingentPropertiesInitialized(true)')
+    # guard OFF: the head gate is what refuses, on the measured statement
+    assert ev_off['pure'] == ['if (!(obj10 != null))'], ev_off
+    assert _locks(off) == [], off
+    # the bucket move changed NOTHING about the output
+    assert sha(live) == sha(off), (sha(live), sha(off))
+
+
+@pytest.mark.game('survivors-roguelike-kit')
+def test_the_call_guard_is_load_bearing_on_39923(raw_game_decompiler):
+    """The one fixture body where `_LOCK_CALL_RX` DECIDES (round-8/t87).
+
+    mi 39923 `TypeDescriptor.GetAssociation` is the 54th tail candidate: its
+    three-copy clause tail is ADMITTED, and with the guard neutralised every
+    remaining gate passes, so a fold APPEARS whose monitor is a CALL --
+    `lock (sub_1802e0210(weakHashtable1[primary], typeof(IList)))` -- a lock
+    line that would evaluate the call a second time. That is what makes the
+    guard load-bearing: its refusal keeps the body at its pre-t81 bytes.
+    """
+    import hashlib
+    il, _dec = raw_game_decompiler
+    m = il.meta.methods[39923]
+    td = il.meta.typedefs[m.declaring]
+
+    def sha(lines):
+        return hashlib.sha256('\n'.join(lines).encode('utf-8')).hexdigest()[:16]
+
+    live = _lift_spied(il, 39923, {})
+    text = '\n'.join(live)
+    assert sha(live) == 'ce620081e55d47dc', sha(live)
+    assert _locks(live) == [], live
+    assert 'Monitor.Enter(' in text
+
+    ev = {'tail_dead': [], 'monitor': [], 'dead': []}
+    saved = HL._HighLevelMixin._LOCK_CALL_RX
+    HL._HighLevelMixin._LOCK_CALL_RX = re.compile(r'(?!)')
+    try:
+        off = _lift_spied(il, 39923, {
+            '_lock_tail_dead': _spy('_lock_tail_dead',
+                                    lambda s, r, a: ev['tail_dead'].append(r)),
+            '_lock_monitor_proved': _spy(
+                '_lock_monitor_proved', lambda s, r, a: ev['monitor'].append(r)),
+            '_lock_dead_tokens': _spy(
+                '_lock_dead_tokens', lambda s, r, a: ev['dead'].append(r)),
+        })
+    finally:
+        HL._HighLevelMixin._LOCK_CALL_RX = saved
+
+    locks = _locks(off)
+    assert len(locks) == 1, off
+    assert 'sub_1802e0210(' in locks[0] and 'typeof(' in locks[0], locks
+    # nothing but the guard stood in the way: the tail was proved dead and
+    # both post-monitor gates pass in the guard-off arm
+    assert ev['tail_dead'] == [True], ev
+    assert ev['monitor'] and all(ev['monitor']), ev
+    assert ev['dead'] and all(ev['dead']), ev
+    assert sha(off) != sha(live)
+
 
 
 # ============================================ 3. the real acceptance witness
