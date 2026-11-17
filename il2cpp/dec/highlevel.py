@@ -639,6 +639,26 @@ class _HighLevelMixin:
         name (CS0103). The definition must therefore sit at brace depth 0 of
         `st[:tri]` -- the same scoping machinery `_lock_surviving` provides.
 
+        R4/t80 (the head-token rule itself): "the dropped write has no other
+        reader" does NOT separate a monitor token from a dropped write. The
+        `lock (tok)` line the fold writes is itself a READER of `tok`, and
+        the fold deletes every assignment of `tok`, so naming it is CS0165
+        with a surviving declaration and CS0103 without one; when a
+        definition above the try still exists the fold names the EARLIER
+        value instead, i.e. a DIFFERENT monitor. The branch below is
+        therefore not narrowable by liveness: the only sound narrowings keep
+        the definition (emit it before the lock) or prove that definition
+        REDUNDANT against a surviving one, and neither is attempted. On the
+        fold path the branch is also SUBSUMED -- `_lock_try_fold` hands the
+        `lock (tok)` line it is about to write to `_lock_dead_tokens`, which
+        refuses any read of a token the fold drops -- so opening it alone
+        changes no output. Measured over every `Monitor.Enter` caller in both
+        fixtures (477 methods, 36,542 gate calls): it fires 0 times. The five
+        bodies round 8 recovered (unitask mi 2760/5219/6264/6837/9692) stay
+        declined for OTHER rules -- clause-tail on 6837/2760/6264,
+        head-not-droppable on 5219/9692 -- pinned in
+        `tests/test_r8_lock_head_token.py`.
+
         A dropped token is never a proved monitor; a member/mixed expression
         cannot be deleted by the fold and needs no local proof."""
         if obj in toks:
