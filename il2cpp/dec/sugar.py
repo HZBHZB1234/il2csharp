@@ -589,6 +589,311 @@ class _SugarMixin:
             out.append(s)
         return out
 
+    # ---- round 8: the DEGENERATE class-init guard ----------------------
+    # `_class_init_strip` below recovers the guard whose body IS the
+    # class-init call. Two degenerate shapes survive it (docs/audit-klass-
+    # member-r8.md §4.2): the arms of the guard can be the SAME statements
+    # (`if (K) { A } else { A }`, the CFG duplicating the block after the
+    # init call), and the guarded body can RE-ASSIGN a value the preceding
+    # statement just produced. Neither is the runtime flag's business, and
+    # both are what a real source statement looks like once the bookkeeping
+    # is removed -- but only while the token stays a KLASS READ (§ identity
+    # clause below).
+    _CLSINIT_MEMBER = 'initialized'
+    # the guard's receiver as a `typeof(...)` value: the ONE shape whose
+    # identity this file can check against the metadata
+    _CLSINIT_KLASS_RX = re.compile(r'^typeof\(([^()]*)\)\.initialized$')
+    # ... and the lifter's other spelling of the same read: the klass
+    # pointer deref at Il2CppClass's `initialized` offset (`KLASS_INITIALIZED`
+    # = 0xE4). Identity here is the OFFSET, not any name.
+    _CLSINIT_DEREF_RX = re.compile(
+        r'^\*\((?:obj|num|flag|real)\d+ \+ (?:0xe4|224)\)$')
+    # a value a redundant-body guard may re-assign: a plain name/member/index
+    # chain or a bare literal -- no call, no operator, no `new`. Re-running it
+    # cannot observe anything, which is the whole proof for that shape.
+    _CLSINIT_PURE_VAL_RX = re.compile(
+        r'^(?:-?(?:0x[0-9a-fA-F]+|\d+)(?:\.\d+)?'
+        r'|"(?:[^"\\]|\\.)*"'
+        r"|\'(?:[^\'\\]|\\.)*\'"
+        r'|[A-Za-z_]\w*(?:\.\w+|\[[^\[\]]*\])*)$')
+    # the guard's OWN bookkeeping lines, the same vocabulary the class-init
+    # fold above already treats as removable: a klass load copied into a temp
+    # (`System.Type obj11 = typeof(X);`, `obj1 = obj2;`) and the runtime
+    # class-init call itself (bare, or assigned to a temp). A DECLARED effect
+    # (`bool flag1 = false;`) is deliberately not matched -- only the
+    # typeof/init/copy shapes are bookkeeping.
+    _CLSINIT_BOOK_RX = re.compile(
+        r'^(?:(?:object|Type|System\.Type)\s+)?'
+        r'(?P<var>(?:obj|num|flag|real)\d+) = '
+        r'(?:il2cpp_runtime_class_init\((?P<arg>.*)\)'
+        r'|typeof\(.*\)'
+        r'|(?:obj|num|flag|real)\d+);$')
+
+    @staticmethod
+    def _clsinit_name_text(meta, v):
+        """A TypeDef name/namespace as text (`Metadata` rows usually hold a
+        decoded `str`; a raw string-table index is decoded defensively)."""
+        if isinstance(v, str):
+            return v
+        try:
+            return meta.getstr(v) or ''
+        except Exception:
+            return ''
+
+    def _clsinit_name_index(self):
+        """TypeDef NAME -> list of indices, cached ON THE BINARY.
+
+        The guard's receiver is usually a SHORT spelling (`typeof(Debug)`), so
+        `_td_idx_by_name`'s `(namespace, name)` key misses it. This index
+        answers the one question the identity clause asks -- "can the type this
+        spelling means declare a static field named `initialized`?" -- and
+        answers it CONSERVATIVELY: every row with that name counts, so an
+        ambiguous spelling can only make the guard decline.
+
+        Cached on `il`, not on the Decompiler: the map holds TypeDef indices,
+        which are binary-local, and one `il` IS one binary (CLAUDE.md's
+        per-binary rule). A per-Decompiler build would rescan ~51k TypeDefs
+        for every method.
+        """
+        L = getattr(self, 'L', None)
+        il = getattr(L, 'il', None) if L is not None else None
+        if il is None:
+            return None
+        cache = getattr(il, '_clsinit_name_idx', None)
+        if cache is not None:
+            return cache
+        try:
+            meta = il.meta
+            built = {}
+            for i, td in enumerate(meta.typedefs):
+                nm = self._clsinit_name_text(meta, getattr(td, 'name', ''))
+                if nm:
+                    built.setdefault(nm, []).append(i)
+        except Exception:
+            return None
+        try:
+            il._clsinit_name_idx = built
+        except Exception:
+            pass
+        return built
+
+    def _clsinit_is_klass_read(self, lhs):
+        """True when the guard's compared token is a KLASS-STRUCTURE read.
+
+        Identity, never the spelling. Two shapes qualify:
+          * `*(k + 0xe4)` -- the lifter's own deref of Il2CppClass's
+            `initialized` flag; the offset IS the identity.
+          * `typeof(<T>).initialized` -- but ONLY when no metadata type that
+            spelling could name declares a STATIC field called `initialized`.
+            A real static field of that name is a source member: folding its
+            test as a class-init guard would delete a real branch. Round 8's
+            census found 2/6/17 INSTANCE fields of that name across the three
+            fixtures and no static one, which is exactly why this is checked
+            rather than assumed.
+        Anything else -- an instance-shaped receiver, an unresolvable dotted
+        spelling, a metadata set this Decompiler cannot see -- declines.
+        """
+        s = lhs.strip()
+        if self._CLSINIT_DEREF_RX.match(s):
+            return True
+        km = self._CLSINIT_KLASS_RX.match(s)
+        if km is None:
+            return False
+        L = getattr(self, 'L', None)
+        if L is None:
+            return False                      # no metadata: decline
+        ty = km.group(1).strip()
+        if not ty:
+            return False
+        cands = None
+        try:
+            td = self._td_idx_by_name(ty)
+        except Exception:
+            td = None
+        if td is not None:
+            cands = [td]
+        else:
+            idx = self._clsinit_name_index()
+            if not idx:
+                return False                  # no metadata: decline
+            cands = idx.get(ty.rsplit('.', 1)[-1])
+            if not cands:
+                # A single unresolvable identifier can only be a TYPE
+                # PARAMETER (`typeof(T)`), and C# has no static access through
+                # one -- so the receiver cannot be a field.
+                return bool(re.match(r'^[A-Za-z_]\w*$', ty))
+        il = L.il
+        for t in cands:
+            try:
+                names = il.static_off_names(t)
+            except Exception:
+                return False
+            if names is None:
+                return False                  # no field table: decline
+            for ent in names.values():
+                if ent and ent[0] == self._CLSINIT_MEMBER:
+                    return False              # a REAL static field of that name
+        return True
+
+    def _clsinit_guard_span(self, lines, i):
+        """`(then_lo, then_hi, close, else_span)` for the guard at `i`, else None.
+
+        Indentation-matched: an arm's closing `}` is the first later line whose
+        `}` sits at the HEAD's own indentation, which is how every emitted
+        block is written. `else_span` is `(else_lo, body_lo, body_hi)` for the
+        `else { ... }` arm, or None when the construct has no else.
+        Declines on anything irregular: no brace line, an `else if`, an
+        unterminated arm.
+        """
+        head = lines[i]
+        ind = len(head) - len(head.lstrip())
+        if i + 1 >= len(lines) or lines[i + 1].strip() != '{':
+            return None
+        j = i + 2
+        while j < len(lines):
+            if (lines[j].rstrip() == '}' or lines[j].strip() == '}') and \
+                    len(lines[j]) - len(lines[j].lstrip()) == ind:
+                break
+            j += 1
+        else:
+            return None
+        k = j + 1
+        if k < len(lines) and lines[k].strip() == 'else' and \
+                len(lines[k]) - len(lines[k].lstrip()) == ind:
+            if k + 1 >= len(lines) or lines[k + 1].strip() != '{':
+                return None
+            kk = k + 2
+            while kk < len(lines):
+                if lines[kk].strip() == '}' and \
+                        len(lines[kk]) - len(lines[kk].lstrip()) == ind:
+                    break
+                kk += 1
+            else:
+                return None
+            return (i + 2, j, j, (k, k + 2, kk))
+        return (i + 2, j, j, None)
+
+    @staticmethod
+    def _clsinit_dedent(body, head_ind):
+        """Re-indent a kept arm to the guard's own level (it was one block
+        deeper). An irregular body is returned verbatim rather than mangled."""
+        first = body[0]
+        delta = max(0, (len(first) - len(first.lstrip())) - head_ind)
+        if delta == 0:
+            return list(body)
+        out = []
+        for ln in body:
+            if not ln.strip():
+                out.append(ln)
+                continue
+            lead = len(ln) - len(ln.lstrip())
+            if lead < delta:
+                return list(body)
+            out.append(ln[delta:])
+        return out
+
+    def _clsinit_split_book(self, arm, tok):
+        """`(effect_lines, removed_names, saw_init)` for one guard arm.
+
+        Bookkeeping (`_CLSINIT_BOOK_RX`) is dropped; everything else is an
+        EFFECT the two arms must agree on. `saw_init` records whether the
+        runtime class-init call for THIS guard's klass was among the dropped
+        lines -- without it the arm is not the class-init bookkeeping at all
+        and the caller declines.
+        """
+        eff, names, saw = [], set(), False
+        for ln in arm:
+            s = ln.strip()
+            m = self._CLSINIT_BOOK_RX.match(s)
+            if m is None:
+                eff.append(ln)
+                continue
+            names.add(m.group('var'))
+            arg = m.group('arg')
+            if arg is not None and (tok is None or arg.strip() == tok):
+                saw = True
+        return eff, names, saw
+
+    def _clsinit_degenerate(self, lines, i, out, tok=None):
+        """Recover a DEGENERATE class-init guard, or None (decline).
+
+        Three shapes, each with its proof that dropping the guard cannot change
+        a value anyone reads:
+
+          * ARMS IDENTICAL -- `if (K) { A } else { B }` with `A` and `B` the
+            same statements (indentation aside). `K` is a klass-flag READ (no
+            effects), so both paths execute `A`; the construct IS `A`.
+          * ARMS IDENTICAL AFTER BOOKKEEPING -- the two arms differ only in the
+            guard's own lines (a klass load into a temp, and the runtime
+            class-init call for the same klass), which is what the CFG deposits
+            on either side of the init call. Dropping those leaves `A` in both
+            arms, and `A` is what the source wrote. The init call must name the
+            guard's own receiver, exactly as the class-init fold above requires.
+          * REDUNDANT BODY -- `if (K) { x = V; }` where the last emitted
+            statement is already `x = V;` (or `T x = V;`) and `V` is a pure
+            name/member/literal chain. Before the guard x holds V, and the arm
+            re-assigns that same V, so every path leaves x == V; the arm has
+            no other statement. Dropping it leaves x == V.
+
+        Everything else declines and keeps today's text: arms that differ in an
+        effect, an arm of several statements, a `V` with a call or operator in
+        it, no preceding assignment of the same value, a removed temp the kept
+        statements still read.
+        """
+        span = self._clsinit_guard_span(lines, i)
+        if span is None:
+            return None
+        lo, hi, close, els = span
+        head_ind = len(lines[i]) - len(lines[i].lstrip())
+        then = lines[lo:hi]
+        if els is not None:
+            other = lines[els[1]:els[2]]
+            if then and len(then) == len(other) and \
+                    [t.strip() for t in then] == [t.strip() for t in other]:
+                out.extend(self._clsinit_dedent(then, head_ind))
+                return els[2] + 1
+            teff, tgone, tsaw = self._clsinit_split_book(then, tok)
+            eeff, egone, esaw = self._clsinit_split_book(other, tok)
+            if not teff or len(teff) != len(eeff):
+                return None
+            if [t.strip() for t in teff] != [t.strip() for t in eeff]:
+                return None
+            if not (tsaw or esaw):
+                return None           # not the runtime init -> not this guard
+            gone = tgone | egone
+            if gone:
+                body = ' '.join(t.strip() for t in teff)
+                for nm in gone:
+                    if re.search(r'\b%s\b' % re.escape(nm), body):
+                        return None   # an effect still reads the removed temp
+            out.extend(self._clsinit_dedent(teff, head_ind))
+            return els[2] + 1
+        if len(then) != 1:
+            # The arm may still carry its own bookkeeping (the class-init call
+            # for this guard's klass); strip it before asking whether the arm
+            # re-assigns what the previous statement already produced.
+            eff, gone, saw = self._clsinit_split_book(then, tok)
+            if not saw or len(eff) != 1:
+                return None
+            if gone and any(re.search(r'\b%s\b' % re.escape(nm), eff[0])
+                            for nm in gone):
+                return None
+            then = eff
+        stmt = then[0].strip()
+        m = re.match(r'^([A-Za-z_]\w*) = (.+);$', stmt)
+        if m is None:
+            return None
+        var, val = m.group(1), m.group(2)
+        if not self._CLSINIT_PURE_VAL_RX.match(val):
+            return None
+        if not out:
+            return None
+        prev = out[-1].strip()
+        pm = re.match(r'^(?:[\w.<>\[\],? ]+ )?([A-Za-z_]\w*) = (.+);$', prev)
+        if pm is None or pm.group(1) != var or pm.group(2) != val:
+            return None
+        return close + 1
+
     def _class_init_strip(self, lines):
         """The runtime's one-time class-init guard: `if (k.initialized == 0) {
         il2cpp_runtime_class_init(k); }` is bookkeeping; drop it. Guards that
@@ -637,6 +942,15 @@ class _SugarMixin:
                     if ok and saw and (j + 1 >= n or lines[j + 1].strip() != 'else'):
                         i = j + 1
                         continue
+                    # round 8: the two DEGENERATE declines right above this
+                    # fold (docs/audit-klass-member-r8.md §4.2). Gated on the
+                    # identity clause -- a token that could be a REAL static
+                    # field is never a class-init guard, so it never folds.
+                    if self._clsinit_is_klass_read(lhs):
+                        step = self._clsinit_degenerate(lines, i, out, tok)
+                        if step is not None:
+                            i = step
+                            continue
             am = self._CLSINIT_ASSIGN_RX.match(lines[i])
             if am:
                 if am.group(3):
