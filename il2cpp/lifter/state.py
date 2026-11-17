@@ -2048,6 +2048,13 @@ class _StateMixin:
         absolute target.  Everything else must match literally, which is
         what makes the twin match below an identity proof rather than a
         similarity score.
+
+        Note what "keeps its relative offset" implies for a BRANCH: its
+        ABSOLUTE target moves with the copy, so the branch operand's role is
+        matched in `_eh_copy_match`, never the number printed here.  The
+        measured pair in `Context.DoCallBack` (mi 5423) is `je +12` in both
+        copies, landing on 0x180d6fba1 in the pad and 0x180d6fb8c in the
+        twin -- 0x15 apart, the distance between the two copies.
         """
         try:
             kind = ins.op_kind(i)
@@ -2108,15 +2115,24 @@ class _StateMixin:
     def _eh_copy_match(self, run, cand):
         """True when `cand` is a RELOCATED COPY of `run`.
 
-        Instances of one outlined body differ only where an encoding must:
-        a near-branch target keeps its ROLE, not its offset (the two copies
-        have different fallthrough layouts, so `je +9` and `je +12` can be
-        the same copy -- `Context.DoCallBack` proves it).  So every branch
-        target must land on the corresponding instruction of the other copy
-        -- including the address one past the compared window -- and every
-        other operand must match literally (registers, `[rsp+disp]`
-        displacements, RIP-relative targets).  A target outside the window
-        cannot be mapped and declines.
+        Instances of one outlined body are the SAME BYTES at DIFFERENT
+        addresses, so a near-branch target cannot be compared literally: its
+        relative displacement is equal in both copies while its absolute
+        target moves with the copy.  The measured pair in
+        `Context.DoCallBack` (mi 5423) is `je +12` in both, landing on
+        0x180d6fba1 in the pad and 0x180d6fb8c in the twin -- exactly the
+        0x15 that separates the copies.  A literal absolute-target compare
+        would therefore REJECT the production pair, which is why the
+        correspondence is by ROLE: every branch target must land on the
+        corresponding instruction of the other copy -- including the address
+        one past the compared window -- while every other operand must match
+        literally (registers, `[rsp+disp]` displacements, RIP-relative
+        targets).  A target outside the window cannot be mapped and declines.
+
+        A CALL is the opposite case and is compared absolutely: both copies
+        call the same helper, so the relative displacement differs while the
+        target must be identical (mi 5423: `e8 14ec1400` and `e8 ffeb1400`,
+        both to 0x180ebe7a0).
         """
         n = len(run)
         if not n or len(cand) < n:

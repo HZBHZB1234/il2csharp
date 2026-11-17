@@ -280,36 +280,64 @@ def test_an_entry_delta_the_paths_disagree_on_declines(monkeypatch):
 
 
 def test_copy_match_maps_branch_roles_not_offsets():
-    """Two outlined copies have different fallthrough layouts, so the same
-    `je` carries a different relative offset in each; the TARGET
-    correspondence is the fact, and it is what makes the copy an identity
-    proof rather than a similarity score (the real 5423 pair is +9 vs +12).
+    """The two copies of mi 5423's outlined finally, decoded from their REAL
+    bytes (the pad and its twin are byte-identical there except for the call's
+    rel32).
+
+    The `je` carries the SAME +0x0C displacement in both copies, so its
+    ABSOLUTE target moves with the copy: 0x180D6FB8C in the twin at
+    0x180D6FB79, 0x180D6FBA1 in the pad at 0x180D6FB8E -- exactly the 0x15
+    that separates them.  A literal absolute-target compare would therefore
+    reject the production pair; the ROLE correspondence is what makes the
+    copy an identity proof rather than a similarity score.
+
+    The `call` is the mirror image: its rel32 differs (14ec1400 vs ffeb1400)
+    while both target 0x180EBE7A0, so a callee must be compared absolutely.
+    Instruction sizes are the real encodings (5/2/2/5/5), not a double whose
+    sizes cannot occur.
     """
+    from iced_x86 import Decoder
+
+    TWIN_IP, PAD_IP = 0x180D6FB79, 0x180D6FB8E
+    #        cmp byte [rsp+78h],0 ; je +0C ; xor edx,edx ; mov rcx,[rsp+20h]
+    #        ; call rel32
+    TWIN = bytes.fromhex('807c247800740c33d2488b4c2420e814ec1400')
+    PAD = bytes.fromhex('807c247800740c33d2488b4c2420e8ffeb1400')
+
+    def decode(raw, ip):
+        d = Decoder(64, raw)
+        d.ip = ip
+        return list(d)
+
+    twin, pad = decode(TWIN, TWIN_IP), decode(PAD, PAD_IP)
+    assert [i.len for i in twin] == [5, 2, 2, 5, 5]
+    assert [i.len for i in pad] == [5, 2, 2, 5, 5]
+    assert [(i.ip, i.len) for i in twin] \
+        == [(TWIN_IP + off, n) for off, n in ((0, 5), (5, 2), (7, 2),
+                                              (9, 5), (14, 5))]
+    t_je, p_je = twin[1], pad[1]
+    assert t_je.near_branch_target - t_je.next_ip == 0x0C
+    assert p_je.near_branch_target - p_je.next_ip == 0x0C
+    assert t_je.near_branch_target == 0x180D6FB8C
+    assert p_je.near_branch_target == 0x180D6FBA1
+    assert p_je.near_branch_target - t_je.near_branch_target \
+        == PAD_IP - TWIN_IP
+    t_call, p_call = twin[4], pad[4]
+    assert t_call.near_branch_target == p_call.near_branch_target \
+        == 0x180EBE7A0
+    assert t_call.near_branch_target - t_call.next_ip \
+        != p_call.near_branch_target - p_call.next_ip
+
     L, _ = _shape()
-    # twin at 0x2000: cmp(3) je(6) xor(2) mov(4) call(5)  -> je rel 0x0B
-    t = [Ins(0x2000, 0x83, 55, [('m', S.IReg.RSP, 0x20), ('i32', 0)], size=3),
-         Ins(0x2003, 0x0F84, 41, [('br', 0x2014)], size=6),
-         Ins(0x2009, 0x31, 100, [('r', S.IReg.RDX)], size=2),
-         _mov(0x200B, 0x20),
-         Ins(0x200F, 0xE8, 56, [('call', 0x9000)], size=5)]
-    # pad at 0x3000: cmp(3) je(2) xor(4) mov(4) call(5)  -> je rel 0x0D
-    p = [Ins(0x3000, 0x83, 55, [('m', S.IReg.RSP, 0x20), ('i32', 0)], size=3),
-         Ins(0x3003, 0x0F84, 41, [('br', 0x3012)], size=2),
-         Ins(0x3005, 0x31, 100, [('r', S.IReg.RDX)], size=4),
-         _mov(0x3009, 0x20),
-         Ins(0x300D, 0xE8, 56, [('call', 0x9000)], size=5)]
-    for seq in (t, p):
-        for a, b in zip(seq, seq[1:]):
-            a.next_ip = b.ip
-    assert t[1].near_branch_target - t[1].next_ip == 0x0B
-    assert p[1].near_branch_target - p[1].next_ip == 0x0D
-    assert L._eh_copy_match(p, t)
-    # the roles disagree once a branch stops landing on its counterpart
-    p2 = [x for x in p]
-    p2[1] = Ins(0x3003, 0x0F84, 41, [('br', 0x300D)], size=2)
-    for a, b in zip(p2, p2[1:]):
-        a.next_ip = b.ip
-    assert not L._eh_copy_match(p2, t)
+    assert L._eh_copy_match(pad, twin) is True
+    assert L._eh_copy_match(twin, pad) is True
+
+    # the roles disagree as soon as the branch stops landing on its
+    # counterpart (`je +00` -- still a real 2-byte encoding, now to the xor)
+    rog = decode(bytes.fromhex('807c247800740033d2488b4c2420e8ffeb1400'),
+                 PAD_IP)
+    assert rog[1].near_branch_target == PAD_IP + 0x07
+    assert L._eh_copy_match(rog, twin) is False
 
 
 def test_copy_match_rejects_a_different_callee():
@@ -380,17 +408,36 @@ def test_two_pads_fold_to_lock_statements(raw_game_decompiler):
 @pytest.mark.game('unitask')
 def test_every_seeded_pad_names_the_monitor_the_enter_took(raw_game_decompiler):
     """A pad that names a value assigned from the SAME expression the Enter
-    used is naming the monitor, not a flag or a raw pointer."""
+    used is naming the monitor, not a flag or a raw pointer.
+
+    Measured on the pass's INPUT (the lift with `_lock_sugar` neutralised),
+    because mi 6837 now folds -- round 8/t81's clause-tail deadness rule
+    takes it to `lock (this.Reader)` -- and a folded body has no Enter/Exit
+    left to compare."""
+    import il2cpp.dec.highlevel as HL
+
     il, dec = raw_game_decompiler
+    saved = HL._HighLevelMixin._lock_sugar
     seen = []
     for mi in (2760, 5219, 6264, 6837, 9692):
         m = il.meta.methods[mi]
         td = il.meta.typedefs[m.declaring]
-        lines = dec.lift_method(m, td)
+        cap = {}
+
+        def noop(self, lines, cap=cap):
+            cap['raw'] = list(lines)
+            return lines
+
+        HL._HighLevelMixin._lock_sugar = noop
+        try:
+            dec.lift_method(m, td)
+        finally:
+            HL._HighLevelMixin._lock_sugar = saved
         ev = getattr(dec.L, '_eh_pad_seed_evidence', None) or {}
         assert ev, 'mi %d: no pad seed proved' % mi
+        lines = [s.strip() for s in cap['raw']]
         text = '\n'.join(lines)
-        exits = [ln.strip() for ln in lines if 'Monitor.Exit(' in ln]
+        exits = [ln for ln in lines if 'Monitor.Exit(' in ln]
         assert exits, 'mi %d: no Exit' % mi
         arg = exits[0][len('System.Threading.Monitor.Exit('):-2]
         enter = [ln for ln in lines if 'Monitor.Enter(' in ln]
@@ -404,6 +451,109 @@ def test_every_seeded_pad_names_the_monitor_the_enter_took(raw_game_decompiler):
         assert 'Monitor.Exit(flag' not in text
         seen.append(mi)
     assert seen == [2760, 5219, 6264, 6837, 9692]
+
+
+@pytest.mark.game('unitask')
+def test_the_five_decline_at_the_measured_gate(raw_game_decompiler,
+                                               monkeypatch):
+    """WHICH gate refuses each recovered body, measured by wrapping the fold.
+
+    t70's report (and the commit that landed it) said the five still-declining
+    bodies fell on `_lock_monitor_proved`, "a monitor that is one of the
+    dropped head tokens".  That attribution was never measured, and it is
+    FALSE: the gate is not consulted for any of them.  Measured here, per
+    body, by wrapping `_lock_try_fold`, `_lock_tail_dead`, `_lock_pure_stmt`
+    and `_lock_monitor_proved`:
+
+      2760  `_lock_try_fold` IS called, `tail_len=1`; the tail is ADMITTED
+            (`_lock_tail_dead` True) and the fold then stops at the
+            head-glue check (`obj2.m_Manager = this;`);
+      6264  same: `tail_len=1`, admitted, head-glue refuses the class-init
+            guard;
+      5219  `tail_len=0`, head-glue refuses the class-init guard;
+      6837  `tail_len=4`, admitted, `_lock_monitor_proved` returns TRUE and
+            the body FOLDS to `lock (this.Reader)`;
+      9692  `_lock_try_fold` is never called -- its finally arms are not one
+            release, so no fold is ever attempted.
+
+    The `tail` argument was the first refusal for 2760/6264/6837 when this
+    commit landed; round 8/t81's `_lock_tail_dead` later admitted 2760/6264's
+    tails (and 6837 folded), which is why the gate names below are the
+    CURRENT ones.  What has never changed is that the head-token rule is not
+    involved.
+    """
+    import il2cpp.dec.highlevel as HL
+
+    st = {'fold_calls': 0, 'tail_len': None, 'tail_dead': None,
+          'monitor': [], 'pure_refusals': []}
+    orig_fold = HL._HighLevelMixin._lock_try_fold
+    orig_tail = HL._HighLevelMixin._lock_tail_dead
+    orig_mon = HL._HighLevelMixin._lock_monitor_proved
+    orig_pure = HL._HighLevelMixin._lock_pure_stmt
+
+    def fold(self, lines, st_, tri, tb, ei, fb, ts, t_end, tail):
+        st['fold_calls'] += 1
+        st['tail_len'] = len(tail)
+        return orig_fold(self, lines, st_, tri, tb, ei, fb, ts, t_end, tail)
+
+    def tail_dead(self, *a, **k):
+        st['tail_dead'] = orig_tail(self, *a, **k)
+        return st['tail_dead']
+
+    def monitor(self, *a, **k):
+        st['monitor'].append(orig_mon(self, *a, **k))
+        return st['monitor'][-1]
+
+    def pure(cls, s):
+        r = orig_pure(s)
+        if r is None:
+            st['pure_refusals'].append(s)
+        return r
+
+    monkeypatch.setattr(HL._HighLevelMixin, '_lock_try_fold', fold)
+    monkeypatch.setattr(HL._HighLevelMixin, '_lock_tail_dead', tail_dead)
+    monkeypatch.setattr(HL._HighLevelMixin, '_lock_monitor_proved', monitor)
+    monkeypatch.setattr(HL._HighLevelMixin, '_lock_pure_stmt',
+                        classmethod(pure))
+
+    il, dec = raw_game_decompiler
+    labels, facts = {}, {}
+    for mi in (2760, 5219, 6264, 6837, 9692):
+        st.update(fold_calls=0, tail_len=None, tail_dead=None, monitor=[],
+                  pure_refusals=[])
+        m = il.meta.methods[mi]
+        td = il.meta.typedefs[m.declaring]
+        lines = dec.lift_method(m, td)
+        folds = [s.strip() for s in lines if s.strip().startswith('lock (')]
+        if st['fold_calls'] == 0:
+            label = 'no-fold-attempt'
+        elif folds:
+            label = 'folded'
+        elif st['pure_refusals']:
+            label = 'head-glue'
+        else:
+            label = 'other'
+        labels[mi] = label
+        facts[mi] = (st['tail_len'], st['tail_dead'],
+                     [r for r in st['monitor']], folds)
+        # the corrected claim: the head-token rule is NEVER what declines
+        assert False not in st['monitor'], (
+            'mi %d: _lock_monitor_proved returned False -- the t70 '
+            'attribution would be right after all' % mi)
+
+    assert labels == {2760: 'head-glue', 5219: 'head-glue',
+                      6264: 'head-glue', 6837: 'folded',
+                      9692: 'no-fold-attempt'}, labels
+    # and the evidence each label rests on
+    for mi in (2760, 6264):
+        tail_len, tail_dead, _mons, _folds = facts[mi]
+        assert (tail_len, tail_dead) == (1, True), (mi, facts[mi])
+    tail_len, _td, _mons, _folds = facts[5219]
+    assert tail_len == 0, facts[5219]
+    tail_len, tail_dead, mons, folds = facts[6837]
+    assert (tail_len, tail_dead, mons) == (4, True, [True]), facts[6837]
+    assert folds == ['lock (this.Reader)'], folds
+    assert facts[9692] == (None, None, [], []), facts[9692]
 
 
 @pytest.mark.game('unitask')
