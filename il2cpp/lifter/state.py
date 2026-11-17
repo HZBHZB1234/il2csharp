@@ -7,8 +7,21 @@ from il2cpp.text import imm_of, reg_name, sdisp, strip_outer
 from il2cpp.initguard import metadata_init_guards
 from il2cpp.x64 import ARG_REGS, ARG_XMM, GPRS, GPR_ALIAS, VOLATILE, _UNSIGNED_CMP_OPS
 
+# Round 8: which EH-pad frame proofs this lifter may apply.  An ATTRIBUTE
+# SET, not a boolean: the decline-by-default receipt empties it wholesale
+# (`PAD_FRAME_ARMS = frozenset()`) and every pad must then keep today's
+# text byte-identically.  Read at call time, never captured at import.
+PAD_FRAME_ARMS = frozenset(('tip',))
+
+
 class _StateMixin:
     """Lift one native method body to pseudo-C# statements."""
+
+    # {pad VA: entry RSP delta} for this method's proved pads; replaced per
+    # method/pass by `_setup_entry`.  A class-level None is an immutable
+    # default for the ~80 tests that build a Lifter with `__new__` and never
+    # run `_setup_entry` -- never a shared cache.
+    _eh_pad_seed = None
 
     def __init__(self, il2: Il2Cpp, asm_comments=False):
         self.il = il2
@@ -2010,11 +2023,377 @@ class _StateMixin:
         return self._render()
 
     # ------------------------------------------------------------------
+    # EH pad frame coordinates (round 8)
+    # ------------------------------------------------------------------
+    def _eh_sp_effect(self, ins, factory):
+        """SP delta of one instruction, or None when it is unmodelled.
+
+        The single choke point this proof calls; `il2cpp.dec.stackframe`
+        owns the rule (and already declines unknown SP writes), so the
+        delta can never be a guess here.
+        """
+        try:
+            from il2cpp.dec.stackframe import _sp_effect
+            return _sp_effect(ins, factory)
+        except Exception:
+            return None
+
+    @staticmethod
+    def _eh_op_sig(ins, i):
+        """Relocation-independent signature of operand `i`, or None.
+
+        A copy of the same code that MSVC outlined to a different address
+        differs ONLY in instruction-relative encodings: a near-branch target
+        keeps its relative offset, and a RIP-relative operand keeps its
+        absolute target.  Everything else must match literally, which is
+        what makes the twin match below an identity proof rather than a
+        similarity score.
+        """
+        try:
+            kind = ins.op_kind(i)
+        except Exception:
+            return None
+        if kind == OpKind.REGISTER:
+            return ('r', ins.op_register(i))
+        if kind == OpKind.MEMORY:
+            if ins.memory_base == IReg.RIP:
+                return ('mrip', ins.ip_rel_memory_address, ins.memory_index,
+                        ins.memory_index_scale, ins.memory_displacement)
+            return ('m', ins.memory_base, ins.memory_index,
+                    ins.memory_index_scale, ins.memory_displacement)
+        if kind in (OpKind.MEMORY_SEG_SI, OpKind.MEMORY_SEG_ESI,
+                    OpKind.MEMORY_SEG_RSI, OpKind.MEMORY_SEG_DI,
+                    OpKind.MEMORY_SEG_EDI, OpKind.MEMORY_SEG_RDI):
+            return ('ms', int(kind), ins.memory_displacement)
+        if kind in (OpKind.MEMORY_ESDI, OpKind.MEMORY_ESEDI, OpKind.MEMORY_ESRDI):
+            return ('mo', int(kind))
+        if kind in (OpKind.IMMEDIATE8, OpKind.IMMEDIATE8_2ND):
+            return ('i8', ins.immediate8)
+        if kind == OpKind.IMMEDIATE16:
+            return ('i16', ins.immediate16)
+        if kind == OpKind.IMMEDIATE32:
+            return ('i32', ins.immediate32)
+        if kind == OpKind.IMMEDIATE64:
+            return ('i64', ins.immediate64)
+        if kind in (OpKind.NEAR_BRANCH16, OpKind.NEAR_BRANCH32,
+                    OpKind.NEAR_BRANCH64):
+            return ('br', ins.near_branch_target - ins.next_ip)
+        if kind in (OpKind.FAR_BRANCH16, OpKind.FAR_BRANCH32):
+            return ('far', ins.far_branch_selector, ins.far_branch32)
+        return None
+
+    def _eh_same_ins(self, a, b):
+        """True when two instructions are the SAME code at two addresses."""
+        try:
+            if a.code != b.code or a.mnemonic != b.mnemonic:
+                return False
+            if a.op_count != b.op_count:
+                return False
+            for i in range(a.op_count):
+                sa = self._eh_op_sig(a, i)
+                sb = self._eh_op_sig(b, i)
+                if sa is None or sb is None or sa != sb:
+                    return False
+            if a.memory_base != b.memory_base \
+                    or a.memory_index != b.memory_index \
+                    or a.memory_index_scale != b.memory_index_scale:
+                return False
+            if a.memory_base != IReg.NONE \
+                    and a.memory_displacement != b.memory_displacement:
+                return False
+            return True
+        except Exception:
+            return False
+
+    def _eh_copy_match(self, run, cand):
+        """True when `cand` is a RELOCATED COPY of `run`.
+
+        Instances of one outlined body differ only where an encoding must:
+        a near-branch target keeps its ROLE, not its offset (the two copies
+        have different fallthrough layouts, so `je +9` and `je +12` can be
+        the same copy -- `Context.DoCallBack` proves it).  So every branch
+        target must land on the corresponding instruction of the other copy
+        -- including the address one past the compared window -- and every
+        other operand must match literally (registers, `[rsp+disp]`
+        displacements, RIP-relative targets).  A target outside the window
+        cannot be mapped and declines.
+        """
+        n = len(run)
+        if not n or len(cand) < n:
+            return False
+        amap = {run[i].ip: cand[i].ip for i in range(n)}
+        amap[run[n - 1].next_ip] = cand[n - 1].next_ip
+        branches = (OpKind.NEAR_BRANCH16, OpKind.NEAR_BRANCH32,
+                    OpKind.NEAR_BRANCH64)
+        for i in range(n):
+            a, b = run[i], cand[i]
+            try:
+                if a.code != b.code or a.op_count != b.op_count:
+                    return False
+                if a.memory_base != b.memory_base \
+                        or a.memory_index != b.memory_index \
+                        or a.memory_index_scale != b.memory_index_scale:
+                    return False
+                if a.memory_base != IReg.NONE \
+                        and a.memory_displacement != b.memory_displacement:
+                    return False
+                for k in range(a.op_count):
+                    kind = a.op_kind(k)
+                    if b.op_kind(k) != kind:
+                        return False
+                    if kind in branches:
+                        target = a.near_branch_target
+                        if a.flow_control in (FlowControl.CALL,
+                                              FlowControl.INDIRECT_CALL):
+                            # the CALLEE is absolute: both copies call the
+                            # same helper, so the target must match literally
+                            if target != b.near_branch_target:
+                                return False
+                            continue
+                        if target not in amap:
+                            return False
+                        if amap[target] != b.near_branch_target:
+                            return False
+                        continue
+                    if self._eh_op_sig(a, k) != self._eh_op_sig(b, k):
+                        return False
+            except Exception:
+                return False
+        return True
+
+    def _eh_entry_delta(self, entry, target, by_ip, eff):
+        """RSP delta at `target`, walking the instruction CFG from `entry`.
+
+        Every path must agree; an unmodelled SP write on a live path or a
+        disagreement taints the answer and returns None.  This is the same
+        all-paths rule `prove_block_entry_rsp` applies, narrowed to one
+        address so an EH method (whose pads the block-level proof refuses)
+        can still be asked what the delta is inside its protected span.
+
+        Monotone in {unknown(None), a delta}: a node first gets one delta,
+        then any other value taints it to unknown and re-queues it so the
+        taint reaches every descendant.  A conflict is therefore never
+        missed by returning the first value seen.
+        """
+        from collections import deque
+        if entry not in by_ip or target not in by_ip:
+            return None
+        states = {entry: 0}
+        pending = deque([entry])
+        budget = 8 * len(by_ip) + 64
+        while pending and budget > 0:
+            budget -= 1
+            ip = pending.popleft()
+            ins = by_ip.get(ip)
+            if ins is None:
+                continue
+            val = states.get(ip)
+            e = eff.get(ip)
+            fc = ins.flow_control
+            nxt = ()
+            if fc in (FlowControl.NEXT, FlowControl.CALL,
+                      FlowControl.INDIRECT_CALL):
+                nxt = (ins.next_ip,)
+            elif fc == FlowControl.CONDITIONAL_BRANCH \
+                    and ins.op0_kind == OpKind.NEAR_BRANCH64:
+                nxt = (ins.near_branch_target, ins.next_ip)
+            elif fc == FlowControl.UNCONDITIONAL_BRANCH \
+                    and ins.op0_kind == OpKind.NEAR_BRANCH64:
+                nxt = (ins.near_branch_target,)
+            after = None if (val is None or e is None) else val + e
+            for t in nxt:
+                if t not in by_ip:
+                    continue
+                if t not in states:
+                    states[t] = after
+                    pending.append(t)
+                elif states[t] != after and states[t] is not None:
+                    states[t] = None          # paths disagree: taint
+                    pending.append(t)
+        return states.get(target)
+
+    def _eh_pad_frame_seed(self, m):
+        """({pad VA: entry RSP delta}, evidence) for pads proved in-frame.
+
+        An EH pad is entered by the exception dispatcher, never by flow, so
+        the structured lift reaches it in the unreachable tail and
+        `rsp_delta` arrives as whatever the previous block left.  For a pad
+        that runs in the PARENT's frame that is a different coordinate
+        system, and every `[rsp+K]` inside the pad then names the wrong
+        home.  In `System.Runtime.Remoting.Contexts.Context.DoCallBack`
+        (unitask mi 5423, pad 0x180d6fb8e) the protected span runs at
+        `rsp-0x58`, where `[rsp+0x20]` is the captured monitor; the pad
+        lifted at `rsp+0`, so the same load keyed the lock-taken FLAG's
+        home (`[rsp+0x78]` at `rsp-0x58`) and the body printed
+        `Monitor.Exit(flag1)` -- a bool where the monitor belongs.
+
+        TIP (twin-identical pad) proves the coordinate from native evidence
+        only:
+
+          1. every instruction of one protected span is SP-preserving
+             (`_eh_sp_effect == 0`), so ONE delta D holds across the whole
+             span;
+          2. D is derived by walking the instruction CFG from the method
+             entry to the span start, all paths agreeing;
+          3. the pad's own straight-line run is a RELOCATION-IDENTICAL copy
+             of a run elsewhere in the method at that delta
+             (`_eh_copy_match`: same opcode, branch targets by their ROLE
+             inside the copy, RIP-relative operands by absolute address,
+             identical `[rsp+disp]` displacements), and every such copy must
+             sit at D -- a copy at any other delta makes the coordinate
+             ambiguous and the pad declines.  MSVC outlines a copy of the
+             same finally body; the in-span copy runs at D, and two identical
+             `rsp`-addressed copies of one body must run at the same `rsp`,
+             so the pad's entry delta IS D.
+
+        A real funclet -- its own frame, the parent reached through RCX --
+        is never a copy of in-span code and never matches; a pad whose
+        first instruction is not `_insn`-dispatched (a branch or a `ret`)
+        declines for the same reason, so it keeps today's text.
+        """
+        if 'tip' not in PAD_FRAME_ARMS:
+            return ({}, {})
+        addr = getattr(m, 'addr', None)
+        cache = self.__dict__.setdefault('_eh_pad_seed_cache', {})
+        if addr in cache:
+            return cache[addr]
+        result = ({}, {})
+        cache[addr] = result
+        blocks = getattr(self, '_blocks', None)
+        get_eh = getattr(self.il, 'eh_regions', None)
+        if not blocks or addr is None or get_eh is None:
+            return result
+        try:
+            eh = get_eh(addr)
+        except Exception:
+            return result
+        if not eh or not eh.get('pads'):
+            return result
+        by_ip = {}
+        for b in blocks:
+            for ins in b.insns:
+                by_ip[ins.ip] = ins
+        # `_blocks` belongs to the structured pass of THIS method; a stale set
+        # (a flat `lift()` on a Lifter a Decompiler lift already used) cannot
+        # contain the entry, and proves nothing.
+        if not by_ip or addr not in by_ip:
+            return result
+        try:
+            from iced_x86 import InstructionInfoFactory
+            factory = InstructionInfoFactory()
+        except Exception:
+            return result
+        eff = {ip: self._eh_sp_effect(ins, factory) for ip, ins in by_ip.items()}
+        entry = getattr(self, 'cur_va', None) or addr
+        lo_all = min(by_ip)
+        hi_all = max(ins.next_ip for ins in by_ip.values())
+        seeds, evidence = {}, {}
+        for rd in eh.get('regions') or ():
+            spans = []
+            for sp in rd.get('spans') or ():
+                try:
+                    lo, hi = int(sp[0]), int(sp[1])
+                except Exception:
+                    spans = []
+                    break
+                spans.append((lo, hi))
+            pads = [p for p in (rd.get('pads') or ()) if p in by_ip]
+            if not spans or not pads:
+                continue
+            ok = True
+            for lo, hi in spans:
+                if hi <= lo or lo < lo_all or hi > hi_all:
+                    ok = False
+                    break
+                # every span instruction must be provably SP-preserving
+                for ip, ins in by_ip.items():
+                    if not (lo <= ip < hi):
+                        continue
+                    if eff.get(ip) != 0:
+                        ok = False
+                        break
+                if not ok:
+                    break
+            if not ok:
+                continue
+            d = self._eh_entry_delta(entry, spans[0][0], by_ip, eff)
+            if d is None:
+                continue
+            for p in pads:
+                if by_ip[p].flow_control != FlowControl.NEXT:
+                    continue          # not `_insn`-dispatched: no seed
+                run = []
+                ip = p
+                for _ in range(48):
+                    ins = by_ip.get(ip)
+                    if ins is None:
+                        break
+                    run.append(ins)
+                    if ins.flow_control not in (
+                            FlowControl.NEXT, FlowControl.CONDITIONAL_BRANCH):
+                        break
+                    ip = ins.next_ip
+                if len(run) < 3:
+                    continue
+                # (3) the pad's prefix must be an exact relocated copy of a
+                # run elsewhere in the method, and EVERY such copy must sit
+                # at the span's delta -- a copy that disagrees makes the
+                # coordinate ambiguous, so the pad declines.
+                twins = []
+                for start in sorted(by_ip):
+                    if start == p:
+                        continue
+                    if not self._eh_same_ins(run[0], by_ip[start]):
+                        continue
+                    cand = []
+                    cip = start
+                    for _ in range(48):
+                        cins = by_ip.get(cip)
+                        if cins is None:
+                            break
+                        cand.append(cins)
+                        if cins.flow_control not in (
+                                FlowControl.NEXT,
+                                FlowControl.CONDITIONAL_BRANCH):
+                            break
+                        cip = cins.next_ip
+                    if len(cand) < 3 or len(cand) > len(run):
+                        continue
+                    if self._eh_copy_match(run, cand):
+                        twins.append(start)
+                if not twins:
+                    continue
+                tdelta = set()
+                for start in twins:
+                    td_d = self._eh_entry_delta(entry, start, by_ip, eff)
+                    if td_d is None:
+                        tdelta = None
+                        break
+                    tdelta.add(td_d)
+                if tdelta is None or len(tdelta) != 1 or d not in tdelta:
+                    continue
+                seeds[p] = d
+                evidence[p] = {'delta': d, 'span': (spans[0][0], spans[0][1]),
+                               'twins': tuple(twins), 'run': len(run)}
+        result = (seeds, evidence)
+        cache[addr] = result
+        return result
+
+    # ------------------------------------------------------------------
     def _setup_entry(self, m: MethodDef, td: TypeDef):
         # Constructor call rendering needs the caller identity: `this` plus a
         # same-type target is `: this(...)`; an ancestor target is `: base(...)`.
         self._current_method = m
         self._current_td = td
+        # Round 8: the proved RSP coordinate of every EH pad that continues
+        # the parent frame.  Empty unless `PAD_FRAME_ARMS` proves it, so a
+        # neutralised arm leaves every pad on the inherited delta.
+        try:
+            _seed, _ev = self._eh_pad_frame_seed(m)
+        except Exception:
+            _seed, _ev = {}, {}
+        self._eh_pad_seed = _seed
+        self._eh_pad_seed_evidence = _ev
         # reset per method/pass: t-names repeat across methods and v-names
         # differ between the two analysis passes, so leftovers mis-type
         self._var_types = {}

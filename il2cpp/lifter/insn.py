@@ -320,6 +320,16 @@ class _InsnMixin:
         asm = fmt.format(ins) if fmt else None
         ip = ins.ip
         self._cur_ip = ip
+        # Round 8: an EH pad that provably continues the parent frame takes
+        # that frame's RSP coordinate here instead of whatever the previous
+        # block left (see `_eh_pad_frame_seed`).  A seed exists only for a
+        # pad whose first instruction is dispatched through this method, so
+        # a pad that failed its proof keeps today's text byte-identically.
+        _seed = self._eh_pad_seed
+        if _seed:
+            _d = _seed.get(ip)
+            if _d is not None:
+                self.rsp_delta = _d
         self._cur_mn = mn            # fix 60: stamped onto self.flags
         # fix 60b: an instruction that writes (or undefines) SF/PF on
         # the real machine invalidates fix 60's derivation whether or
