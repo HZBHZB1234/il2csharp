@@ -186,13 +186,12 @@ def test_a_second_real_definition_is_a_dead_store_decline():
     assert _locks(_pass(lines)) == []
 
 
-@pytest.mark.xfail(strict=True, reason='known latent wrong-value fold: '
-                   '_lock_resolve peels a zero literal without checking that '
-                   'it PRECEDES the real definition, so `obj5 = m; obj5 = 0; '
-                   'Enter(obj5)` folds to `lock (m)` while the native code '
-                   'locks 0. 0 sites in unitask or survivors (measured); '
-                   'needs an order check in _lock_resolve, not this task.')
 def test_a_zero_after_the_monitor_is_not_a_capture_init():
+    """A zero literal is the compiler's `objT = null;` DECLARATION, so it must
+    PRECEDE the capture. The order-blind peel folded `lock (m)` here while the
+    native Enter consumed 0; t81 made the order part of the proof (the
+    legitimate direction and the revert receipt live in
+    `tests/test_r8_lock_tail.py`)."""
     lines = _lines(head=['object obj5 = this.b;', 'obj5 = 0;',
                          'bool flag1 = false;', 'object obj7 = &flag1;'],
                    enter=TWO_DEFS_ENTER)
@@ -303,14 +302,27 @@ def _blockers(raw):
 
 
 @pytest.mark.game('unitask')
-def test_the_five_do_not_fold(raw_game_decompiler):
+def test_the_five_fold_status(raw_game_decompiler):
+    """As of t81 (the clause-tail deadness rule) mi 6837 folds to
+    `lock (this.Reader)`; the other four keep byte-identical text because a
+    different refusal remains (2760 field store, 6264 class-init guard,
+    5219 class-init guard, 9692 arms-not-one-release). Their old sha16 values
+    were f10378531a25f4d3 / b4b4715aa3272609 / 8df4b2f1282667e5 /
+    b01d3907a622f740 -- unchanged, which is what this pin asserts."""
     il, dec = raw_game_decompiler
+    foldable = {6837}
     for mi in FIVE:
         m = il.meta.methods[mi]
         td = il.meta.typedefs[m.declaring]
         text = '\n'.join(dec.lift_method(m, td))
-        assert 'Monitor.Enter(' in text and 'Monitor.Exit(' in text, (mi, text)
-        assert 'lock (' not in text, "mi %d must keep today's text" % mi
+        locks = [s.strip() for s in text.split('\n')
+                 if s.strip().startswith('lock (')]
+        if mi in foldable:
+            assert locks == ['lock (this.Reader)'], (mi, locks)
+            assert 'Monitor.Enter(' not in text and 'Monitor.Exit(' not in text
+        else:
+            assert locks == [], (mi, locks)
+            assert 'Monitor.Enter(' in text and 'Monitor.Exit(' in text, mi
 
 
 @pytest.mark.game('unitask')

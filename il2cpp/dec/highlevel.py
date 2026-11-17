@@ -286,11 +286,18 @@ class _HighLevelMixin:
         if depth > 4 or not self._LOCK_TOK_RX.match(e):
             return e
         defs = self._lock_defs(st, e)
-        if len(defs) == 2 and through_copies:
-            zero = [d for d in defs if self._LOCK_ZERO_RX.match(d)]
-            rest = [d for d in defs if not self._LOCK_ZERO_RX.match(d)]
-            if len(zero) == 1 and len(rest) == 1:
-                defs = rest
+        if len(defs) == 2 and through_copies \
+                and self._LOCK_ZERO_RX.match(defs[0]) \
+                and not self._LOCK_ZERO_RX.match(defs[1]):
+            # R4/t81: the zero literal is the compiler's own `objT = null;`
+            # DECLARATION, so it must come FIRST. The old test matched it in
+            # either order, and `objT = m; objT = 0; Enter(objT)` then
+            # resolved to `m` and folded `lock (m)` while the native Enter
+            # consumed 0 -- a null monitor, which throws. Order IS the proof:
+            # a zero AFTER the capture means the Enter's value is not the
+            # capture, so the token stops as itself (decline-by-default, and
+            # strictly fewer peels than before, so no fold can be created).
+            defs = defs[1:]
         if len(defs) != 1:
             return e
         rhs = defs[0]
@@ -442,6 +449,16 @@ class _HighLevelMixin:
     _LOCK_LITERAL_RX = re.compile(
         r'^(?:null|true|false|default|-?0x[0-9a-fA-F]+|-?\d+(?:\.\d+)?'
         r'[fdmulFDMUL]{0,2})$')
+
+    # R4/t81: a CALL in the monitor expression. `_lock_resolve` follows a
+    # single-definition token to its right side, and a call result comes back
+    # as the call TEXT -- the docstring above promises the opposite ("a call
+    # result ... stops as itself"), but the text is what `_lock_resolve`
+    # returns. Emitting it re-evaluates the call at the `lock` line, a second
+    # side effect the native code does not have (unitask/survivors: exactly
+    # one such body, survivors mi 39923, and 0 folds produced one before the
+    # clause-tail rule let folds through, so declining it costs no fold).
+    _LOCK_CALL_RX = re.compile(r'\w\s*\(')
 
     _LOCK_GAP_RX = re.compile(r'\b(?:goto|return|throw|break|continue|yield)\b'
                               r'|\bL_[0-9a-f]+:|\bSystem\.Threading\.Monitor\.')
@@ -683,23 +700,88 @@ class _HighLevelMixin:
                 return True
         return False
 
+    def _lock_tail_dead(self, st, tri, body_lo, body_hi, tail, fb, ts, t_end):
+        """True when the finally's in-clause live-out copies are provably DEAD.
+
+        Why this CANNOT be a text equality (round 8/t81): the copies an EH
+        clause appends to BOTH guard arms (`string obj17 = obj3;`) and the
+        join copies that follow the region (`string obj17 = key;`) are the
+        SAME phi copies at different naming stages -- `obj3` is what `key`
+        becomes later -- so comparing them as text can never prove anything.
+        What CAN be proved is that no reader depends on the value:
+
+        D1. the statement is pure glue -- `_lock_pure_stmt` names exactly one
+            token, so it holds no call, `new`, `throw`, increment or control
+            transfer, and dropping it cannot drop an effect -- AND it
+            DECLARES that token (`T t = rhs;`, never a bare `t = rhs;`, which
+            would leave a token the fold does not re-declare: the F2/CS0103
+            hazard);
+        D2. the token is not mentioned above the `try` nor inside the
+            protected body. The clause's declaration is scoped to the guard
+            arm, so a mention up there is a different variable -- and one
+            whose live range the dropped statement would sit inside;
+        D3. the FIRST surviving mention of the token after the clause is a
+            DECLARATION of it. The fold keeps `st[fb+1:ts]` and
+            `st[t_end+1:]` verbatim, so a read before that declaration would
+            read a value the fold deleted, and no mention at all is no proof
+            either (nothing re-establishes the token).
+
+        All-or-decline: one unproved statement keeps the whole clause, i.e.
+        byte-identical old text. That D3 does not measure brace depth is
+        sound: the statement it drops declared the token inside a guard ARM,
+        so no surviving mention outside that arm could ever have referred to
+        it -- where such a mention exists, the text dangles already, and
+        dropping the arm's copy neither creates nor removes that. Round 8's
+        witness is unitask mi 6837: its four copies (obj17, obj18, obj19,
+        obj20) are each re-declared at the join, so they are dead and the
+        body folds to `lock (this.Reader)`; measured over both fixtures the
+        rule gains 53 folds (unitask 9 -> 14, survivors 78 -> 126) and
+        introduces no dangling token in any of them. The 54th candidate,
+        survivors mi 39923, is refused by `_LOCK_CALL_RX` (its monitor
+        resolves to a call result, which a `lock (...)` line would
+        re-evaluate)."""
+        above = st[:tri]
+        body = st[body_lo:body_hi]
+        post = st[fb + 1:ts] + st[t_end + 1:]
+        for s in tail:
+            t = self._lock_pure_stmt(s)
+            if t is None or not self._lock_declares(s, t):
+                return False
+            rx = re.compile(r'(?<![\w.])%s(?![\w])' % re.escape(t))
+            if any(rx.search(x) for x in above) \
+                    or any(rx.search(x) for x in body):
+                return False
+            for x in post:
+                if not rx.search(x):
+                    continue
+                if not self._lock_declares(x, t):
+                    return False            # a read/write before the redecl
+                break
+            else:
+                return False
+        return True
+
     def _lock_try_fold(self, lines, st, tri, tb, ei, fb, ts, t_end, tail):
         """`lock (obj) { body }` for the proved try/finally region, or None
         when the shape does not admit it: something before the Enter that
         is not droppable pure glue, a prefix token still live afterwards, a
-        clause that carries live-out copies (they belong to the region, so
-        they may not vanish with the finally), an Enter argument the
-        stripped text cannot spell, or a flag the protected body touches."""
-        if tail:
+        clause whose live-out copies are not provably dead (they belong to
+        the region, so they may only vanish with the finally when nothing
+        reads them -- `_lock_tail_dead`), an Enter argument the stripped text
+        cannot spell, or a flag the protected body touches."""
+        if tail and not self._lock_tail_dead(st, tri, tri + 3 + ei, tb, tail,
+                                            fb, ts, t_end):
             return None
         ens = self._LOCK_ENTER_RX.match(st[tri + 2 + ei])
         if ens is None:
             return None
         obj = self._lock_resolve(st, ens.group(1), True)
         # `lock (null)` throws; a literal or an address is never the
-        # captured monitor
+        # captured monitor, and a call result may not be re-evaluated at the
+        # lock line (t81: `_LOCK_CALL_RX`)
         if not obj or obj.startswith('&') \
-                or self._LOCK_LITERAL_RX.match(obj):
+                or self._LOCK_LITERAL_RX.match(obj) \
+                or self._LOCK_CALL_RX.search(obj):
             return None
         head = st[tri + 2:tri + 2 + ei]
         toks = []
