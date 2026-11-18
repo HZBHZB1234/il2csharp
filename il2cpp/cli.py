@@ -76,6 +76,65 @@ def find_game_files(path=None, *, metadata=None, binary=None):
 _W = {}
 
 
+def _proc_mem():
+    """This process's resident set, as `{'ws_mb', 'private_mb'}`.
+
+    Reported by the worker-pool telemetry, which needs both numbers: the
+    working set counts pages shared with every other process (a mapped
+    binary or metadata file is read by all workers, and after P2a the
+    runtime snapshot is too), while private commit is what this process
+    uniquely costs. Quoting only the working set would double-count shared
+    pages and understate a real fix; quoting only private commit would hide
+    the duplicate object graph a pool still builds per process.
+
+    Deliberately dependency-free (`ctypes` / `/proc`): the build's only hard
+    requirement is iced-x86, and a telemetry line must never be the reason a
+    machine cannot run. Returns `{}` where neither exists -- callers `.get()`.
+    """
+    try:
+        if os.name == 'nt':
+            import ctypes
+            from ctypes import wintypes
+
+            class _Counters(ctypes.Structure):
+                _fields_ = [
+                    ('cb', wintypes.DWORD),
+                    ('PageFaultCount', wintypes.DWORD),
+                    ('PeakWorkingSetSize', ctypes.c_size_t),
+                    ('WorkingSetSize', ctypes.c_size_t),
+                    ('QuotaPeakPagedPoolUsage', ctypes.c_size_t),
+                    ('QuotaPagedPoolUsage', ctypes.c_size_t),
+                    ('QuotaPeakNonPagedPoolUsage', ctypes.c_size_t),
+                    ('QuotaNonPagedPoolUsage', ctypes.c_size_t),
+                    ('PagefileUsage', ctypes.c_size_t),
+                    ('PeakPagefileUsage', ctypes.c_size_t)]
+            k32 = ctypes.WinDLL('kernel32', use_last_error=True)
+            psapi = ctypes.WinDLL('psapi', use_last_error=True)
+            # GetProcessMemoryInfo rejects the GetCurrentProcess()
+            # pseudo-handle (it answers 0 with no error on x64), so open a
+            # real one. PROCESS_QUERY_LIMITED_INFORMATION suffices here and
+            # works without elevation.
+            handle = k32.OpenProcess(
+                0x1000 | 0x0010, False, k32.GetCurrentProcessId())
+            if not handle:
+                return {}
+            try:
+                c = _Counters()
+                c.cb = ctypes.sizeof(_Counters)
+                if not psapi.GetProcessMemoryInfo(
+                        wintypes.HANDLE(handle), ctypes.byref(c), c.cb):
+                    return {}
+                return {'ws_mb': round(c.WorkingSetSize / 2 ** 20, 1),
+                        'private_mb': round(c.PagefileUsage / 2 ** 20, 1)}
+            finally:
+                k32.CloseHandle(wintypes.HANDLE(handle))
+        with open('/proc/self/statm') as fh:
+            pages = int(fh.read().split()[1])
+        return {'ws_mb': round(pages * os.sysconf('SC_PAGE_SIZE') / 2 ** 20, 1)}
+    except Exception:
+        return {}
+
+
 def _load_runtime(gmd, bp, verbose):
     """Read metadata + binary and resolve every method's native address.
 
@@ -117,11 +176,19 @@ def _worker_init_runtime(gmd, bp, verbose):
 
 def _worker_make_emitter(out_dir, asm_comments, with_bodies, max_methods,
                          verbose, type_filter, publicize=False, raw_addr=False):
-    """Build one Emitter over the already-loaded runtime; reused per task."""
-    _W['em'] = Emitter(_W['il'], out_dir, asm_comments=asm_comments,
-                       with_bodies=with_bodies, max_methods=max_methods,
-                       verbose=verbose, type_filter=type_filter,
-                       publicize=publicize, raw_addr=raw_addr)
+    """Build one Emitter over the already-loaded runtime; reused per task.
+
+    Injects the program-wide EH helper proof carried in `_W` so no task
+    re-runs the 35-48 s scan. A copy per Lifter, because `eh_helper_set` is
+    per-instance state (the daemon does the same for the same reason)."""
+    em = Emitter(_W['il'], out_dir, asm_comments=asm_comments,
+                 with_bodies=with_bodies, max_methods=max_methods,
+                 verbose=verbose, type_filter=type_filter,
+                 publicize=publicize, raw_addr=raw_addr)
+    helpers = _W.get('eh_helpers')
+    if helpers and em.lifter is not None:
+        em.lifter.eh_helper_set = dict(helpers)
+    _W['em'] = em
 
 
 def _worker_init(gmd, bp, out_dir, asm_comments, with_bodies, max_methods,
@@ -134,13 +201,31 @@ def _worker_init(gmd, bp, out_dir, asm_comments, with_bodies, max_methods,
 
 
 def _per_type_init(gmd, bp, out_dir, asm_comments, with_bodies, max_methods,
-                   verbose, type_filter, publicize=False, raw_addr=False):
+                   verbose, type_filter, publicize=False, raw_addr=False,
+                   eh_helpers=None, eh_ctx=None):
     """Pool initializer for the per-type pool: load the runtime ONCE, then
     mint a fresh Emitter per task inside `_worker_emit_types` (state isolation
-    between tasks, single runtime load, same bytes as a serial build)."""
+    between tasks, single runtime load, same bytes as a serial build).
+
+    `eh_helpers` is a parent-side cache hit (see `_eh_cached`); on a miss it
+    is None and each worker's Lifter scans exactly as before, but the first
+    worker to finish publishes the result for the *next* build (`eh_ctx`).
+
+    Records the boot time and footprint in `_W['boot']`; `_emit_assemblies`
+    prints the spread, because that load is the whole startup bill of a pool
+    (measured 88 s / 1.07 GB per process on limbus v39, docs/plans/
+    2026-11-16-pyo3-rust-feasibility.md). A build that never shows the number
+    cannot tell whether a change moved it.
+    """
+    t0 = time_ms()
     _worker_init_runtime(gmd, bp, verbose)
+    _W['eh_helpers'] = eh_helpers
+    _W['eh_ctx'] = eh_ctx
     _W['emitter_args'] = (out_dir, asm_comments, with_bodies, max_methods,
                           verbose, type_filter, publicize, raw_addr)
+    boot = {'ms': time_ms() - t0}
+    boot.update(_proc_mem())
+    _W['boot'] = boot
 
 
 def _worker_emit(image_name):
@@ -206,11 +291,18 @@ def _worker_emit_types(payload):
             error = '%s (type %d): %s: %s' % (image_name, ti, type(ex).__name__, ex)
             break
     after = (em.lifted, em.failed, em.fallbacks, em.emit_failed)
+    if _W.get('eh_ctx') and not _W.get('eh_written') and em.lifter is not None:
+        # this worker just paid the scan (a cache miss): publish it once so
+        # the next build of this source tree skips every worker's scan
+        proven = getattr(em.lifter, 'eh_helper_set', None)
+        if proven:
+            _eh_store(_W['eh_ctx'], dict(proven))
+            _W['eh_written'] = True
     return {'files': files, 'lifted': after[0] - before[0],
             'failed': after[1] - before[1],
             'fallbacks': after[2] - before[2],
             'emit_failed': after[3] - before[3],
-            'sub': sub, 'raw': raw, 'error': error}
+            'sub': sub, 'raw': raw, 'error': error, 'boot': _W.get('boot')}
 
 
 def _auto_workers():
@@ -270,6 +362,46 @@ def _weighted_order(images, meta):
         return list(images)
 
 
+def _eh_ctx(args, gmd, bp):
+    """Cache handle for the throw-helper proof: `(path, identity)` or None.
+
+    Hashing the two inputs costs ~0.5 s and buys the ability to skip N worker
+    scans entirely; the identity rules are in `il2cpp/ehcache.py`.
+    """
+    if getattr(args, 'decls_only', False):
+        return None
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    try:
+        from il2cpp import ehcache
+        return ehcache.cache_path(root), ehcache.identity(gmd, bp, root)
+    except Exception:
+        return None
+
+
+def _eh_cached(ctx):
+    """The cached proof, or None. Never computes: a parent-side scan would be
+    serial dead time in front of every worker (measured: +109 s on a build
+    whose whole emit is 18 bodies), so a miss leaves the workers to scan in
+    parallel exactly as before."""
+    if not ctx:
+        return None
+    from il2cpp import ehcache
+    path, ident = ctx
+    return ehcache.load(path, ident)
+
+
+def _eh_store(ctx, helpers):
+    """Publish a proof so the next build of this source skips the scan."""
+    if not ctx or not helpers:
+        return
+    try:
+        from il2cpp import ehcache
+        path, ident = ctx
+        ehcache.store(path, ident, helpers)
+    except Exception:
+        pass
+
+
 def _emit_assemblies(images, em, args, gmd, bp):
     """Emit every image, serially or across a per-type process pool.
 
@@ -289,6 +421,15 @@ def _emit_assemblies(images, em, args, gmd, bp):
     t0 = time_ms()
     if workers < 1:
         workers = 1
+    # One proof, zero or one scan: a hit is injected everywhere, a miss is
+    # paid by the workers in parallel (never serially in front of them).
+    eh_ctx = None if getattr(args, 'no_eh_cache', False) else _eh_ctx(args, gmd, bp)
+    eh_helpers = _eh_cached(eh_ctx) if eh_ctx else None
+    if eh_helpers is not None and not quiet:
+        print('eh helpers: %d (cached proof, no worker scans)' % len(eh_helpers),
+              flush=True)
+    if eh_helpers and getattr(em, 'lifter', None) is not None:
+        em.lifter.eh_helper_set = dict(eh_helpers)
     if workers == 1:
         total_files = 0
         for img in images:
@@ -297,6 +438,9 @@ def _emit_assemblies(images, em, args, gmd, bp):
             if not quiet:
                 print('  %-52s %5d types  (%d bodies, %d failed)' % (
                     img.name, n, em.lifted, em.failed), flush=True)
+        if eh_helpers is None and em.lifter is not None:
+            # the serial build just paid that scan: publish it for the next one
+            _eh_store(eh_ctx, getattr(em.lifter, 'eh_helper_set', None))
         return {'files': total_files, 'lifted': em.lifted,
                 'failed': em.failed, 'fallbacks': em.fallbacks,
                 'emit_failed': em.emit_failed, 'lifter': em.lifter is not None,
@@ -305,7 +449,7 @@ def _emit_assemblies(images, em, args, gmd, bp):
     initargs = (gmd, bp, args.out, args.asm, not args.decls_only,
                 args.max_methods, args.verbose, args.types,
                 getattr(args, 'publicize', False),
-                getattr(args, 'raw_addr', False))
+                getattr(args, 'raw_addr', False), eh_helpers, eh_ctx)
     # plan every image's top types up front, in metadata order (so the file
     # base names match serial); schedule the plan heaviest image first, then
     # split each image's plan into contiguous, size-balanced batches
@@ -327,10 +471,13 @@ def _emit_assemblies(images, em, args, gmd, bp):
     agg = {img.name: {'files': 0, 'lifted': 0, 'failed': 0, 'fallbacks': 0,
                       'emit_failed': 0, 'lifter': True, 'sub': set(),
                       'raw': False, 'error': None} for img in images}
+    boots = []
     with ProcessPoolExecutor(max_workers=workers, initializer=_per_type_init,
                              initargs=initargs) as pool:
         for img_name, r in zip([j[0] for j in jobs], pool.map(_worker_emit_types, jobs)):
             a = agg[img_name]
+            if r.get('boot'):
+                boots.append(r['boot'])
             if r['error'] and not a['error']:
                 a['error'] = r['error']
             a['files'] += r['files']
@@ -364,9 +511,34 @@ def _emit_assemblies(images, em, args, gmd, bp):
                 img.name, a['files'], total['lifted'], total['failed']),
                 flush=True)
     if not quiet:
-        print('workers: %d processes | wall %d ms' % (workers, time_ms() - t0),
-              flush=True)
+        print('workers: %d processes | wall %d ms%s' % (
+            workers, time_ms() - t0, _boot_summary(boots)), flush=True)
     return total
+
+
+def _boot_summary(boots):
+    """The worker startup spread, as a log suffix.
+
+    `boot` is measured inside the worker from process start to a loaded
+    runtime; `private` is the part of that footprint this process owns alone
+    (the duplicate Python object graph), `ws` the working set, which also
+    counts pages every worker shares. Both are printed when known because
+    the difference is the whole question behind the process pool: shared
+    pages are free, duplicated ones are the bill.
+    """
+    if not boots:
+        return ''
+    ms = [b['ms'] for b in boots if b.get('ms') is not None]
+    private = [b['private_mb'] for b in boots if b.get('private_mb')]
+    ws = [b['ws_mb'] for b in boots if b.get('ws_mb')]
+    out = ' | boot'
+    if ms:
+        out += ' %d-%d ms/worker' % (min(ms), max(ms))
+    if private:
+        out += ', peak private %.0f MB' % max(private)
+    elif ws:
+        out += ', peak ws %.0f MB' % max(ws)
+    return out
 
 
 def _split_balanced(items, batch):
@@ -406,6 +578,10 @@ def main(argv):
                     help='route every `(byte*)E` raw-access base through a declared '
                          '`__addr(E)` helper (recompilation aid: managed bases throw '
                          'instead of failing CS0030)')
+    ap.add_argument('--no-eh-cache', action='store_true',
+                    help='recompute the program-wide throw-helper proof instead of '
+                         'reusing .warm/eh-build.json (it is keyed on the metadata, '
+                         'the binary and the proving source, so a hit is not stale)')
     ap.add_argument('--max-methods', type=int, default=None, help='cap lifted bodies (debug)')
     ap.add_argument('--workers', type=int, default=1,
                     help='emit assemblies in N worker processes (0 = auto: half the cores, '
