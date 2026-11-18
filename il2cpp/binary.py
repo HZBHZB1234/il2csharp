@@ -1,5 +1,6 @@
 from il2cpp.prelude import *  # noqa: F401,F403
 from il2cpp.common import u16, u32, u64
+from il2cpp.mmapfile import read_input
 
 class Section:
     def __init__(self, name, addr, size, offset, rawsize, chars):
@@ -317,7 +318,11 @@ def u8(d, o): return d[o]
 
 
 def load_binary(path: str) -> Optional[Binary]:
-    d = open(path, 'rb').read()
+    # mapped when large (see il2cpp/mmapfile.py): the PE reader only ever
+    # slices, searches and unpack_from's, all of which a mapping serves. The
+    # ELF relocation pass builds its own bytearray and installs it, so it
+    # keeps working unchanged.
+    d = read_input(path)
     if d[:2] == b'MZ':
         return PE(d)
     if d[:4] == b'\x7fELF':

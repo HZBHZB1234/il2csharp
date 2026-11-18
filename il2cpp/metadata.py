@@ -1,5 +1,6 @@
 from il2cpp.prelude import *  # noqa: F401,F403
 from il2cpp.common import i32, u32
+from il2cpp.mmapfile import read_input
 
 HEADER_TABLES = [
     # (name, struct_size or None)
@@ -119,7 +120,9 @@ class ImageDef:
 class Metadata:
     def __init__(self, path: str):
         self.path = path
-        self.d = open(path, 'rb').read()
+        # Large inputs are mapped read-only instead of copied into the heap;
+        # `self.d` stays a bytes-like sequence for every reader below.
+        self.d = read_input(path)
         self.version = i32(self.d, 4)
         if u32(self.d, 0) != 0xFAB11BAF:
             raise ValueError('not a global-metadata.dat file: %s' % path)
@@ -473,7 +476,12 @@ class Metadata:
             return self._str_cache[idx]
         if not (0 <= idx < self.string_size):
             return ''
-        e = self.d.index(b'\x00', self.string_off + idx)
+        # `self.d` may be an mmap (large inputs are not copied); a mapping
+        # has find() but not index(), so the terminator search spells both
+        # the same way and keeps the same corrupt-input behaviour.
+        e = self.d.find(b'\x00', self.string_off + idx)
+        if e < 0:
+            raise ValueError('unterminated metadata string at 0x%x' % idx)
         s = self.d[self.string_off + idx:e].decode('utf-8', 'replace')
         self._str_cache[idx] = s
         return s

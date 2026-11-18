@@ -30,17 +30,29 @@ from il2cpp.runtime.core import Il2Cpp                # noqa: E402
 
 
 def rss_mb():
-    """Current resident set, or None when the platform hides it."""
+    """`(working_set_mb, private_mb)`; either may be None.
+
+    Both, because a mapped input counts in the working set of every process
+    that maps it while the physical pages are shared: the honest question for
+    a `--workers` build is what each process *privately* owns. Private is
+    read from the same dependency-free probe the CLI telemetry uses.
+    """
+    ws = None
     try:
         import psutil
-        return round(psutil.Process().memory_info().rss / 2 ** 20, 1)
+        ws = round(psutil.Process().memory_info().rss / 2 ** 20, 1)
     except Exception:
-        pass
+        try:
+            with open('/proc/self/statm') as fh:
+                ws = round(int(fh.read().split()[1]) * os.sysconf('SC_PAGE_SIZE') / 2 ** 20, 1)
+        except Exception:
+            ws = None
     try:
-        with open('/proc/self/statm') as fh:
-            return round(int(fh.read().split()[1]) * os.sysconf('SC_PAGE_SIZE') / 2 ** 20, 1)
+        from il2cpp.cli import _proc_mem
+        private = _proc_mem().get('private_mb')
     except Exception:
-        return None
+        private = None
+    return ws, private
 
 
 class Marks:
@@ -56,11 +68,15 @@ class Marks:
         sec = time.perf_counter() - self.t0
         self.t0 = time.perf_counter()
         cur = tracemalloc.get_traced_memory()[0] if tracemalloc.is_tracing() else None
-        row = {'phase': label, 'sec': round(sec, 2), 'rss_mb': rss_mb(),
+        ws, private = rss_mb()
+        row = {'phase': label, 'sec': round(sec, 2), 'ws_mb': ws,
+               'private_mb': private,
                'py_heap_mb': round(cur / 2 ** 20, 1) if cur else None}
         self.rows.append(row)
-        print('%-34s %7.2fs  rss=%8s  pyheap=%s' % (
-            label, row['sec'], row['rss_mb'] if row['rss_mb'] is not None else '?',
+        print('%-34s %7.2fs  ws=%8s  private=%8s  pyheap=%s' % (
+            label, row['sec'],
+            row['ws_mb'] if row['ws_mb'] is not None else '?',
+            row['private_mb'] if row['private_mb'] is not None else '?',
             ('%6.1fMB' % row['py_heap_mb']) if row['py_heap_mb'] else '  n/a'),
             flush=True)
         return row
@@ -87,7 +103,14 @@ def main(argv):
     ap.add_argument('--json', default=None, help='write the full report here')
     ap.add_argument('--tracing', action='store_true',
                     help='enable tracemalloc attribution (slows allocs 2-3x)')
+    ap.add_argument('--no-mmap', action='store_true',
+                    help='read the inputs instead of mapping them (A/B for the mmap change)')
     args = ap.parse_args(argv[1:])
+
+    if args.no_mmap:
+        import il2cpp.mmapfile as _mmapfile
+        _mmapfile.MAP_THRESHOLD = 1 << 62
+        print('mmap disabled: inputs are copied into the heap')
 
     gmd, bp = args.metadata, args.binary
     fixture = args.fixture
@@ -157,9 +180,11 @@ def main(argv):
     total = sum(r['sec'] for r in marks.rows)
     report['marks'] = marks.rows
     report['total_sec'] = round(total, 2)
-    report['total_rss_mb'] = rss_mb()
-    print('TOTAL %.2fs  rss=%sMB  live objects=%d'
-          % (total, rss_mb(), report['census_after_load']['total_objects']))
+    ws, private = rss_mb()
+    report['total_ws_mb'] = ws
+    report['total_private_mb'] = private
+    print('TOTAL %.2fs  ws=%sMB  private=%sMB  live objects=%d'
+          % (total, ws, private, report['census_after_load']['total_objects']))
 
     if args.json:
         import json
