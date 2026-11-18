@@ -1,5 +1,14 @@
 from il2cpp.prelude import *  # noqa: F401,F403
 
+# Inline `re.<fn>("literal", ...)` calls hoisted to compiled patterns:
+# `re` caches 512 patterns, and a lift feeds it 300+ distinct literals,
+# so the cache thrashed (re._compile: 17.2 s / 433 k calls / 21 k real
+# compilations over 250 lifted methods). `re.sub(p, r, s, c, f)` IS
+# `_compile(p, f).sub(r, s, c)`, so these are the same calls.
+_RX_1 = re.compile(r'^[\w.]+$')
+_RX_2 = re.compile(r'^s_[0-9a-fA-F]+$')
+_RX_3 = re.compile(r'^[\w.]+(?:\[[^\[\]]*\])+$')
+
 class Expr:
     __slots__ = ('text', 'ty', 'kind', 'recv',
                  # use-binding / precedence state, read through __getattr__
@@ -247,8 +256,8 @@ def _recv_fold(t: str) -> str:
     """Parenthesize a receiver expression when it isn't a bare token,
     `this`, or a plain dotted member (so `.Method()` can't bind to a
     trailing operand)."""
-    if t == 'this' or re.match(r'^[\w.]+$', t) or re.match(r'^s_[0-9a-fA-F]+$', t) \
-            or re.match(r'^[\w.]+(?:\[[^\[\]]*\])+$', t):
+    if t == 'this' or _RX_1.match(t) or _RX_2.match(t) \
+            or _RX_3.match(t):
         return t
     return '(%s)' % t
 

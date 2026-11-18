@@ -7,6 +7,17 @@ from il2cpp.expr import Expr, _BARE_HINT_RX, _BARE_TOKEN_RX, _INT_TY, _byref_arg
 from il2cpp.text import _int_lit, disp_add, strip_outer
 from il2cpp.x64 import ARG_XMM, KLASS_ELEMENT_CLASS, KLASS_INITIALIZED, KLASS_STATIC_FIELDS, KLASS_VTABLE
 
+# Inline `re.<fn>("literal", ...)` calls hoisted to compiled patterns:
+# `re` caches 512 patterns, and a lift feeds it 300+ distinct literals,
+# so the cache thrashed (re._compile: 17.2 s / 433 k calls / 21 k real
+# compilations over 250 lifted methods). `re.sub(p, r, s, c, f)` IS
+# `_compile(p, f).sub(r, s, c)`, so these are the same calls.
+_RX_1 = re.compile(r's_[0-9a-fA-F]+|t\d+')
+_RX_2 = re.compile(r'^\(([^?]+?) \? 1 : 0\)$')
+_RX_3 = re.compile(r'&s_[0-9a-fA-F]+')
+_RX_4 = re.compile(r'(?:&)?[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*|\[[^\]]+\])*')
+_RX_5 = re.compile(r'-?(?:0x[0-9A-Fa-f]+|\d+)')
+
 
 class _CachedPtrRead(Expr):
     """A proved `UnityEngine.Object::m_CachedPtr` instance-field read.
@@ -53,8 +64,8 @@ class _ValuesMixin:
             e = sv.get(name)
             if e is not None and e.text:
                 et = e.text
-                if re.fullmatch(r'(?:&)?[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*|\[[^\]]+\])*', et) \
-                        or re.fullmatch(r'-?(?:0x[0-9A-Fa-f]+|\d+)', et) \
+                if _RX_4.fullmatch(et) \
+                        or _RX_5.fullmatch(et) \
                         or et in ('true', 'false', 'null'):
                     txt = et
             out.append(txt)
@@ -272,7 +283,7 @@ class _ValuesMixin:
             # params are excluded: their arg is an address render, not a value
             if (bits >> 16) & 0xFF == 0x02 and not ((bits >> 29) & 1) \
                     and ((bits >> 16) & 0xFF) != 0x10:
-                m = re.match(r'^\(([^?]+?) \? 1 : 0\)$', at)
+                m = _RX_2.match(at)
                 if m:
                     args[ai] = '(%s)' % m.group(1)
                     continue
@@ -1668,7 +1679,7 @@ class _ValuesMixin:
                     return None
                 if ((pt[1] >> 29) & 1) or ((pt[1] >> 16) & 0xFF) in (0x0f, 0x10):
                     return None
-        if not args or not re.fullmatch(r'&s_[0-9a-fA-F]+', args[0] or ''):
+        if not args or not _RX_3.fullmatch(args[0] or ''):
             return None
         return (args[0][1:], gdecl)
 
@@ -1705,7 +1716,7 @@ class _ValuesMixin:
             nm = text[1:]
         else:
             nm = text
-        if not re.fullmatch(r's_[0-9a-fA-F]+|t\d+', nm):
+        if not _RX_1.fullmatch(nm):
             return None
         ty = (td_idx, (0x11 << 16) if getattr(td, 'is_valuetype', False)
               else (0x12 << 16))

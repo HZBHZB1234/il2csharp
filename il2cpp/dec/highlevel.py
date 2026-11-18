@@ -7,6 +7,80 @@ from il2cpp.stmt_text import _split_top
 from il2cpp.expr import _mentions
 from il2cpp.text import mask_spans as _mask_spans
 
+# Inline `re.<fn>("literal", ...)` calls hoisted to compiled patterns:
+# `re` caches 512 patterns, and a lift feeds it 300+ distinct literals,
+# so the cache thrashed (re._compile: 17.2 s / 433 k calls / 21 k real
+# compilations over 250 lifted methods). `re.sub(p, r, s, c, f)` IS
+# `_compile(p, f).sub(r, s, c)`, so these are the same calls.
+_RX_1 = re.compile(r'^(.*\S)\s*(==|!=)\s*0$')
+_RX_2 = re.compile(r'^(?:[A-Za-z_@][\w@.<>,\[\]*? ]*?\s+)?([A-Za-z_]\w*)'
+                     r' = (.+);$')
+_RX_3 = re.compile(r'^(?:([A-Za-z_@][\w@.,<>\[\]*? ]*?)\s+)?'
+                     r'([A-Za-z_]\w*)(?: = .+)?;$')
+_RX_4 = re.compile(r'^\*\((&?[\w.]+) \+ 0x0\)$')
+_RX_5 = re.compile(r'flag\d+')
+_RX_6 = re.compile(r'(?<![\w.])(?:obj\d+|num\d+|flag\d+|real\d+'
+                     r'|[vst]\d+|s_[0-9a-fA-F]+)(?![\w])')
+_RX_7 = re.compile(r'\bis\b|&&|\|\||(?<![=!<>+\-*/%&|^])(?:<=|>=|==|!=|<|>)(?![=>])')
+_RX_8 = re.compile(r'sub_([0-9a-f]+)')
+_RX_9 = re.compile(r'[A-Za-z_@][\w@.]*')
+_RX_10 = re.compile(r';([\s\x01]*)')
+_RX_11 = re.compile(r'T(?:\d+|[A-Z]\w*)?')
+_RX_12 = re.compile(r'`\d+(?=<|$)')
+_RX_13 = re.compile(r'^(?:ref|out|in)\s+')
+_RX_14 = re.compile(r'\[[,0-9 ]*\]$')
+_RX_15 = re.compile(r'`\d+$')
+_RX_16 = re.compile(r'typeof\([^()]+\)')
+_RX_17 = re.compile(r'new\s+([A-Za-z_@][A-Za-z0-9_@.<>, ]*)'
+            r'\[([^\[\]]*)\]((?:\[[, ]*\])*)')
+_RX_18 = re.compile(r'\(|\bnew\b|\bthrow\b|\+\+|--')
+_RX_19 = re.compile(r'[A-Za-z_@][\w@.,<>\[\]*? ]*')
+_RX_20 = re.compile(r'^([\w.]+) = sub_\w+\(')
+_RX_21 = re.compile(r'^bool\s+[\w.]+\s*(?<![=!<>])=(?![=>])\s*'
+                         r'(.*?);\s*$')
+_RX_22 = re.compile(r'(?<![=!<>])=(?![=>])')
+_RX_23 = re.compile(r'!\s*$')
+_RX_24 = re.compile(r'([\w.]+)\s*([&|]{1,2})\s*$')
+_RX_25 = re.compile(r'\s*([&|]{1,2})\s*([\w.]+)')
+_RX_26 = re.compile(r'\bv(\d+)\b')
+_RX_27 = re.compile(r'obj\d+')
+_RX_28 = re.compile(r'typeof\s*\(')
+_RX_29 = re.compile(r'"[^"]*"')
+_RX_30 = re.compile(r'[A-Za-z_@]\w*')
+_RX_31 = re.compile(r'^(?:(?:}\s*)?else\s+)?if\s*\(')
+_RX_32 = re.compile(r'^\}\s*while\s*\(')
+_RX_33 = re.compile(r'^while\s*\(')
+_RX_34 = re.compile(r'[0-9A-Za-z_.]+')
+_RX_35 = re.compile(r'[A-Za-z_@][\w@.]*\s*<.+>', re.DOTALL)
+_RX_36 = re.compile(r'[A-Za-z0-9_@.<>,\[\]*? ]+')
+_RX_37 = re.compile(r'[A-Z]+(?=[A-Z][a-z]|\d|_|$)|[A-Z]?[a-z]+|\d+')
+_RX_38 = re.compile(r'[^A-Za-z0-9_]')
+_RX_39 = re.compile(r'"(?:[^"\\]|\\.)*"')
+_RX_40 = re.compile(r'@"(?:[^"]|"")*"')
+_RX_41 = re.compile(r'[A-Za-z0-9_@.<>, ]+')
+_RX_42 = re.compile(r'[A-Za-z_]\w*')
+_RX_43 = re.compile(r'^(?:.+?\s+)?([A-Za-z_]\w*) = (.+);$')
+_RX_44 = re.compile(r'==\s*(true|false)\s*$')
+_RX_45 = re.compile(r'!=\s*(true|false)\s*$')
+_RX_46 = re.compile(r'^([\w.]+) == null$')
+_RX_47 = re.compile(r'^-?(?:\d+|0[xX][0-9a-fA-F]+)$')
+_RX_48 = re.compile(r'^(.+?) = ')
+_RX_49 = re.compile(r'[A-Za-z_@][\w.@]*')
+_RX_50 = re.compile(r'new\s')
+_RX_51 = re.compile(r'\.[A-Za-z_@]\w*')
+_RX_52 = re.compile(r';\s*return;([\s\x01]*)')
+_RX_53 = re.compile(r'(?:\.[A-Za-z_@]\w*)+')
+_RX_54 = re.compile(r"(?<![\w.])([A-Za-z_]\w*)\.([A-Za-z_]\w*)\s*\(")
+_RX_55 = re.compile(r'\b[A-Za-z_]\w*\b')
+_RX_56 = re.compile(r'(?!var\b)[A-Za-z_][\w.<>\[\]]*\s+'
+                                      r'(obj\d+|num\d+|real\d+|flag\d+)')
+_RX_57 = re.compile(r'sub_[0-9a-f]+')
+_RX_58 = re.compile(r'[0-9]+')
+_RX_59 = re.compile(r'[\w.\[\]<>]+\s*(?:[+\-*/%&|^]|\?\?)?\s*=')
+_RX_60 = re.compile(r'`\d+')
+_RX_61 = re.compile(r'[A-Za-z_@][\w.@<>\[\], ]*')
+_RX_62 = re.compile(r'^(.*\S)\s+([\w.]+)$')
+
 class _HighLevelMixin:
     def _jumps_into(self, lines, lo, hi) -> bool:
         """Any goto outside [lo, hi) targets a label inside the span."""
@@ -176,7 +250,7 @@ class _HighLevelMixin:
         if s.startswith('!'):
             r = cls._lock_truth(s[1:])
             return None if r is None else (r[0], not r[1])
-        m = re.match(r'^(.*\S)\s*(==|!=)\s*0$', s)
+        m = _RX_1.match(s)
         if m:
             r = cls._lock_truth(m.group(1))
             if r is None:
@@ -402,12 +476,12 @@ class _HighLevelMixin:
         if len(words) < 2:
             return None
         tok = words[-1]
-        if not re.fullmatch(r'[A-Za-z_]\w*', tok) or tok in cls._LOCK_KEYWORDS:
+        if not _RX_42.fullmatch(tok) or tok in cls._LOCK_KEYWORDS:
             return None
         if any(w in cls._LOCK_KEYWORDS for w in words[:-1]):
             return None
         typ = body[:body.rfind(tok)].strip()
-        if not typ or not re.fullmatch(r'[A-Za-z_@][\w@.,<>\[\]*? ]*', typ):
+        if not typ or not _RX_19.fullmatch(typ):
             return None
         return tok
 
@@ -424,11 +498,10 @@ class _HighLevelMixin:
         words = cls._lock_top_words(s[:-1].strip())
         if words and words[0] in cls._LOCK_KEYWORDS:
             return None
-        m = re.match(r'^(?:[A-Za-z_@][\w@.<>,\[\]*? ]*?\s+)?([A-Za-z_]\w*)'
-                     r' = (.+);$', s)
+        m = _RX_2.match(s)
         if m:
             tok, rhs = m.group(1), m.group(2).strip()
-            if re.search(r'\(|\bnew\b|\bthrow\b|\+\+|--', rhs):
+            if _RX_18.search(rhs):
                 return None
             return tok
         return cls._lock_decl_token(s)
@@ -449,8 +522,7 @@ class _HighLevelMixin:
         t = s.strip()
         if not t.endswith(';') or ';' in t[:-1]:
             return False
-        m = re.match(r'^(?:([A-Za-z_@][\w@.,<>\[\]*? ]*?)\s+)?'
-                     r'([A-Za-z_]\w*)(?: = .+)?;$', t)
+        m = _RX_3.match(t)
         if not m or m.group(2) != tok:
             return False
         typ = (m.group(1) or '').strip()
@@ -458,7 +530,7 @@ class _HighLevelMixin:
             return False                    # `tok = rhs;` / `tok;`
         if any(w in cls._LOCK_KEYWORDS for w in cls._lock_top_words(typ)):
             return False
-        return bool(re.fullmatch(r'[A-Za-z_@][\w@.,<>\[\]*? ]*', typ))
+        return bool(_RX_19.fullmatch(typ))
 
     _LOCK_LITERAL_RX = re.compile(
         r'^(?:null|true|false|default|-?0x[0-9a-fA-F]+|-?\d+(?:\.\d+)?'
@@ -512,7 +584,7 @@ class _HighLevelMixin:
         while changed:
             changed = False
             for s in st:
-                m = re.match(r'^(?:.+?\s+)?([A-Za-z_]\w*) = (.+);$', s)
+                m = _RX_43.match(s)
                 if not m or m.group(1) in toks:
                     continue
                 dst, rhs = m.group(1), m.group(2)
@@ -1039,7 +1111,7 @@ class _HighLevelMixin:
 
     @staticmethod
     def _norm_obj(s: str) -> str:
-        return re.sub(r'^\*\((&?[\w.]+) \+ 0x0\)$', r'\1', s.strip())
+        return _RX_4.sub(r'\1', s.strip())
 
     # ------------------------------------------------------------------
     _GUARD_HDR_RX = re.compile(r'^if \(([\w.]+) != null\)$')
@@ -1097,7 +1169,7 @@ class _HighLevelMixin:
         for b in inner[1:]:
             if self._CASTDISP_RX.match(b):
                 continue
-            dm2 = re.match(r'^([\w.]+) = sub_\w+\(', b)
+            dm2 = _RX_20.match(b)
             if dm2:
                 dups.append(dm2.group(1))
                 continue
@@ -1254,19 +1326,17 @@ class _HighLevelMixin:
         o = (other or '').strip()
         if not o:
             return False
-        if re.fullmatch(r'flag\d+', o):
+        if _RX_5.fullmatch(o):
             return True
         ty = getattr(self, '_var_types', {}).get(o)
         if isinstance(ty, tuple) and len(ty) > 1 \
                 and ((ty[1] >> 16) & 0xFF) == 0x02:
             return True
-        if re.search(r'(?<![\w.])(?:obj\d+|num\d+|flag\d+|real\d+'
-                     r'|[vst]\d+|s_[0-9a-fA-F]+)(?![\w])', o):
+        if _RX_6.search(o):
             return False
         for ln in lines:
             s = ln.strip()
-            m = re.match(r'^bool\s+[\w.]+\s*(?<![=!<>])=(?![=>])\s*'
-                         r'(.*?);\s*$', s)
+            m = _RX_21.match(s)
             if m and self._ternary_stripped(m.group(1)) == o:
                 return True
         return False
@@ -1400,8 +1470,7 @@ class _HighLevelMixin:
                     if mm is None:
                         lvs = None
                         break
-                    tm = re.fullmatch(r'(?!var\b)[A-Za-z_][\w.<>\[\]]*\s+'
-                                      r'(obj\d+|num\d+|real\d+|flag\d+)', mm.group(1))
+                    tm = _RX_56.fullmatch(mm.group(1))
                     key = tm.group(1) if tm else mm.group(1)
                     lvs.append((mm.group(1), key, tm is not None))
                 if lvs is not None and lvs[0][1] == lvs[1][1] \
@@ -1437,7 +1506,7 @@ class _HighLevelMixin:
                                 rhs_a = 'true' if sa == '1' else 'false'
                             else:
                                 rhs_b = 'true' if sb == '1' else 'false'
-                            dm = re.match(r'^(.*\S)\s+([\w.]+)$', lv)
+                            dm = _RX_62.match(lv)
                             if dm and dm.group(1) != 'bool':
                                 lv = 'bool %s' % dm.group(2)
                     out.append('%s%s = %s ? %s : %s;' % (
@@ -1480,29 +1549,29 @@ class _HighLevelMixin:
 
     def _bool_cond_proved(self, cond, lines):
         c = self._ternary_stripped(cond)
-        if not c or re.search(r'(?<![=!<>])=(?![=>])', c):
+        if not c or _RX_22.search(c):
             return False
         if c.startswith('!'):
             return True
-        if re.search(r'\bis\b|&&|\|\||(?<![=!<>+\-*/%&|^])(?:<=|>=|==|!=|<|>)(?![=>])', c):
+        if _RX_7.search(c):
             return True
         return self._ternary_arm_is_bool(c, lines)
 
     def _bool_use_ok(self, line, tok, lines):
         for m in re.finditer(r'(?<![\w.])' + re.escape(tok) + r'(?![\w])', line):
             before, after = line[:m.start()], line[m.end():]
-            if re.search(r'!\s*$', before):
+            if _RX_23.search(before):
                 continue
-            if re.search(r'==\s*(true|false)\s*$', after) or re.search(r'!=\s*(true|false)\s*$', after):
+            if _RX_44.search(after) or _RX_45.search(after):
                 continue
-            bm = re.search(r'([\w.]+)\s*([&|]{1,2})\s*$', before)
-            am = re.match(r'\s*([&|]{1,2})\s*([\w.]+)', after)
+            bm = _RX_24.search(before)
+            am = _RX_25.match(after)
             other = None
             if bm:
                 other = bm.group(1)
             elif am:
                 other = am.group(2)
-            if other is not None and (re.fullmatch(r'flag\d+', other) or self._ternary_arm_is_bool(other, lines)):
+            if other is not None and (_RX_5.fullmatch(other) or self._ternary_arm_is_bool(other, lines)):
                 continue
             return False
         return True
@@ -1587,20 +1656,18 @@ class _HighLevelMixin:
                     and lines[i + 3].strip() == '}' \
                     and (i + 4 >= n or lines[i + 4].strip() != 'else'):
                 st = lines[i + 2].strip()
-                if st.startswith(m + '.') and not re.match(
-                        r'[\w.\[\]<>]+\s*(?:[+\-*/%&|^]|\?\?)?\s*=', st[len(m) + 1:]):
+                if st.startswith(m + '.') and not _RX_59.match(st[len(m) + 1:]):
                     out.append(lines[i][:len(lines[i]) - len(lines[i].lstrip())]
                                + st[:len(m)] + '?.' + st[len(m) + 1:])
                     i += 4
                     continue
             # inverted shape: if (x == null) { } else { x.M(); }
-            m2 = re.match(r'^([\w.]+) == null$', s[4:-1].strip()) if s.startswith('if (') and s.endswith(')') else None
+            m2 = _RX_46.match(s[4:-1].strip()) if s.startswith('if (') and s.endswith(')') else None
             if m2 and i + 7 < n and lines[i + 1].strip() == '{' \
                     and lines[i + 2].strip() == '}' and lines[i + 3].strip() == 'else' \
                     and lines[i + 4].strip() == '{' and lines[i + 6].strip() == '}':
                 st = lines[i + 5].strip()
-                if st.startswith(m2.group(1) + '.') and not re.match(
-                        r'[\w.\[\]<>]+\s*(?:[+\-*/%&|^]|\?\?)?\s*=', st[len(m2.group(1)) + 1:]):
+                if st.startswith(m2.group(1) + '.') and not _RX_59.match(st[len(m2.group(1)) + 1:]):
                     out.append(lines[i][:len(lines[i]) - len(lines[i].lstrip())]
                                + st[:len(m2.group(1))] + '?.' + st[len(m2.group(1)) + 1:])
                     i += 7
@@ -1824,7 +1891,7 @@ class _HighLevelMixin:
                        ('%s--' % var) if (op == '-' and step == '1') else \
                        ('%s %s= %s' % (var, op, step))
             decl = ''
-            if init is not None and re.match(r'^-?(?:\d+|0[xX][0-9a-fA-F]+)$', init) \
+            if init is not None and _RX_47.match(init) \
                     and not self._used_outside(lines, i, close, var, init_idx):
                 decl = 'int '
             head = '%s%s' % (decl, ('%s = %s' % (var, init)) if init is not None else '')
@@ -1918,7 +1985,7 @@ class _HighLevelMixin:
             if not m:
                 continue
             tok = m.group(1)
-            ids = set(re.findall(r'[A-Za-z_]\w*', call))
+            ids = set(_RX_42.findall(call))
             ids.add(tok)
             ids.discard('this')
             for k, s2 in window:
@@ -2007,7 +2074,7 @@ class _HighLevelMixin:
             for st in body:
                 s = st.strip()
                 # element writes disqualify (foreach elements are read-only)
-                w = re.match(r'^(.+?) = ', s)
+                w = _RX_48.match(s)
                 if w and idx_rx.search(w.group(1)):
                     ok = False
                     break
@@ -2036,7 +2103,7 @@ class _HighLevelMixin:
         taken = set(self._var_types) | set(getattr(self.L, '_type_hints', {}))
         mx = 0
         for st in lines:
-            for t in re.findall(r'\bv(\d+)\b', st):
+            for t in _RX_26.findall(st):
                 mx = max(mx, int(t))
         n = mx + 1
         while ('v%d' % n) in taken:
@@ -2245,9 +2312,9 @@ class _HighLevelMixin:
         A suffix that names exactly one typedef is the same proof; anything
         ambiguous declines. Cached per binary on the Il2Cpp instance.
         """
-        s = re.sub(r'^(?:ref|out|in)\s+', '', (spelling or '')).strip()
+        s = _RX_13.sub('', spelling or '').strip()
         s = s.split('<')[0].strip()
-        if not s or not re.fullmatch(r'[A-Za-z_@][\w.@]*', s):
+        if not s or not _RX_49.fullmatch(s):
             return None
         idx = getattr(il, '_td_suffix_map', None)
         if idx is None:
@@ -2265,7 +2332,7 @@ class _HighLevelMixin:
                     suf = '.'.join(parts[-k:])
                     # declaration spellings carry no arity backtick
                     # (`List`, not `List`1`): index both spellings
-                    for key in {suf, re.sub(r'`\d+', '', suf)}:
+                    for key in {suf, _RX_60.sub('', suf)}:
                         prev = idx.get(key)
                         if prev is not None and prev != td.index:
                             amb.add(key)
@@ -2358,7 +2425,7 @@ class _HighLevelMixin:
                 if not (0 <= ordn < len(args)):
                     return None
                 spelled = args[ordn]
-                if not spelled or not re.fullmatch(r'[A-Za-z_@][\w.@<>\[\], ]*', spelled):
+                if not spelled or not _RX_61.fullmatch(spelled):
                     return None
                 return spelled
             if te in (0x1d, 0x14):          # arrays are reference types
@@ -2403,7 +2470,7 @@ class _HighLevelMixin:
             if not text:
                 return None
             if '(' in text:
-                if re.match(r'new\s', text):
+                if _RX_50.match(text):
                     return self._alloc_rhs_type(text)
                 return self._call_rhs_type(text, decl, method)
             m = self._COPY_RX.match(text)
@@ -3255,7 +3322,7 @@ class _HighLevelMixin:
             if not m or m.group(1) in self._NOBJ_KW:
                 continue
             ty, nm = m.group(1), m.group(2)
-            if re.fullmatch(r'obj\d+', nm):
+            if _RX_27.fullmatch(nm):
                 if ty == 'object':
                     objdecl.add(nm)
                 else:
@@ -3458,7 +3525,7 @@ class _HighLevelMixin:
             for md in self.L.meta.methods:
                 nm = md.name or ''
                 if nm.startswith('sub_') \
-                        and re.fullmatch(r'sub_[0-9a-f]+', nm):
+                        and _RX_57.fullmatch(nm):
                     out.add(nm[4:])
         except Exception:
             pass
@@ -3480,7 +3547,7 @@ class _HighLevelMixin:
     @classmethod
     def _stub_call_at(cls, masked, pos):
         """Hex VA for a call-name `sub_<hex>` at pos with ident boundaries."""
-        m = re.match(r'sub_([0-9a-f]+)', masked[pos:])
+        m = _RX_8.match(masked[pos:])
         if m is None:
             return None
         if pos > 0 and (masked[pos - 1].isalnum() or masked[pos - 1] in '@_.'):
@@ -3803,7 +3870,7 @@ class _HighLevelMixin:
         t = (text or '').strip()
         if not t:
             return False
-        if re.fullmatch(r'[A-Za-z_@][\w@.]*', t):
+        if _RX_9.fullmatch(t):
             return True
         if masked is not None and cls._fence_typeof_member(
                 (masked or '').strip()):
@@ -3836,7 +3903,7 @@ class _HighLevelMixin:
     def _fence_typeof_end(t):
         """Index of the `)` closing the leading `typeof(`, else None."""
         try:
-            m = re.match(r'typeof\s*\(', t)
+            m = _RX_28.match(t)
             if m is None:
                 return None
             depth = 0
@@ -3883,7 +3950,7 @@ class _HighLevelMixin:
             j = _HighLevelMixin._fence_typeof_end(t)
             if j is None or j + 1 >= len(t):
                 return False
-            return re.fullmatch(r'\.[A-Za-z_@]\w*', t[j + 1:]) is not None
+            return _RX_51.fullmatch(t[j + 1:]) is not None
         except Exception:
             return False
 
@@ -4111,11 +4178,11 @@ class _HighLevelMixin:
         rest_m = masked[span[1] + 1:]
         tail = ''
         is_ret = False
-        mb = re.fullmatch(r';([\s\x01]*)', rest_m)
+        mb = _RX_10.fullmatch(rest_m)
         if mb is not None:
             tail = rest[mb.start(1):]
         elif void_m:
-            mr = re.fullmatch(r';\s*return;([\s\x01]*)', rest_m)
+            mr = _RX_52.fullmatch(rest_m)
             if mr is None:
                 return None
             is_ret = True
@@ -4413,7 +4480,7 @@ class _HighLevelMixin:
                 v = int(s, 16)
             elif s[:2] in ('0b', '0B'):
                 v = int(s, 2)
-            elif re.fullmatch(r'[0-9]+', s):
+            elif _RX_58.fullmatch(s):
                 v = int(s, 10)
             else:
                 return None
@@ -4464,7 +4531,7 @@ class _HighLevelMixin:
             mk = (mtext or '').strip()
             if not t or t.startswith('&') or '\x01' in mk:
                 return None
-            if re.fullmatch(r'"[^"]*"', t):
+            if _RX_29.fullmatch(t):
                 return 'string'
             lit = self._eq_int_literal(t)
             if lit is not None:
@@ -4478,13 +4545,13 @@ class _HighLevelMixin:
                 if self.L.meta.typedefs[td].is_valuetype:
                     return None
                 return il.type_name((td, 0x12 << 16))
-            if re.fullmatch(r'[A-Za-z_@]\w*', t):
+            if _RX_30.fullmatch(t):
                 if t in ('true', 'false', 'null', 'typeof'):
                     return None
                 if t not in declmap:
                     return None
                 return declmap[t].strip() or None
-            m0 = re.match(r'typeof\s*\(', t)
+            m0 = _RX_28.match(t)
             if m0 is not None:
                 j = self._fence_typeof_end(t)
                 if j is None or not t[j + 1:].startswith('.'):
@@ -4496,13 +4563,13 @@ class _HighLevelMixin:
                 tail = t[j + 2:].split('.')
                 static_ok = True
             else:
-                if not re.fullmatch(r'[A-Za-z_@][\w@.]*', t):
+                if not _RX_9.fullmatch(t):
                     return None
                 segs = t.split('.')
                 if len(segs) < 2:
                     return None
                 for sg in segs:
-                    if not re.fullmatch(r'[A-Za-z_@]\w*', sg):
+                    if not _RX_30.fullmatch(sg):
                         return None
                 if segs[0] == 'this':
                     if m is None or getattr(m, 'is_static', False):
@@ -4571,7 +4638,7 @@ class _HighLevelMixin:
             if not t:
                 return None
             mk = (mtext or '').strip()
-            if re.fullmatch(r'[A-Za-z_@][\w@.]*', mk):
+            if _RX_9.fullmatch(mk):
                 return t
             if len(t) >= 2 and t[0] == t[-1] and t[0] in ('"', "'"):
                 return t
@@ -4580,8 +4647,7 @@ class _HighLevelMixin:
             if mk.endswith(')'):
                 return t
             j = _HighLevelMixin._fence_typeof_end(mk)
-            if j is not None and re.fullmatch(
-                    r'(?:\.[A-Za-z_@]\w*)+', mk[j + 1:]):
+            if j is not None and _RX_53.fullmatch(mk[j + 1:]):
                 return t
             return '(' + t + ')'
         except Exception:
@@ -4702,9 +4768,9 @@ class _HighLevelMixin:
         # bare computed-and-dropped statements decline.
         head = s[:start]
         region = None
-        cm = re.match(r'^(?:(?:}\s*)?else\s+)?if\s*\(', head) or \
-            re.match(r'^\}\s*while\s*\(', head) or \
-            re.match(r'^while\s*\(', head)
+        cm = _RX_31.match(head) or \
+            _RX_32.match(head) or \
+            _RX_33.match(head)
         if cm is not None:
             test = self._eq_paren_span(masked, cm.end() - 1)
             if test is None:
@@ -5317,7 +5383,7 @@ class _HighLevelMixin:
             for i, mk in enumerate(masked_all):
                 if i == idxs[0]:
                     continue
-                for rm in re.finditer(r"(?<![\w.])([A-Za-z_]\w*)\.([A-Za-z_]\w*)\s*\(", mk):
+                for rm in _RX_54.finditer(mk):
                     if rm.group(1) == nm:
                         uses.append((i, rm.group(2), rm.end()))
             if len(uses) != 1:
@@ -5474,16 +5540,16 @@ class _HighLevelMixin:
             a = (arg or '').strip()
             if not a or a in ('_', '?'):
                 return False
-            if re.fullmatch(r'[A-Za-z_@]\w*', a):
+            if _RX_30.fullmatch(a):
                 ty = (amap or {}).get(a)
                 if ty is None:
                     return False
-                head = re.split(r'[^A-Za-z0-9_]', ty.strip().split()[0])[-1].lower()
+                head = _RX_38.split(ty.strip().split()[0])[-1].lower()
                 return head in _HighLevelMixin._CONV_NUM_TYPES
             s = a
             if s[:1] in ('+', '-'):
                 s = s[1:].strip()
-            if re.fullmatch(r'[0-9A-Za-z_.]+', s):
+            if _RX_34.fullmatch(s):
                 try:
                     int(s, 0)
                     return True
@@ -5676,9 +5742,9 @@ class _HighLevelMixin:
             return None
         if ty.count('<') != ty.count('>'):
             return None
-        if not re.fullmatch(r'[A-Za-z_@][\w@.]*\s*<.+>', ty, re.DOTALL):
+        if not _RX_35.fullmatch(ty):
             return None
-        ty = re.sub(r'`\d+(?=<|$)', '', ty).strip()
+        ty = _RX_12.sub('', ty).strip()
         return ty or None
 
     @staticmethod
@@ -5826,17 +5892,17 @@ class _HighLevelMixin:
             except Exception:
                 return False
             bshort = base.split('.')[-1].strip()
-            if bshort and re.fullmatch(r'T(?:\d+|[A-Z]\w*)?', bshort):
+            if bshort and _RX_11.fullmatch(bshort):
                 if not args:
                     return True
                 return True
             for a in args:
-                tok = re.sub(r'^(?:ref|out|in)\s+', '', a.strip())
+                tok = _RX_13.sub('', a.strip())
                 while True:
                     if tok.endswith('?') or tok.endswith('*'):
                         tok = tok[:-1].strip()
                         continue
-                    m = re.search(r'\[[,0-9 ]*\]$', tok)
+                    m = _RX_14.search(tok)
                     if m:
                         tok = tok[:m.start()].strip()
                         continue
@@ -5847,7 +5913,7 @@ class _HighLevelMixin:
                     stack.append(tok)
                 else:
                     short = tok.split('.')[-1].strip()
-                    if short and re.fullmatch(r'T(?:\d+|[A-Z]\w*)?', short):
+                    if short and _RX_11.fullmatch(short):
                         return True
         return False
 
@@ -5901,13 +5967,13 @@ class _HighLevelMixin:
         ty = s[:cut].strip()
         if not ty or '<' in ty or '>' in ty:
             return None
-        if not re.fullmatch(r'[A-Za-z_@][\w@.]*', ty):
+        if not _RX_9.fullmatch(ty):
             return None
         # only the last dotted component can be a parameter: qualified
         # names like `TMPro.KerningPair` are closed, never params
         # (fix-98 invariant). A bare T-like target (`new T()`,
         # `new TMP_Character()`) still declines.
-        if re.fullmatch(r'T(?:\d+|[A-Z]\w*)?', ty.split('.')[-1].strip()):
+        if _RX_11.fullmatch(ty.split('.')[-1].strip()):
             return None
         return ty
 
@@ -5937,7 +6003,7 @@ class _HighLevelMixin:
             return None
         if not isinstance(t, tuple) or len(t) != 2 or te not in (0x13, 0x1e):
             return None
-        if not re.fullmatch(r'T(?:\d+|[A-Z]\w*)?', (tn or '').strip()):
+        if not _RX_11.fullmatch((tn or '').strip()):
             return None
         try:
             if self._type_has_var(t) is not True:
@@ -5973,7 +6039,7 @@ class _HighLevelMixin:
             return 'object'
         if tn.startswith('ref '):
             tn = tn[4:]
-        tn = re.sub(r'`\d+(?=<|$)', '', tn)   # List`1<T> -> List<T>
+        tn = _RX_12.sub('', tn)   # List`1<T> -> List<T>
         if not tn or tn == 'void':
             return 'object'
         try:
@@ -6004,19 +6070,19 @@ class _HighLevelMixin:
         whose declaration already says `GameObject`, `System.Type`, `T[]`,
         etc. can be renamed without inventing any new type or value fact.
         """
-        t = re.sub(r'^(?:ref|out|in)\s+', '', (type_text or '').strip())
+        t = _RX_13.sub('', (type_text or '').strip())
         if not t:
             return None
         # Reject statement fragments and exotic spellings this deliberately
         # small cosmetic pass cannot parse.  Ordinary metadata type names,
         # generics, arrays, pointers and nullable suffixes are sufficient.
-        if not re.fullmatch(r'[A-Za-z0-9_@.<>,\[\]*? ]+', t):
+        if not _RX_36.fullmatch(t):
             return None
         t = t.replace('global::', '').strip()
         is_array = False
-        while re.search(r'\[[,0-9 ]*\]$', t):
+        while _RX_14.search(t):
             is_array = True
-            t = re.sub(r'\[[,0-9 ]*\]$', '', t).strip()
+            t = _RX_14.sub('', t).strip()
         pointer_depth = 0
         while t.endswith('*'):
             pointer_depth += 1
@@ -6028,7 +6094,7 @@ class _HighLevelMixin:
             return None
 
         outer = t.split('<', 1)[0].strip()
-        simple = re.sub(r'`\d+$', '', outer.rsplit('.', 1)[-1].lstrip('@'))
+        simple = _RX_15.sub('', outer.rsplit('.', 1)[-1].lstrip('@'))
         simple = simple.strip('_')
         if not simple:
             return None
@@ -6047,9 +6113,7 @@ class _HighLevelMixin:
         }
         stem = special.get(simple)
         if stem is None:
-            words = re.findall(
-                r'[A-Z]+(?=[A-Z][a-z]|\d|_|$)|[A-Z]?[a-z]+|\d+',
-                simple.replace('__', '_'))
+            words = _RX_37.findall(simple.replace('__', '_'))
             if not words:
                 return None
             stem = words[0].lower() + ''.join(
@@ -6058,7 +6122,7 @@ class _HighLevelMixin:
             stem += 'Array'
         if pointer_depth:
             stem += 'Ptr' if pointer_depth == 1 else 'Ptr%d' % pointer_depth
-        stem = re.sub(r'[^A-Za-z0-9_]', '', stem)[:48]
+        stem = _RX_38.sub('', stem)[:48]
         return stem if stem and stem != 'obj' else None
 
     @staticmethod
@@ -6163,21 +6227,19 @@ class _HighLevelMixin:
     def _semantic_explicit_rhs_type(rhs: str) -> Optional[str]:
         """Static reference type carried literally by a small RHS family."""
         r = (rhs or '').strip()
-        if re.fullmatch(r'"(?:[^"\\]|\\.)*"', r) \
-                or re.fullmatch(r'@"(?:[^"]|"")*"', r):
+        if _RX_39.fullmatch(r) \
+                or _RX_40.fullmatch(r):
             return 'string'
-        if re.fullmatch(r'typeof\([^()]+\)', r):
+        if _RX_16.fullmatch(r):
             return 'System.Type'
         # `new T[n,m][]` has the static type `T[,][]`.  Array creation is
         # always a reference type, unlike `new T()` where T could be a
         # value type and changing an object local could change boxing.
-        match = re.fullmatch(
-            r'new\s+([A-Za-z_@][A-Za-z0-9_@.<>, ]*)'
-            r'\[([^\[\]]*)\]((?:\[[, ]*\])*)', r)
+        match = _RX_17.fullmatch(r)
         if match:
             base, dims, tail = match.groups()
             base = base.strip()
-            if re.fullmatch(r'[A-Za-z0-9_@.<>, ]+', base):
+            if _RX_41.fullmatch(base):
                 if '<' in dims or '>' in dims:
                     return None
                 rank = '[' + (',' * (len(_split_top(dims)) - 1)) + ']'
@@ -6266,7 +6328,7 @@ class _HighLevelMixin:
         in_comment = False
         for line in lines:
             code, in_comment = self._replace_semantic_names(line, {}, in_comment)
-            reserved.update(re.findall(r'\b[A-Za-z_]\w*\b', code))
+            reserved.update(_RX_55.findall(code))
         if method is not None:
             try:
                 reserved.update(safe_ident(p.name)

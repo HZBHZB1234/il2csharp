@@ -9,6 +9,17 @@ from il2cpp.names import safe_ident
 from il2cpp.expr import unwrap_accessor_markers
 import collections
 
+# Inline `re.<fn>("literal", ...)` calls hoisted to compiled patterns:
+# `re` caches 512 patterns, and a lift feeds it 300+ distinct literals,
+# so the cache thrashed (re._compile: 17.2 s / 433 k calls / 21 k real
+# compilations over 250 lifted methods). `re.sub(p, r, s, c, f)` IS
+# `_compile(p, f).sub(r, s, c)`, so these are the same calls.
+_RX_1 = re.compile(r'/\*.*?\*/')
+_RX_2 = re.compile(r'`\d+(?=<|$)')
+_RX_3 = re.compile(r'^\s*switch\b')
+_RX_4 = re.compile(r'^\s*(?!return\b|throw\b|goto\b)[\w.<>\[\]]+ __ret( =|;)')
+_RX_5 = re.compile(r'^L_[0-9a-fA-F]+:$')
+
 class _BuildMixin:
     def __init__(self, lifter: Lifter):
         self.L = lifter
@@ -436,7 +447,7 @@ class _BuildMixin:
             return lines
         # an existing declaration (never `return __ret;`, which the
         # first spelling of this guard mistook for one)
-        if any(re.match(r'^\s*(?!return\b|throw\b|goto\b)[\w.<>\[\]]+ __ret( =|;)', ln)
+        if any(_RX_4.match(ln)
                for ln in lines):
             return lines
         try:
@@ -444,7 +455,7 @@ class _BuildMixin:
             tn = self.L.il.type_name(rt)
         except Exception:
             return lines
-        tn = re.sub(r'`\d+(?=<|$)', '', tn or '')
+        tn = _RX_2.sub('', tn or '')
         if not tn or tn == 'void':
             return lines
         ind = ''
@@ -489,7 +500,7 @@ class _BuildMixin:
         # match labels by the exact `L_x:` spelling and would starve
         # on a `;`-suffixed label.
         for _i in range(len(out)):
-            if not re.match(r'^L_[0-9a-fA-F]+:$', out[_i].strip()):
+            if not _RX_5.match(out[_i].strip()):
                 continue
             _j = _i + 1
             # fix arm64scaf: // comment lines are transparent here too --
@@ -890,7 +901,7 @@ def _hoist_code(ln):
     k = s.find('//')
     if k >= 0:
         s = s[:k]
-    return re.sub(r'/\*.*?\*/', '', s)
+    return _RX_1.sub('', s)
 
 
 def hoist_escaping_locals(lines, params=()):
@@ -978,7 +989,7 @@ def hoist_escaping_locals(lines, params=()):
         # a switch block has no statement position before its first case
         # label; the declaration goes to the enclosing block instead
         while tgt != 0 and head_line[tgt] >= 0 and \
-                re.match(r'^\s*switch\b', lines[head_line[tgt]]):
+                _RX_3.match(lines[head_line[tgt]]):
             tgt = parent[tgt]
         plan[nm] = (tgt, tys.pop(), ds)
     if not plan:

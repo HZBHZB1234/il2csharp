@@ -1,5 +1,13 @@
 from il2cpp.prelude import *  # noqa: F401,F403
 
+# Inline `re.<fn>("literal", ...)` calls hoisted to compiled patterns:
+# `re` caches 512 patterns, and a lift feeds it 300+ distinct literals,
+# so the cache thrashed (re._compile: 17.2 s / 433 k calls / 21 k real
+# compilations over 250 lifted methods). `re.sub(p, r, s, c, f)` IS
+# `_compile(p, f).sub(r, s, c)`, so these are the same calls.
+_RX_1 = re.compile(r'^(if|while) \((.*)\)(;?)$')
+_RX_2 = re.compile(r'^\} while \((.*)\);$')
+
 
 class _LateDecompiler:
     """Late-bound stand-in for il2cpp.dec.Decompiler.
@@ -68,7 +76,7 @@ def _top_level_logic_op(text):
 
 
 def _fix_cond_line(line, dec):
-    m = re.match(r'^(if|while) \((.*)\)(;?)$', line)
+    m = _RX_1.match(line)
     # fix 165: the double-negation arm must see a condition that IS one
     # `!(!X)` group. `group(2)` is greedy, so a leading `!(!` also matched
     # when more of the expression followed -- `!(!flag5 ? 1 : 0) | flag1`
@@ -95,7 +103,7 @@ def _fix_cond_line(line, dec):
         return '%s (%s)%s' % (m.group(1), dec._simplify_cond(m.group(2)), m.group(3))
     if m:
         return '%s (%s)%s' % (m.group(1), m.group(2), m.group(3))
-    m2 = re.match(r'^\} while \((.*)\);$', line)
+    m2 = _RX_2.match(line)
     if m2:
         return '} while (%s);' % m2.group(2)
     return line

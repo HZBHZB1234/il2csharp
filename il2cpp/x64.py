@@ -1,6 +1,13 @@
 from il2cpp.prelude import *  # noqa: F401,F403
 from il2cpp.text import _int_lit
 
+# Inline `re.<fn>("literal", ...)` calls hoisted to compiled patterns:
+# `re` caches 512 patterns, and a lift feeds it 300+ distinct literals,
+# so the cache thrashed (re._compile: 17.2 s / 433 k calls / 21 k real
+# compilations over 250 lifted methods). `re.sub(p, r, s, c, f)` IS
+# `_compile(p, f).sub(r, s, c)`, so these are the same calls.
+_RX_1 = re.compile(r'-?\d+')
+
 GPRS = ['RAX', 'RCX', 'RDX', 'RBX', 'RSP', 'RBP', 'RSI', 'RDI',
         'R8', 'R9', 'R10', 'R11', 'R12', 'R13', 'R14', 'R15']
 GPR_ALIAS = {
@@ -96,7 +103,7 @@ def narrow_unsigned_cmp(width, mnemonic, lhs, rhs):
         text, ty = value.text, value.ty
         if not text or text in ('?', 'unknown'):
             return None
-        literal = bool(re.fullmatch(r'-?\d+', text))
+        literal = bool(_RX_1.fullmatch(text))
         if not literal and not (isinstance(ty, tuple) and len(ty) == 2
                 and not (ty[1] >> 29) & 1
                 and 3 <= (ty[1] >> 16) & 0xff <= 11):

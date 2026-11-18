@@ -18,6 +18,13 @@ from il2cpp.names import safe_ident
 from il2cpp.metadata import TypeDef, MethodDef, FieldDef, ParamDef, ImageDef
 from il2cpp.runtime.types import _SYNTH_NEXT_VA
 
+# Inline `re.<fn>("literal", ...)` calls hoisted to compiled patterns:
+# `re` caches 512 patterns, and a lift feeds it 300+ distinct literals,
+# so the cache thrashed (re._compile: 17.2 s / 433 k calls / 21 k real
+# compilations over 250 lifted methods). `re.sub(p, r, s, c, f)` IS
+# `_compile(p, f).sub(r, s, c)`, so these are the same calls.
+_RX_1 = re.compile(r'\w+')
+
 
 class ArenaDeclined(ValueError):
     pass
@@ -249,10 +256,10 @@ def _marker_reservations(metadata, baseline):
     data = backing[offset:offset + size]
     if data and not data.endswith(b'\0'):
         raise ArenaDeclined('unterminated metadata name table')
-    reserved = set(re.findall(r'\w+', '\n'.join(baseline)))
+    reserved = set(_RX_1.findall('\n'.join(baseline)))
     for raw in data.split(b'\0'):
         name = safe_ident(raw.decode('utf-8', 'replace'))
-        reserved.update(re.findall(r'\w+', name))
+        reserved.update(_RX_1.findall(name))
     return reserved
 
 

@@ -1,5 +1,17 @@
 from il2cpp.prelude import *  # noqa: F401,F403
 
+# Inline `re.<fn>("literal", ...)` calls hoisted to compiled patterns:
+# `re` caches 512 patterns, and a lift feeds it 300+ distinct literals,
+# so the cache thrashed (re._compile: 17.2 s / 433 k calls / 21 k real
+# compilations over 250 lifted methods). `re.sub(p, r, s, c, f)` IS
+# `_compile(p, f).sub(r, s, c)`, so these are the same calls.
+_RX_1 = re.compile(r'^(?:Register\.)?(R(?:AX|CX|DX|BX|SP|BP|SI|DI|1?[0-9]))[DWB]?$')
+_RX_2 = re.compile(r'^(?:Register\.)?(XMM\d+)')
+_RX_3 = re.compile(r'^(.*)(\[[^\[\]]*\])$', re.S)
+_RX_4 = re.compile(r'\s+')
+_RX_5 = re.compile(r'(?<![\w.])\d+(?![\w.])')
+_RX_6 = re.compile(r'\(\(([A-Za-z_][\w$]*)\*\)')
+
 
 # ---- literal/comment NUL mask (shared by textpass + highlevel) -----------
 # One precompiled regex scans a rendered line left-to-right, exactly as the
@@ -99,11 +111,11 @@ def reg_name(r) -> str:
     txt = str(r)
     if txt.endswith('.NONE') or txt == 'Register.NONE' or txt == '0':
         return '?'
-    m = re.match(r'^(?:Register\.)?(R(?:AX|CX|DX|BX|SP|BP|SI|DI|1?[0-9]))[DWB]?$', txt)
+    m = _RX_1.match(txt)
     if m:
         f = m.group(1)
         return 'R' + f if not f[0].isdigit() else f
-    m2 = re.match(r'^(?:Register\.)?(XMM\d+)', txt)
+    m2 = _RX_2.match(txt)
     if m2:
         return m2.group(1)
     return txt.split('.')[-1]
@@ -562,7 +574,7 @@ def _deref_spans_all(s):
     rest = s[1:]
     if _paren_spans_all(rest):
         return True
-    m = re.match(r'^(.*)(\[[^\[\]]*\])$', rest, re.S)
+    m = _RX_3.match(rest)
     return bool(m) and _paren_spans_all(m.group(1))
 
 
@@ -586,7 +598,7 @@ def _canon_wide_cast(s):
     while i < n:
         m = None
         if s.startswith('((', i):
-            m = re.match(r'\(\(([A-Za-z_][\w$]*)\*\)', s[i:])
+            m = _RX_6.match(s[i:])
             if m is not None and m.group(1) not in _WIDE_TWIN_CASTS:
                 m = None
         if m is not None:
@@ -620,7 +632,7 @@ def _norm_twin(s):
     32) = x;` (lea/add-chain address) -- same target, two spellings."""
     if not s:
         return s
-    s = re.sub(r'\s+', '', s)
+    s = _RX_4.sub('', s)
     s = _canon_wide_cast(s)
 
     def hexlit(m):
@@ -628,7 +640,7 @@ def _norm_twin(s):
         v = int(s, 0)
         return '%#x' % v if v > 9 else str(v)
 
-    return re.sub(r'(?<![\w.])\d+(?![\w.])', hexlit, s)
+    return _RX_5.sub(hexlit, s)
 
 
 def _outer_parens(t):

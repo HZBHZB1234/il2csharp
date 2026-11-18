@@ -1,6 +1,16 @@
 from il2cpp.prelude import *  # noqa: F401,F403
 from il2cpp.cfg import LBL
 
+# Inline `re.<fn>("literal", ...)` calls hoisted to compiled patterns:
+# `re` caches 512 patterns, and a lift feeds it 300+ distinct literals,
+# so the cache thrashed (re._compile: 17.2 s / 433 k calls / 21 k real
+# compilations over 250 lifted methods). `re.sub(p, r, s, c, f)` IS
+# `_compile(p, f).sub(r, s, c)`, so these are the same calls.
+_RX_1 = re.compile(r'^(.+?)\s+([A-Za-z_@]\w*)$')
+_RX_2 = re.compile(r'[A-Za-z_@][\w@.<>,\[\]*? ]+')
+_RX_3 = re.compile(r'^\s*[A-Za-z_@][\w@.<>,\[\]*? ]+\s+[A-Za-z_@]\w*\s*;$')
+_RX_4 = re.compile(r'goto (L_[0-9a-f]+);')
+
 class _StructureMixin:
     def _structure(self, blocks, bmap, m) -> List[str]:
         # reachable blocks only (dead chunks after ret/jmp poison dominators);
@@ -41,7 +51,7 @@ class _StructureMixin:
                 if st.startswith(LBL) and st.endswith(':'):
                     have.add(st[len(LBL):-1])
                 elif 'goto L_' in st:
-                    want.update(re.findall(r'goto (L_[0-9a-f]+);', st))
+                    want.update(_RX_4.findall(st))
             todo = []
             for lab in sorted(want - have):
                 bid = self.ip2bid.get(int(lab[2:], 16), -1)
@@ -278,12 +288,12 @@ class _StructureMixin:
             rhs = rhs[:-1].strip()
         if not rhs:
             return None
-        m = re.match(r'^(.+?)\s+([A-Za-z_@]\w*)$', lhs)
+        m = _RX_1.match(lhs)
         if not m:
             return None
         typ = m.group(1)
         if typ == 'var' \
-                or not re.fullmatch(r'[A-Za-z_@][\w@.<>,\[\]*? ]+', typ):
+                or not _RX_2.fullmatch(typ):
             return None
         return typ, m.group(2), rhs
 
@@ -394,9 +404,7 @@ class _StructureMixin:
         n = len(lines)
         found = []
         for q in range(n):
-            prior_decl = (q > 0 and re.match(
-                r'^\s*[A-Za-z_@][\w@.<>,\[\]*? ]+\s+[A-Za-z_@]\w*\s*;$',
-                lines[q - 1]))
+            prior_decl = (q > 0 and _RX_3.match(lines[q - 1]))
             hit = self._phi_decl_match(lines, q, _round > 0 and prior_decl)
             if hit is not None:
                 found.append((q, hit))

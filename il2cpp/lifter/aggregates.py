@@ -5,6 +5,13 @@ from il2cpp.csharp import FA_STATIC, FA_INITONLY, FA_LITERAL, field_attrs
 from il2cpp.text import sdisp, reg_name, _int_lit
 from il2cpp.names import CSHARP_KEYWORDS, repr_f32, repr_f64
 
+# Inline `re.<fn>("literal", ...)` calls hoisted to compiled patterns:
+# `re` caches 512 patterns, and a lift feeds it 300+ distinct literals,
+# so the cache thrashed (re._compile: 17.2 s / 433 k calls / 21 k real
+# compilations over 250 lifted methods). `re.sub(p, r, s, c, f)` IS
+# `_compile(p, f).sub(r, s, c)`, so these are the same calls.
+_RX_1 = re.compile(r'@?[A-Za-z_]\w*|[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?[fF]')
+
 
 _COLOR_NAMES = {
     (1.0, 0.0, 0.0, 1.0): 'UnityEngine.Color.red',
@@ -565,10 +572,7 @@ class _AggregatesMixin:
                   and not (value.ty[1] >> 29) & 1)
         text = value.text or ''
         atom = scalar and text not in CSHARP_KEYWORDS \
-            and text not in ('unknown', '_') and re.fullmatch(
-            r'@?[A-Za-z_]\w*|[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?[fF]',
-            text,
-        ) is not None
+            and text not in ('unknown', '_') and _RX_1.fullmatch(text) is not None
         if snapshot is None and atom:
             snapshot = value
         parts = getattr(value, '_parts', None)

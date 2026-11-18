@@ -3,6 +3,13 @@ from il2cpp.prelude import *  # noqa: F401,F403
 from il2cpp.lifter.abi import is_win64_pe
 from il2cpp.runtime.meta import IMM_OPS
 
+# Inline `re.<fn>("literal", ...)` calls hoisted to compiled patterns:
+# `re` caches 512 patterns, and a lift feeds it 300+ distinct literals,
+# so the cache thrashed (re._compile: 17.2 s / 433 k calls / 21 k real
+# compilations over 250 lifted methods). `re.sub(p, r, s, c, f)` IS
+# `_compile(p, f).sub(r, s, c)`, so these are the same calls.
+_RX_1 = re.compile(r's_[0-9a-f]+')
+
 
 def _plain_method(il, call):
     if call.mnemonic != Mnemonic.CALL or call.op_count != 1 \
@@ -143,7 +150,7 @@ def recover_stack_references(lift, method, rty, args):
             offset = 0x20 + 8 * (pos - 4)
             name = lift.stack_map.get(lift.rsp_delta + offset)
             expr = lift.stack_values.get(name)
-            if not name or not re.fullmatch(r's_[0-9a-f]+', name) or args[pos] != name \
+            if not name or not _RX_1.fullmatch(name) or args[pos] != name \
                     or expr is None or expr._unk or expr.kind != 'obj' or expr.ty != pt:
                 continue
             if _reference_home_origin(il, block, call, offset, pt):

@@ -1,6 +1,36 @@
 from il2cpp.prelude import *  # noqa: F401,F403
 from il2cpp.cfg import _LIT_RX, _in_string
 
+# Inline `re.<fn>("literal", ...)` calls hoisted to compiled patterns:
+# `re` caches 512 patterns, and a lift feeds it 300+ distinct literals,
+# so the cache thrashed (re._compile: 17.2 s / 433 k calls / 21 k real
+# compilations over 250 lifted methods). `re.sub(p, r, s, c, f)` IS
+# `_compile(p, f).sub(r, s, c)`, so these are the same calls.
+_RX_1 = re.compile(r'^([A-Za-z_]\w*) = (.+);$')
+_RX_2 = re.compile(r'^(?:[\w.<>\[\],? ]+ )?([A-Za-z_]\w*) = (.+);$')
+_RX_3 = re.compile(r'^\s*(?:[A-Za-z_][\w.]*\s+)?(\w+) = (typeof\([^)]*\));')
+_RX_4 = re.compile(r'^(\s*)(if|while) \((.*)\)\s*$')
+_RX_5 = re.compile(r'^(\s*)return (.*);\s*$')
+_RX_6 = re.compile(r'("[^"\\]*(?:\\.[^"\\]*)*")')
+_RX_7 = re.compile(r'\b(flag\d+) = \(([^?]+?) \? 1 : 0\);$')
+_RX_8 = re.compile(r'\bbool (flag\d+) = \(([^?]+?) \? 1 : 0\);$')
+_RX_9 = re.compile(r'\bbool (flag\d+) = ([^?]+?) \? 1 : 0;$')
+_RX_10 = re.compile(r'\b(flag\d+) = ([^?]+?) \? 1 : 0;$')
+_RX_11 = re.compile(r'\b(flag\d+) = 0;$')
+_RX_12 = re.compile(r'\bbool (flag\d+) = 0;$')
+_RX_13 = re.compile(r'\b(flag\d+) = 1;$')
+_RX_14 = re.compile(r'\bbool (flag\d+) = 1;$')
+_RX_15 = re.compile(r'\b(flag\d+) != 0\b')
+_RX_16 = re.compile(r'\b(flag\d+) == 0\b')
+_RX_17 = re.compile(r'(?<![\w.>)\]])\(([\w.]+)\)\.')
+_RX_18 = re.compile(r'^return \(([^?]+?) \? 1 : 0\);$')
+_RX_19 = re.compile(r'^([A-Za-z_]\w*)\s*=\s*(.+);$')
+_RX_20 = re.compile(r'^[A-Za-z_]\w*$')
+_RX_21 = re.compile(r'\*\(((?:obj|num|flag|real)\d+) \+')
+_RX_22 = re.compile(r'[<>!=]')
+_RX_23 = re.compile(r'flag\d+')
+_RX_24 = re.compile(r'([A-Za-z_]\w*)\s*$')
+
 
 class _LateDecompiler:
     """Late-bound stand-in for il2cpp.dec.Decompiler.
@@ -48,7 +78,7 @@ class _SugarMixin:
             m = self._GETCLASS_RX.match(s)
             if m:
                 link[m.group(1)] = m.group(2)
-            m = re.match(r'^\s*(?:[A-Za-z_][\w.]*\s+)?(\w+) = (typeof\([^)]*\));', s)
+            m = _RX_3.match(s)
             if m:
                 tlink[m.group(1)] = m.group(2)[7:-1]
 
@@ -81,12 +111,12 @@ class _SugarMixin:
             if '.typeHierarchyDepth' not in s and '.typeHierarchy ' not in s:
                 out.append(s)
                 continue
-            m = re.match(r'^(\s*)(if|while) \((.*)\)\s*$', s)
+            m = _RX_4.match(s)
             if m:
                 out.append('%s%s (%s)' % (m.group(1), m.group(2),
                                           rw_cond(m.group(3))))
                 continue
-            m = re.match(r'^(\s*)return (.*);\s*$', s)
+            m = _RX_5.match(s)
             if m and ('typeHierarchy' in m.group(2)):
                 out.append('%sreturn %s;' % (m.group(1), rw_cond(m.group(2))))
                 continue
@@ -241,7 +271,7 @@ class _SugarMixin:
                         if before and before in '=+-*/%&|^!~?:,([{;':
                             pass
                         elif before.isspace():
-                            wm = re.search(r'([A-Za-z_]\w*)\s*$', blank[:open_idx])
+                            wm = _RX_24.search(blank[:open_idx])
                             if wm and wm.group(1) in Decompiler._BZEXT_KW:
                                 reject = True
                         elif before != '':
@@ -270,7 +300,7 @@ class _SugarMixin:
           raw -- the named form would fold the wrong offset."""
         out = []
         for s in lines:
-            parts = re.split(r'("[^"\\]*(?:\\.[^"\\]*)*")', s)
+            parts = _RX_6.split(s)
             for k in range(0, len(parts), 2):
                 parts[k] = self._fold_static_addrs(parts[k])
                 parts[k] = self._BK_RX.sub(r'\1', parts[k])
@@ -284,7 +314,7 @@ class _SugarMixin:
                 # stripping it glued callee to argument
                 # (`Find<T>true.Length`). Rendered binary operators
                 # are space-separated, so `>(` is never `a > (b)`.
-                parts[k] = re.sub(r'(?<![\w.>)\]])\(([\w.]+)\)\.', r'\1.', parts[k])
+                parts[k] = _RX_17.sub(r'\1.', parts[k])
             out.append(''.join(parts))
         return out
 
@@ -428,7 +458,7 @@ class _SugarMixin:
                         continue
                     ttn = next(iter(tds0))
                 else:
-                    m3 = re.match(r'^([A-Za-z_]\w*)\s*=\s*(.+);$', mm)
+                    m3 = _RX_19.match(mm)
                     if not m3:
                         continue
                     t, rhs = m3.group(1), m3.group(2).strip()
@@ -721,7 +751,7 @@ class _SugarMixin:
                 # A single unresolvable identifier can only be a TYPE
                 # PARAMETER (`typeof(T)`), and C# has no static access through
                 # one -- so the receiver cannot be a field.
-                return bool(re.match(r'^[A-Za-z_]\w*$', ty))
+                return bool(_RX_20.match(ty))
         il = L.il
         for t in cands:
             try:
@@ -880,7 +910,7 @@ class _SugarMixin:
                 return None
             then = eff
         stmt = then[0].strip()
-        m = re.match(r'^([A-Za-z_]\w*) = (.+);$', stmt)
+        m = _RX_1.match(stmt)
         if m is None:
             return None
         var, val = m.group(1), m.group(2)
@@ -889,7 +919,7 @@ class _SugarMixin:
         if not out:
             return None
         prev = out[-1].strip()
-        pm = re.match(r'^(?:[\w.<>\[\],? ]+ )?([A-Za-z_]\w*) = (.+);$', prev)
+        pm = _RX_2.match(prev)
         if pm is None or pm.group(1) != var or pm.group(2) != val:
             return None
         return close + 1
@@ -914,7 +944,7 @@ class _SugarMixin:
             tok = None
             if m or m2:
                 if lhs.startswith('*'):
-                    tm = re.match(r'\*\(((?:obj|num|flag|real)\d+) \+', lhs)
+                    tm = _RX_21.match(lhs)
                     tok = tm.group(1) if tm else None
                 else:
                     tok = lhs[: -len('.initialized')]
@@ -982,8 +1012,8 @@ class _SugarMixin:
             if ret_is_bool:
                 if s in ('return 0;', 'return 1;'):
                     s = 'return true;' if s == 'return 1;' else 'return false;'
-                m = re.match(r'^return \(([^?]+?) \? 1 : 0\);$', s)
-                if m and (re.search(r'[<>!=]', m.group(1)) or re.fullmatch(r'flag\d+', m.group(1).strip())):
+                m = _RX_18.match(s)
+                if m and (_RX_22.search(m.group(1)) or _RX_23.fullmatch(m.group(1).strip())):
                     s = 'return %s;' % m.group(1)
             # flagN locals are bool by construction: `cond ? 1 : 0` renders
             # of a setcc fold back to the bare condition. The condition must
@@ -999,17 +1029,17 @@ class _SugarMixin:
             # ones below: a lazy (.+?) spans a `&`-joined pair of
             # ternaries (`(A ? 1 : 0) & (B ? 1 : 0)`), dropping the outer
             # parens asymmetrically into unparseable text (101899 etc.).
-            s = re.sub(r'\b(flag\d+) = \(([^?]+?) \? 1 : 0\);$', r'\1 = \2;', s)
-            s = re.sub(r'\bbool (flag\d+) = \(([^?]+?) \? 1 : 0\);$', r'bool \1 = \2;', s)
-            s = re.sub(r'\bbool (flag\d+) = ([^?]+?) \? 1 : 0;$', r'bool \1 = \2;', s)
-            s = re.sub(r'\b(flag\d+) = ([^?]+?) \? 1 : 0;$', r'\1 = \2;', s)
-            s = re.sub(r'\bbool (flag\d+) = ([^?]+?) \? 1 : 0;$', r'bool \1 = \2;', s)
-            s = re.sub(r'\b(flag\d+) = 0;$', r'\1 = false;', s)
-            s = re.sub(r'\bbool (flag\d+) = 0;$', r'bool \1 = false;', s)
-            s = re.sub(r'\b(flag\d+) = 1;$', r'\1 = true;', s)
-            s = re.sub(r'\bbool (flag\d+) = 1;$', r'bool \1 = true;', s)
-            s = re.sub(r'\b(flag\d+) != 0\b', r'\1', s)
-            s = re.sub(r'\b(flag\d+) == 0\b', r'!\1', s)
+            s = _RX_7.sub(r'\1 = \2;', s)
+            s = _RX_8.sub(r'bool \1 = \2;', s)
+            s = _RX_9.sub(r'bool \1 = \2;', s)
+            s = _RX_10.sub(r'\1 = \2;', s)
+            s = _RX_9.sub(r'bool \1 = \2;', s)
+            s = _RX_11.sub(r'\1 = false;', s)
+            s = _RX_12.sub(r'bool \1 = false;', s)
+            s = _RX_13.sub(r'\1 = true;', s)
+            s = _RX_14.sub(r'bool \1 = true;', s)
+            s = _RX_15.sub(r'\1', s)
+            s = _RX_16.sub(r'!\1', s)
             out.append(s)
         return out
 

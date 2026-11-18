@@ -1,6 +1,16 @@
 from il2cpp.prelude import *  # noqa: F401,F403
 from il2cpp.names import safe_ident, sanitize
 
+# Inline `re.<fn>("literal", ...)` calls hoisted to compiled patterns:
+# `re` caches 512 patterns, and a lift feeds it 300+ distinct literals,
+# so the cache thrashed (re._compile: 17.2 s / 433 k calls / 21 k real
+# compilations over 250 lifted methods). `re.sub(p, r, s, c, f)` IS
+# `_compile(p, f).sub(r, s, c)`, so these are the same calls.
+_RX_1 = re.compile(r'[<>\[\],*]')
+_RX_2 = re.compile(r"_\d+$")
+_RX_3 = re.compile(r'<(.+)>k__BackingField')
+_RX_4 = re.compile(r'[^A-Za-z0-9_]')
+
 MEMBER_VIS = {0: '', 1: 'private ', 2: 'private protected ', 3: 'internal ',
               4: 'protected ', 5: 'protected internal ', 6: 'public ',
               7: 'public '}
@@ -209,14 +219,14 @@ def source_field_name(il, fi):
                     occupied.add(safe_ident(sanitize(meta.typedefs[ni].name)))
             for i in fields:
                 raw = meta.fields[i].name
-                backing = re.fullmatch(r'<(.+)>k__BackingField', raw)
+                backing = _RX_3.fullmatch(raw)
                 member = backing.group(1) if backing else raw
                 if member not in members:
                     continue
                 # Explicit-interface members carry dots (A.B.C.name) no field
                 # identifier can spell; flatten every non-word char so storage
                 # stays one token the backing-field fold matches.
-                stem = '__field_' + safe_ident(re.sub(r'[^A-Za-z0-9_]', '_', member))
+                stem = '__field_' + safe_ident(_RX_4.sub('_', member))
                 name = stem
                 suffix = 2
                 while name in occupied:
@@ -272,7 +282,7 @@ def auto_property_maps(il):
                     raw = meta.fields[fi].name or ''
                 except Exception:
                     continue
-                m = re.fullmatch(r'<(.+)>k__BackingField', raw)
+                m = _RX_3.fullmatch(raw)
                 if not m or m.group(1) not in props:
                     continue
                 by_field[fi] = m.group(1)
@@ -318,7 +328,7 @@ class UsingTracker:
         name = dotted.strip()
         if '.' not in name:
             return
-        for chunk in re.split(r'[<>\[\],*]', name):
+        for chunk in _RX_1.split(name):
             chunk = chunk.strip()
             if '.' not in chunk:
                 continue
@@ -352,7 +362,7 @@ def _visible_ns(ns, file_ns, uses):
 
 
 def _ambiguous_head(head, file_ns, uses, short_to_ns, ns_finals):
-    for key in (head, re.sub(r"_\d+$", "", head)):
+    for key in (head, _RX_2.sub("", head)):
         nss = set(short_to_ns.get(key, ()))
         # Global-namespace typedefs never win against using-imported names
         # (the probe's ambiguity census never shows them); counting them

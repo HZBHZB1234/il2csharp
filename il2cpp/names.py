@@ -1,11 +1,19 @@
 from il2cpp.prelude import *  # noqa: F401,F403
 
+# Inline `re.<fn>("literal", ...)` calls hoisted to compiled patterns:
+# `re` caches 512 patterns, and a lift feeds it 300+ distinct literals,
+# so the cache thrashed (re._compile: 17.2 s / 433 k calls / 21 k real
+# compilations over 250 lifted methods). `re.sub(p, r, s, c, f)` IS
+# `_compile(p, f).sub(r, s, c)`, so these are the same calls.
+_RX_1 = re.compile(r'[^A-Za-z0-9_.<>-]')
+_RX_2 = re.compile(r'^\d')
+
 def sanitize(n: str) -> str:
     if not n:
         return '_'
     n = n.replace('`', '_').replace('-', '_')
-    n = re.sub(r'[^A-Za-z0-9_.<>-]', '_', n)
-    if re.match(r'^\d', n):
+    n = _RX_1.sub('_', n)
+    if _RX_2.match(n):
         return '_' + n
     return n
 

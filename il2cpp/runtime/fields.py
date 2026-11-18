@@ -29,6 +29,13 @@ def _storage_name(il, fi):
     return name
 from il2cpp.runtime.meta import meta_lit_repr
 
+# Inline `re.<fn>("literal", ...)` calls hoisted to compiled patterns:
+# `re` caches 512 patterns, and a lift feeds it 300+ distinct literals,
+# so the cache thrashed (re._compile: 17.2 s / 433 k calls / 21 k real
+# compilations over 250 lifted methods). `re.sub(p, r, s, c, f)` IS
+# `_compile(p, f).sub(r, s, c)`, so these are the same calls.
+_RX_1 = re.compile(r'`(\d+)')
+
 class _FieldsMixin:
     def decode_slot(self, slot_va) -> Optional[dict]:
         """Decode a lazy metadata usage slot; returns annotation dict."""
@@ -636,7 +643,7 @@ class _FieldsMixin:
         not an array, and a byref is not a value.
         """
         t = (text or '').replace('/', '.').replace(' ', '')
-        t = re.sub(r'`(\d+)', r'_\1', t)
+        t = _RX_1.sub(r'_\1', t)
         for cli, kw in self._ICALL_PRIM.items():
             t = re.sub(r'(?<![\w.])' + re.escape(cli) + r'(?!\w)', kw, t)
         if byref and not t.endswith('&'):

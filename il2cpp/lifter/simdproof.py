@@ -4,6 +4,13 @@ import re
 from il2cpp.prelude import *  # noqa: F401,F403
 from il2cpp.text import reg_name, sdisp
 
+# Inline `re.<fn>("literal", ...)` calls hoisted to compiled patterns:
+# `re` caches 512 patterns, and a lift feeds it 300+ distinct literals,
+# so the cache thrashed (re._compile: 17.2 s / 433 k calls / 21 k real
+# compilations over 250 lifted methods). `re.sub(p, r, s, c, f)` IS
+# `_compile(p, f).sub(r, s, c)`, so these are the same calls.
+_RX_1 = re.compile(r'@?[A-Za-z_]\w*')
+
 
 def _int32(ty):
     # Metadata data/attribute bits differ between fields and synthetic types.
@@ -100,7 +107,7 @@ def movd_int32_field(lift, ins, insns, value):
                 or not isinstance(base.ty, tuple) or len(base.ty) != 2
                 or (base.ty[1] >> 16) & 0xff != 0x12
                 or base.ty[1] & (1 << 29)
-                or re.fullmatch(r'@?[A-Za-z_]\w*', base.text or '') is None):
+                or _RX_1.fullmatch(base.text or '') is None):
             return False
         td = lift._td_of(base.ty)
         if td is None or lift.meta.typedefs[td].is_valuetype:

@@ -4,6 +4,29 @@ from il2cpp.expr import _recv_fold, _recv_shaped
 from il2cpp.text import mask_spans
 from il2cpp.names import safe_ident
 
+# Inline `re.<fn>("literal", ...)` calls hoisted to compiled patterns:
+# `re` caches 512 patterns, and a lift feeds it 300+ distinct literals,
+# so the cache thrashed (re._compile: 17.2 s / 433 k calls / 21 k real
+# compilations over 250 lifted methods). `re.sub(p, r, s, c, f)` IS
+# `_compile(p, f).sub(r, s, c)`, so these are the same calls.
+_RX_1 = re.compile(r'L_([0-9a-fA-F]+):')
+_RX_2 = re.compile(r'\+\s*0x138\s*\+\s*(\w+)\s*;\s*$')
+_RX_3 = re.compile(r'\s+')
+_RX_4 = re.compile(r'^goto (L_[0-9a-f]+);$')
+_RX_5 = re.compile(r'^L_([0-9a-fA-F]+):$')
+_RX_6 = re.compile(r'^(?:\(bool\))?(\w+)$')
+_RX_7 = re.compile(r'typeof\s*\(([^()]*)\)')
+_RX_8 = re.compile(r'^L_[0-9a-f]+:$')
+_RX_9 = re.compile(r'(?:return(?:\s+[^;]+)?|throw\s+[^;]+|goto\s+L_[0-9a-fA-F]+|'
+            r'break|continue);')
+_RX_10 = re.compile(r'^(?:\(bool\))?(.+)$')
+_RX_11 = re.compile(r'goto L_([0-9a-fA-F]+);')
+_RX_12 = re.compile(r'(\w+)\s*=\s*$')
+_RX_13 = re.compile(r'\s*([A-Za-z_]\w*)')
+_RX_14 = re.compile(r'goto (L_[0-9a-f]+);')
+_RX_15 = re.compile(r'\s*(for|if|while)\b')
+_RX_16 = re.compile(r'^(\s*)')
+
 class _FlowMixin:
     def _resolve_labels(self, lines: List[str]) -> List[str]:
         """Turn provisional label markers into real labels, and drop every label
@@ -11,14 +34,14 @@ class _FlowMixin:
         used = set()
         for st in lines:
             if 'goto L_' in st:
-                used.update(re.findall(r'goto (L_[0-9a-f]+);', st))
+                used.update(_RX_14.findall(st))
         out = []
         for i, st in enumerate(lines):
             s = st.strip()
             lab = None
             if s.startswith(LBL) and s.endswith(':'):
                 lab = s[len(LBL):-1]
-            elif re.match(r'^L_[0-9a-f]+:$', s):
+            elif _RX_8.match(s):
                 lab = s[:-1]
             if lab is not None:
                 if lab in used:
@@ -98,7 +121,7 @@ class _FlowMixin:
         """`goto L_x;` immediately followed by `L_x:` is just fallthrough."""
         out = []
         for i, st in enumerate(lines):
-            m = re.match(r'^goto (L_[0-9a-f]+);$', st.strip())
+            m = _RX_4.match(st.strip())
             if m:
                 j = i + 1
                 while j < len(lines) and not lines[j].strip():
@@ -351,9 +374,7 @@ class _FlowMixin:
                 depth -= 1
             elif depth == 1 and t:
                 last = t
-        return bool(last and re.fullmatch(
-            r'(?:return(?:\s+[^;]+)?|throw\s+[^;]+|goto\s+L_[0-9a-fA-F]+|'
-            r'break|continue);', last))
+        return bool(last and _RX_9.fullmatch(last))
 
     def _elseif_flatten_multi(self, lines):
         out = []
@@ -769,7 +790,7 @@ class _FlowMixin:
             if j >= fpos:
                 break
             tj = lines[j].strip()
-            lm2 = re.match(r'^L_([0-9a-fA-F]+):$', tj)
+            lm2 = _RX_5.match(tj)
             if lm2:
                 if lm2.group(1) in jumped:
                     return None
@@ -825,14 +846,14 @@ class _FlowMixin:
             lits.add(lit)
         else:
             callrhs = None
-            fm = re.match(r'^(?:\(bool\))?(\w+)$', cond)
+            fm = _RX_6.match(cond)
             if fm and self._HASH_SUB_RX.match(fm.group(1)) and fm.group(1) != S:
                 v = fm.group(1)
                 if v not in defined:
                     return None
                 callrhs = defined[v]
             else:
-                dm2 = re.match(r'^(?:\(bool\))?(.+)$', cond)
+                dm2 = _RX_10.match(cond)
                 inner = dm2.group(1).strip() if dm2 else None
                 cm0 = self._HASH_CALL_RX.match(inner) if inner else None
                 if not cm0 or not self._hash_is_equalscall(cm0.group(1)):
@@ -885,7 +906,7 @@ class _FlowMixin:
                 or self._SWITCH_GOTO_RX.search(body_txt) \
                 or self._HASH_SWITCH_RX.search(body_txt):
             return None
-        for lbl in re.findall(r'L_([0-9a-fA-F]+):', body_txt):
+        for lbl in _RX_1.findall(body_txt):
             if lbl in jumped:
                 return None
         if re.search(r'(?<![\w.])%s(?![\w])' % re.escape(H), body_txt):
@@ -1020,7 +1041,7 @@ class _FlowMixin:
                 i += 1
                 continue
             indent = lines[i][:len(lines[i]) - len(lines[i].lstrip())]
-            jumped = set(re.findall(r'goto L_([0-9a-fA-F]+);', '\n'.join(lines)))
+            jumped = set(_RX_11.findall('\n'.join(lines)))
             cases, end = self._hash_walk(lines, j, H, S, jumped)
             if cases is None or len(cases) < 3:
                 out.append(lines[i])
@@ -1053,7 +1074,7 @@ class _FlowMixin:
                 t = lines[k].strip()
                 if not t:
                     continue
-                lm = re.match(r'^L_([0-9a-fA-F]+):$', t)
+                lm = _RX_5.match(t)
                 if lm and lm.group(1) in jumped:
                     out.append(lines[i])
                     i += 1
@@ -1117,7 +1138,7 @@ class _FlowMixin:
             slot_txt = lines[slot_line]
         except Exception:
             return None
-        tm = re.search(r'\+\s*0x138\s*\+\s*(\w+)\s*;\s*$', slot_txt)
+        tm = _RX_2.search(slot_txt)
         if tm is None:
             return None
         trail = tm.group(1)
@@ -1126,18 +1147,18 @@ class _FlowMixin:
             s = lines[j].strip()
             if _ITF_TYPEOF_RX.match(s):
                 continue
-            for mm in re.finditer(r'typeof\s*\(([^()]*)\)', s):
+            for mm in _RX_7.finditer(s):
                 if mm.end() < len(s) and s[mm.end()] == '.':
                     continue
                 rest = s[:mm.start()] + s[mm.end():]
-                if re.match(r'\s*(for|if|while)\b', s) or '==' in rest or '!=' in rest:
+                if _RX_15.match(s) or '==' in rest or '!=' in rest:
                     t = mm.group(1).strip()
                     if t and t not in found:
                         found.append(t)
         if len(found) != 1:
             return None
         iface = found[0]
-        inw = re.sub(r'\s+', '', iface)
+        inw = _RX_3.sub('', iface)
         bare = re.compile(r'^\s*' + re.escape(trail) + r'\s*=(?!=)')
         for j in range(slot_line - 1, max(-1, slot_line - 60), -1):
             ln = lines[j]
@@ -1146,7 +1167,7 @@ class _FlowMixin:
             dm = re.match(r'^\s*([A-Za-z_][\w.<>,\s]*?)\s*' + re.escape(trail) + r'\s*=\s*[^=]', ln)
             if dm is None:
                 continue
-            dn = re.sub(r'\s+', '', dm.group(1))
+            dn = _RX_3.sub('', dm.group(1))
             if dn == inw or dn.endswith('.' + inw) or inw.endswith('.' + dn):
                 return iface
             return None
@@ -1225,7 +1246,7 @@ class _FlowMixin:
                 # bool-returning dispatch: a later `object X =
                 # <call>; if (X == null)` folds to bool form. Recorded,
                 # never rendered: at lift time the callee is unknown.
-                _lhs = re.search(r'(\w+)\s*=\s*$', raw[:cm.start()])
+                _lhs = _RX_12.search(raw[:cm.start()])
                 if _lhs is not None:
                     try:
                         self._boxed_bool_tmps.add(_lhs.group(1))
@@ -1303,7 +1324,7 @@ class _FlowMixin:
             for j, op, brace in heads:
                 cond = '!' + tok if op == '==' else tok
                 out[j] = '%sif (%s)%s' % (
-                    re.match(r'^(\s*)', out[j]).group(1), cond,
+                    _RX_16.match(out[j]).group(1), cond,
                     (' ' + brace) if brace else '')
         return out
 
@@ -1479,7 +1500,7 @@ class _FlowMixin:
             def _fix(m):
                 base, arity, _meth = m.group(1), m.group(2), m.group(3)
                 rest = masked[m.end():]
-                am = re.match(r'\s*([A-Za-z_]\w*)', rest)
+                am = _RX_13.match(rest)
                 arg = dict(decl).get(am.group(1)) if am else None
                 if arg:
                     short = arg.split('<')[0].strip()

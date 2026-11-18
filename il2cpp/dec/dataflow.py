@@ -1,6 +1,27 @@
 from il2cpp.prelude import *  # noqa: F401,F403
 from il2cpp.cfg import LBL, _LIT_RX, _in_string
 
+# Inline `re.<fn>("literal", ...)` calls hoisted to compiled patterns:
+# `re` caches 512 patterns, and a lift feeds it 300+ distinct literals,
+# so the cache thrashed (re._compile: 17.2 s / 433 k calls / 21 k real
+# compilations over 250 lifted methods). `re.sub(p, r, s, c, f)` IS
+# `_compile(p, f).sub(r, s, c)`, so these are the same calls.
+_RX_1 = re.compile(r'[A-Za-z_@<>][\w<>]*')
+_RX_2 = re.compile(r'^(.+?\.<>9__\w+) = (\w+);$')
+_RX_3 = re.compile(r'^(\s*)(.+?)(?:(?<![\w=!<>])=(?!=))(.+?);\s*$')
+_RX_4 = re.compile(r'[A-Za-z_]\w*')
+_RX_5 = re.compile(r'\bobj(\d+)\b')
+_RX_6 = re.compile(r'\?\?|\?\.')
+_RX_7 = re.compile(r'^if \(!?\(?\s*(.+?\.initialized)\s*(?:==|!=)\s*([\w.]+)\s*\)?\)$')
+_RX_8 = re.compile(r'\w\s*\(')
+_RX_9 = re.compile(r'\bnew\b')
+_RX_10 = re.compile(r'\b(?:ref|out)\s+$')
+_RX_11 = re.compile(r'typeof\(([\w.]+)\)\.Instance')
+_RX_12 = re.compile(r'^(.+?)\s+([A-Za-z_]\w*)$')
+_RX_13 = re.compile(r'\bgoto\b')
+_RX_14 = re.compile(r'new\s')
+_RX_15 = re.compile(r'^L_[0-9a-fA-F]+:$')
+
 class _DataflowMixin:
     def _drop_dead_copies(self, lines: List[str]) -> List[str]:
         """Remove phi copies nothing reads. A copy's own left-hand side does not
@@ -769,7 +790,7 @@ class _DataflowMixin:
 
     @staticmethod
     def _dc_root(path):
-        m = re.match(r'[A-Za-z_@<>][\w<>]*', path)
+        m = _RX_1.match(path)
         return m.group(0) if m else None
 
     def _dc_intervening_hazard(self, work, lo, hi, rhs):
@@ -801,9 +822,7 @@ class _DataflowMixin:
         # (0) optional degenerate cctor artifact
         if idx < len(inner) and inner[idx].startswith('if (') \
                 and '.initialized' in inner[idx]:
-            m4 = re.match(
-                r'^if \(!?\(?\s*(.+?\.initialized)\s*(?:==|!=)\s*([\w.]+)\s*\)?\)$',
-                inner[idx])
+            m4 = _RX_7.match(inner[idx])
             if not m4 or m4.group(2) not in ('0', lhs):
                 return None
             if idx + 1 >= len(inner) or inner[idx + 1] != '{':
@@ -877,7 +896,7 @@ class _DataflowMixin:
         # (3) the cache store
         if idx >= len(inner):
             return None
-        sm = re.match(r'^(.+?\.<>9__\w+) = (\w+);$', inner[idx])
+        sm = _RX_2.match(inner[idx])
         if not sm or sm.group(1) != cache or sm.group(2) != new_tok:
             return None
         idx += 1
@@ -1039,27 +1058,27 @@ class _DataflowMixin:
             return None
 
     def _dead_unknown_head_inner(self, l1, l2):
-        m1 = re.match(r'^(\s*)(.+?)(?:(?<![\w=!<>])=(?!=))(.+?);\s*$', l1)
+        m1 = _RX_3.match(l1)
         if m1 is None:
             return None
         ind, lhs, rhs = m1.group(1), m1.group(2).strip(), m1.group(3).strip()
         if rhs != 'unknown' or ':' in lhs:
             return None
-        if re.search(r'\w\s*\(', lhs) or re.search(r'\bnew\b', lhs):
+        if _RX_8.search(lhs) or _RX_9.search(lhs):
             return None
-        if re.fullmatch(r'[A-Za-z_]\w*', lhs):
+        if _RX_4.fullmatch(lhs):
             mode, key, head = 'drop', lhs, None
         elif lhs.endswith(']') and '[' in lhs:
             mode, key, head = 'drop', lhs, None
         else:
-            dm = re.match(r'^(.+?)\s+([A-Za-z_]\w*)$', lhs)
+            dm = _RX_12.match(lhs)
             if dm is None:
                 return None
             if not dm.group(1).strip() or dm.group(1).strip().split()[0] in self._DU_KEYWORDS:
                 return None
             mode, key = 'strip', dm.group(2)
             head = ind + dm.group(1).strip() + ' ' + dm.group(2) + ';'
-        m2 = re.match(r'^(\s*)(.+?)(?:(?<![\w=!<>])=(?!=))(.+?);\s*$', l2)
+        m2 = _RX_3.match(l2)
         if m2 is None:
             return None
         lhs2, rhs2 = m2.group(2).strip(), m2.group(3).strip()
@@ -1068,8 +1087,8 @@ class _DataflowMixin:
                 return None
         elif lhs2 != key:
             return None
-        toks_lhs = set(re.findall(r'[A-Za-z_]\w*', lhs))
-        toks_rhs = set(re.findall(r'[A-Za-z_]\w*', rhs2))
+        toks_lhs = set(_RX_4.findall(lhs))
+        toks_rhs = set(_RX_4.findall(rhs2))
         if toks_lhs & toks_rhs:
             return None
         if mode == 'drop':
@@ -1127,7 +1146,7 @@ class _DataflowMixin:
             # never substitute there (and the kill scan rebinds them)
             if i > 0 and s[i - 1] == '&':
                 continue
-            if re.search(r'\b(?:ref|out)\s+$', s[:i]):
+            if _RX_10.search(s[:i]):
                 continue
             out.append(s[last:i])
             out.append(rep)
@@ -1186,7 +1205,7 @@ class _DataflowMixin:
                 in_loop.append(any(f[1] for f in frames))
                 last_ctrl = ''
                 continue
-            if (s.endswith(':') and (re.match(r'^L_[0-9a-fA-F]+:$', s)
+            if (s.endswith(':') and (_RX_15.match(s)
                                      or s.startswith(LBL) or s.startswith('case ')
                                      or s == 'default:')) \
                     or s.startswith(('catch', 'finally')):
@@ -1258,7 +1277,7 @@ class _DataflowMixin:
                     body = self._CMT_RX.sub('', _LIT_RX.sub('""', body))
                     for t in LOC.findall(body):
                         reads_after[t] += 1
-                    if re.search(r'\bgoto\b', s):
+                    if _RX_13.search(s):
                         goto_after = True
             if not any(drop):
                 break
@@ -1394,7 +1413,7 @@ class _DataflowMixin:
         spell = 'typeof(%s).Instance'
         cand = set(list(by_ty) + list(tyof_temp.values()))
         for s in stripped:
-            for mm in re.finditer(r'typeof\(([\w.]+)\)\.Instance', mask(s)):
+            for mm in _RX_11.finditer(mask(s)):
                 cand.add(mm.group(1))
         inline_ct = {}
         temp_of = {ty: [k for k, v in tyof_temp.items() if v == ty]
@@ -1418,7 +1437,7 @@ class _DataflowMixin:
         canon_tok = {}
         minted = 0
         maxobj = 0
-        for mm in re.finditer(r'\bobj(\d+)\b', '\n'.join(stripped)):
+        for mm in _RX_5.finditer('\n'.join(stripped)):
             maxobj = max(maxobj, int(mm.group(1)))
         for ty in sorted(set(list(by_ty) + list(inline_ct)),
                          key=lambda t: (by_ty.get(t, [len(lines) + 1])[0],
@@ -1541,7 +1560,7 @@ class _DataflowMixin:
             # UnityAction<float> listeners folded into one).
             rhs3 = m.group(3) if m else ''
             if m and '?' not in rhs3 and ('.' in rhs3 or '[' in rhs3) \
-                    and not re.match(r'new\s', rhs3) \
+                    and not _RX_14.match(rhs3) \
                     and not self._IMPURE.search(self._VAL_PURETYOF_RX.sub('', rhs3)):
                 key = (m.group(1) or '', rhs3)
             if key is not None and n_assigns.get(tok, 0) == 1:
@@ -1564,7 +1583,7 @@ class _DataflowMixin:
             if key is not None:
                 avail[key] = tok
                 depth_of[tok] = depth
-                idents[tok] = {mm.group(0) for mm in re.finditer(r'[A-Za-z_]\w*', ms)}
+                idents[tok] = {mm.group(0) for mm in _RX_4.finditer(ms)}
         if not drop:
             return lines
         out = [st for i, st in enumerate(lines) if i not in drop]
@@ -1629,7 +1648,7 @@ class _DataflowMixin:
             return False
         if '"' in frag or "'" in frag or '=>' in frag:
             return False
-        if re.search(r'\?\?|\?\.', frag):
+        if _RX_6.search(frag):
             return False
         if self._SUB_NEW_RX.search(frag):
             return False
@@ -1780,7 +1799,7 @@ class _DataflowMixin:
                     continue
                 if not self._sub_pure(rhs):
                     continue
-                idents = {mm.group(0) for mm in re.finditer(r'[A-Za-z_]\w*', rhs)}
+                idents = {mm.group(0) for mm in _RX_4.finditer(rhs)}
                 anchors.append((i, tok, rhs, idents, depth))
                 anchor_at[i] = len(anchors) - 1
             if not anchors:

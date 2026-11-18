@@ -10,6 +10,19 @@ from il2cpp.lifter.leafreturns import (
     recover_leaf_struct_return, recover_leaf_struct_zero_return,
 )
 
+# Inline `re.<fn>("literal", ...)` calls hoisted to compiled patterns:
+# `re` caches 512 patterns, and a lift feeds it 300+ distinct literals,
+# so the cache thrashed (re._compile: 17.2 s / 433 k calls / 21 k real
+# compilations over 250 lifted methods). `re.sub(p, r, s, c, f)` IS
+# `_compile(p, f).sub(r, s, c)`, so these are the same calls.
+_RX_1 = re.compile(r'([\w.]+) (==|!=) null')
+_RX_2 = re.compile(r'<[^<>]*>|\[[^\[\]]*\]')
+_RX_3 = re.compile(r'-?\d+')
+_RX_4 = re.compile(r'\w+')
+_RX_5 = re.compile(r'^s_[0-9a-fA-F]+$')
+_RX_6 = re.compile(r'typeof\(([^[]+)(\[(,*)\])\)')
+_RX_7 = re.compile(r'sub_[0-9a-f]+')
+
 class _AnalyzeMixin:
     def _analyze(self, m, td, blocks, bmap):
         L = self.L
@@ -95,7 +108,7 @@ class _AnalyzeMixin:
                 # `_UnityNullOperand` marker on the operand value, so this
                 # never depends on how the condition was spelled.
                 return
-            match = re.fullmatch(r'([\w.]+) (==|!=) null', pred.cond or '')
+            match = _RX_1.fullmatch(pred.cond or '')
             if match is None:
                 return
             name, op = match.groups()
@@ -405,7 +418,7 @@ class _AnalyzeMixin:
                                     if rc.startswith('&') and (
                                             '.' in rc
                                             or _BARE_TOKEN_RX.match(rc[1:])
-                                            or re.match(r'^s_[0-9a-fA-F]+$', rc[1:])):
+                                            or _RX_5.match(rc[1:])):
                                         rc = rc[1:]
                                     if not m2.is_static and args and rc != '?' \
                                             and (rc == 'this' or '.' in rc
@@ -519,7 +532,7 @@ class _AnalyzeMixin:
                                         _eff_nm = tail_nm or nm
                                         if _eff_nm in L.RT_ARITY and len(args) > L.RT_ARITY[_eff_nm]:
                                             args = args[:L.RT_ARITY[_eff_nm]]
-                                        elif tail_nm is None and re.fullmatch(r'sub_[0-9a-f]+', nm) and len(args) > 4:
+                                        elif tail_nm is None and _RX_7.fullmatch(nm) and len(args) > 4:
                                             args = args[:4]
                                         L._emit_tail(ins.ip, '%s(%s)' % (_eff_nm, L._render_args(args)), None,
                                                        marker=False)
@@ -538,7 +551,7 @@ class _AnalyzeMixin:
                                     dst, src2 = L._wb_operands(args, arg_exprs)
                                     L._wb_finish(ins.ip, dst, src2, None, tail=True)
                                 elif nm == 'il2cpp_array_new' and args and args[0].startswith('typeof('):
-                                    m0 = re.search(r'typeof\(([^[]+)(\[(,*)\])\)', args[0])
+                                    m0 = _RX_6.search(args[0])
                                     if m0:
                                         rank = 1 + len(m0.group(3))
                                         dims = [a for a in args[1:1 + rank] if a and a != '_']
@@ -558,7 +571,7 @@ class _AnalyzeMixin:
                                             arg_exprs = arg_exprs[:_keep]
                                     if _eff_nm in L.RT_ARITY and len(args) > L.RT_ARITY[_eff_nm]:
                                         args = args[:L.RT_ARITY[_eff_nm]]
-                                    elif tail_nm is None and re.fullmatch(r'sub_[0-9a-f]+', nm) and len(args) > 4:
+                                    elif tail_nm is None and _RX_7.fullmatch(nm) and len(args) > 4:
                                         args = args[:4]
                                     L._emit_tail(ins.ip, '%s(%s)' % (_eff_nm, L._render_args(args)), None,
                                                    marker=False)
@@ -633,7 +646,7 @@ class _AnalyzeMixin:
                     depth -= 1
                     if depth == 0:
                         break
-            head = re.sub(r'<[^<>]*>|\[[^\[\]]*\]', '', t[:j])
+            head = _RX_2.sub('', t[:j])
             return bool(head) and ' ' not in head and '(' not in head \
                 and (head[-1].isalnum() or head[-1] == '_')
 
@@ -1020,7 +1033,7 @@ class _AnalyzeMixin:
                 blocked.add(id(other._defpos[0]))
         for other in source_values.values():
             if (id(other) not in selected and other._defpos is not None
-                    and not re.fullmatch(r'\w+', other.text or '')):
+                    and not _RX_4.fullmatch(other.text or '')):
                 blocked.add(id(other._defpos[0]))
         captures = [item for item in captures if id(item[0]) not in blocked]
         # Descending slots keep earlier definition anchors stable. Native IP
@@ -1666,7 +1679,7 @@ class _AnalyzeMixin:
         if wrapped is not None:
             return wrapped
         if rty is None or not isinstance(rty, tuple) \
-                or not re.fullmatch(r'-?\d+', text):
+                or not _RX_3.fullmatch(text):
             return text
         val = int(text)
         te = (rty[1] >> 16) & 0xFF

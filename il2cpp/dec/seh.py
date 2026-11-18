@@ -2,6 +2,14 @@ from il2cpp.prelude import *  # noqa: F401,F403
 from il2cpp.cfg import LBL
 from il2cpp.text import imm_of, reg_name
 
+# Inline `re.<fn>("literal", ...)` calls hoisted to compiled patterns:
+# `re` caches 512 patterns, and a lift feeds it 300+ distinct literals,
+# so the cache thrashed (re._compile: 17.2 s / 433 k calls / 21 k real
+# compilations over 250 lifted methods). `re.sub(p, r, s, c, f)` IS
+# `_compile(p, f).sub(r, s, c)`, so these are the same calls.
+_RX_1 = re.compile(r'X(?:,\s*X)+')
+_RX_2 = re.compile(r'(?<![\w.])(?:obj|v|t|num|flag|real)\d+(?![\w])')
+
 class _SehMixin:
     def _seh_catch_type(self, pad_va):
         """The managed filter of a typed catch compiles into the pad head as
@@ -255,7 +263,7 @@ class _SehMixin:
                 pad_stmts.extend(blocks[bi].stmts)
                 if blocks[bi].stmts:
                     break
-            norm = lambda s: re.sub(r'(?<![\w.])(?:obj|v|t|num|flag|real)\d+(?![\w])', 'X', s)
+            norm = lambda s: _RX_2.sub('X', s)
             pad_norm = [norm(s) for s in pad_stmts]
             if pad_norm:
                 for b in blocks:
@@ -295,7 +303,7 @@ class _SehMixin:
             t = self._NORM_RX.sub('X', s.strip())
             # the pad lifts with fresh unknown registers, so calls there
             # carry extra untracked args the normal path trimmed
-            return re.sub(r'X(?:,\s*X)+', 'X', t)
+            return _RX_1.sub('X', t)
         wanted = [norm(s) for s in body
                   if s.strip() and not s.startswith(LBL) and len(s.strip()) > 3]
         kill = set()

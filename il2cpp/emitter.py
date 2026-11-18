@@ -15,6 +15,23 @@ from il2cpp.text import (MANGLED_IDENT_RX, mangle_generated_ident,
                        spell_unresolved_values)
 from il2cpp import rawaddr
 
+# Inline `re.<fn>("literal", ...)` calls hoisted to compiled patterns:
+# `re` caches 512 patterns, and a lift feeds it 300+ distinct literals,
+# so the cache thrashed (re._compile: 17.2 s / 433 k calls / 21 k real
+# compilations over 250 lifted methods). `re.sub(p, r, s, c, f)` IS
+# `_compile(p, f).sub(r, s, c)`, so these are the same calls.
+_RX_1 = re.compile(r'^(.*?)(?:`(?:\d+))?$')
+_RX_2 = re.compile(r'_\d+$')
+_RX_3 = re.compile(r'^(?:__StaticArrayInitTypeSize=\d+|\$ArrayType=\d+)$')
+_RX_4 = re.compile(r'^(.*?)`(\d+)$')
+_RX_5 = re.compile(r'^(\s*)var (\w+)( = )')
+_RX_6 = re.compile(r'[^A-Za-z0-9_.-]')
+_RX_7 = re.compile(r'[A-Za-z_]\w*')
+_RX_8 = re.compile(r'^\s*L_[0-9a-fA-F]+:$')
+_RX_9 = re.compile(r'^(.*)`(\d+)$')
+_RX_10 = re.compile(r'^[A-Za-z_@][\w.,<>\[\] ]*$')
+_RX_11 = re.compile(r'sub_[0-9a-f]+')
+
 
 # The LAST segment of a qualified call must match too (`Type.Method(`), so
 # the lookbehind only rejects a preceding identifier character.
@@ -238,7 +255,7 @@ class Emitter:
                 # constructed generic of named types. Any pointer/array/
                 # byref/unknown spelling is not one: decline rather than
                 # print something the compiler cannot parse.
-                if not re.match(r'^[A-Za-z_@][\w.,<>\[\] ]*$', nm) \
+                if not _RX_10.match(nm) \
                         or nm.endswith('[]') or nm.endswith('*') \
                         or '?' in nm:
                     ok = False
@@ -310,7 +327,7 @@ class Emitter:
                         continue
                     if '`' not in nm:
                         continue
-                    m = re.match(r'^(.*)`(\d+)$', nm)
+                    m = _RX_9.match(nm)
                     if not m:
                         continue
                     short, arity = m.group(1), int(m.group(2))
@@ -422,7 +439,7 @@ class Emitter:
                     rns, _, rpath = rhead.rpartition('.')
                 else:
                     rns, rpath = '', rhead
-                rpath = re.sub(r'_\d+$', '', rpath)
+                rpath = _RX_2.sub('', rpath)
                 rdepth = rcommas = 0
                 rhas = False
                 for ch in ('<' + rrest)[1:]:
@@ -458,7 +475,7 @@ class Emitter:
         members, another visibility, or another name keeps truth."""
         try:
             nm = td.name or ''
-            if not re.match(r'^(?:__StaticArrayInitTypeSize=\d+|\$ArrayType=\d+)$', nm):
+            if not _RX_3.match(nm):
                 return False
             if not td.is_valuetype or td.method_count or td.field_count:
                 return False
@@ -1833,12 +1850,12 @@ class Emitter:
                     nm = self.il.type_name((td.index, te))
                 except Exception:
                     nm = None
-                hit = re.match(r'^(.*?)`(\d+)$', td.name or '')
+                hit = _RX_4.match(td.name or '')
                 open_def = (hit is not None and int(hit.group(2)) >= 1
                             and getattr(td, 'generic_container', -1) not in (-1, None)
                             and getattr(td, 'declaring', -1) == -1
                             and self.il._nested_owner(td.index) is None
-                            and not re.search(r'_\d+$', hit.group(1)))
+                            and not _RX_2.search(hit.group(1)))
                 spellings.append((td, nm, int(hit.group(2)) if hit else 0, open_def))
                 for key in _typeof_keys(nm):
                     claims[key] = claims.get(key, 0) + 1
@@ -1925,7 +1942,7 @@ class Emitter:
             body = self.lifter.lift(m, td)
             self.lifted += 1
             # The linear fallback has no type analysis: object, not var.
-            body = [re.sub(r'^(\s*)var (\w+)( = )', r'\1object \2\3', l)
+            body = [_RX_5.sub(r'\1object \2\3', l)
                     for l in body]
             body = self._void_tail_strip(body, m)
             self._record_body(m, body)
@@ -2162,12 +2179,12 @@ class Emitter:
 
     # -- assembly: one .cs file per top-level type --------------------------
     def file_name_for(self, td: TypeDef) -> str:
-        m = re.match(r'^(.*?)(?:`(?:\d+))?$', td.name)
-        base = re.sub(r'[^A-Za-z0-9_.-]', '_', m.group(1)).strip('._-') or 'Type'
+        m = _RX_1.match(td.name)
+        base = _RX_6.sub('_', m.group(1)).strip('._-') or 'Type'
         return base
 
     def seg(self, part: str) -> str:
-        segm = re.sub(r'[^A-Za-z0-9_.-]', '_', part).strip('.')
+        segm = _RX_6.sub('_', part).strip('.')
         return segm or '_'
 
     _SUB_REF_RX = re.compile(r'(?<![\w@.])sub_([0-9a-f]+)(?![\w])')
@@ -2186,7 +2203,7 @@ class Emitter:
             return frozenset(
                 md.name[4:] for md in meta.methods
                 if (md.name or '').startswith('sub_')
-                and re.fullmatch(r'sub_[0-9a-f]+', md.name or ''))
+                and _RX_11.fullmatch(md.name or ''))
         except Exception:
             return frozenset()
 
@@ -2460,7 +2477,7 @@ class Emitter:
             # the enum must be referenced elsewhere in the file too:
             # nameof's argument does not survive compilation, so a file
             # that never names the enum almost surely had a plain string
-            toks = set(re.findall(r'[A-Za-z_]\w*', '\n'.join(buf)))
+            toks = set(_RX_7.findall('\n'.join(buf)))
             members = {mn: en for mn, en in members.items() if en in toks}
             if members:
                 buf = nameof_sugar(buf, members)
@@ -2498,7 +2515,7 @@ class Emitter:
         # runs it, so do it at the file boundary.
         _fl = content.split('\n')
         for _li in range(len(_fl)):
-            if not re.match(r'^\s*L_[0-9a-fA-F]+:$', _fl[_li]):
+            if not _RX_8.match(_fl[_li]):
                 continue
             _lj = _li + 1
             while _lj < len(_fl) and not _fl[_lj].strip():

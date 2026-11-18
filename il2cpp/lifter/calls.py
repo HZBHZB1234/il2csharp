@@ -28,6 +28,39 @@ from il2cpp.x64 import ARG_REGS, ARG_XMM, KLASS_VTABLE, VOLATILE
 from il2cpp.entrylive import entry_live_args, xmm0_result_width
 from il2cpp.lifter.typehandles import recover_type_handle_call
 
+# Inline `re.<fn>("literal", ...)` calls hoisted to compiled patterns:
+# `re` caches 512 patterns, and a lift feeds it 300+ distinct literals,
+# so the cache thrashed (re._compile: 17.2 s / 433 k calls / 21 k real
+# compilations over 250 lifted methods). `re.sub(p, r, s, c, f)` IS
+# `_compile(p, f).sub(r, s, c)`, so these are the same calls.
+_RX_1 = re.compile(r'\(?((?:0[xX][0-9a-fA-F]+|\d+))\)?')
+_RX_2 = re.compile(r'sub_[0-9a-f]+')
+_RX_3 = re.compile(r'(?<![\w?])\?(?![?])')
+_RX_4 = re.compile(r'[A-Za-z_$][\w$]*$')
+_RX_5 = re.compile(r'([A-Za-z_]\w*)\.([A-Za-z_]\w*)')
+_RX_6 = re.compile(r'^(.*?) = .*;$')
+_RX_7 = re.compile(r'typeof\(([^[]+)(\[(,*)\])\)')
+_RX_8 = re.compile(r'^\w+\(')
+_RX_9 = re.compile(r'typeof\(([^)]+)\)')
+_RX_10 = re.compile(r'\([^()]*\)')
+_RX_11 = re.compile(r'^@?[A-Za-z_$][\w$]*(?:\.[@A-Za-z_$][\w$]*)*\??\.$')
+_RX_12 = re.compile(r'[^A-Za-z0-9]')
+_RX_13 = re.compile(r'new .+\(\)')
+_RX_14 = re.compile(r'[+\-*/%]')
+_RX_15 = re.compile(r'&data_([0-9a-f]+)')
+_RX_16 = re.compile(r'^s_[0-9a-fA-F]+$')
+_RX_17 = re.compile(r'@?[A-Za-z_]\w*')
+_RX_18 = re.compile(r'[A-Za-z_]\w*')
+_RX_19 = re.compile(r'[\w$.]+$')
+_RX_20 = re.compile(r'&"([^"]*)"')
+_RX_21 = re.compile(r'^(?:this|[A-Za-z_]\w*)(?:\.[A-Za-z_]\w*)*$')
+_RX_22 = re.compile(r'\.vtable\[(\d+)\]$')
+_RX_23 = re.compile(r'\d+')
+_RX_24 = re.compile(r'^\([\w.<>\[\], ]+\)[\w.]+$')
+_RX_25 = re.compile(r'^[A-Za-z_][\w.]*(?:\[[^\[\]]*\])+$')
+_RX_26 = re.compile(r'^[A-Za-z_]\w*$')
+_RX_27 = re.compile(r'\+ (0x[0-9a-f]+)\)(?:\[0\])?$')
+
 def _fp32_arg_ok(text):
     """True when an argument text is spellable enough to print.
 
@@ -41,7 +74,7 @@ def _fp32_arg_ok(text):
         t = text or ''
         if '?' not in t:
             return True
-        return re.search(r'(?<![\w?])\?(?![?])', t) is None
+        return _RX_3.search(t) is None
     except Exception:
         return False
 
@@ -206,7 +239,7 @@ def _expr_object_shape(text, depth=0):
         g = _split_leading_group(t[t.index('('):])
         if g is not None:
             inner, rest = g
-            if rest.strip() == '' or re.fullmatch(r'\([^()]*\)', rest.strip()):
+            if rest.strip() == '' or _RX_10.fullmatch(rest.strip()):
                 return _expr_object_shape(inner, depth + 1)
         return 'opaque'
     if t.startswith('&'):
@@ -247,9 +280,7 @@ def _expr_object_shape(text, depth=0):
         head = t[:open_at].strip() if open_at > 0 else ''
         if head and not _expr_has_toplevel_arith(head) \
                 and (_RX_BARE.match(head) or _RX_MEMBER.match(head)
-                     or head.endswith('?.') or re.match(
-                         r'^@?[A-Za-z_$][\w$]*(?:\.[@A-Za-z_$][\w$]*)*\??\.$',
-                         head)):
+                     or head.endswith('?.') or _RX_11.match(head)):
             return 'call'
         # a deref spelled through the array form (`expr[0]` after a pointer
         # cast has already been handled above) or any other head shape
@@ -502,7 +533,7 @@ class _CallsMixin:
             return self.il.generic_method_name(payload)
         if kind == 'thunk':
             mod_name, token = payload
-            mod = re.sub(r'[^A-Za-z0-9]', '', mod_name or '') or 'dll'
+            mod = _RX_12.sub('', mod_name or '') or 'dll'
             return 'adjustor%s_%06x' % (mod, token & 0xFFFFFF)
         return None
 
@@ -2308,7 +2339,7 @@ task record (t61) for the measurement.
             return None
         is_this = recv.text == 'this'
         allocation = getattr(recv, '_alloc', None)
-        is_fresh = bool(allocation and re.fullmatch(r'new .+\(\)', allocation))
+        is_fresh = bool(allocation and _RX_13.fullmatch(allocation))
         if not is_this and not is_fresh:
             return None
         te = self.il._type_enum(recv.ty)
@@ -2386,7 +2417,7 @@ task record (t61) for the measurement.
         if recv is None or recv._unk or recv.kind != 'obj':
             return False
         allocation = getattr(recv, '_alloc', None)
-        if not allocation or not re.fullmatch(r'new .+\(\)', allocation):
+        if not allocation or not _RX_13.fullmatch(allocation):
             return False
         completed = allocation[:-1] + ', '.join(ctor_args) + ')'
         current = recv.text
@@ -2618,10 +2649,10 @@ task record (t61) for the measurement.
             if recv is None or recv._unk or recv.kind != 'obj' \
                     or recv.ty is None or (recv.ty[1] >> 29) & 1 \
                     or not getattr(recv, '_alloc', None) \
-                    or not re.fullmatch(r'new .+\(\)', recv._alloc):
+                    or not _RX_13.fullmatch(recv._alloc):
                 return None
             if target is None or target._unk or target.kind != 'obj' \
-                    or not re.fullmatch(r'@?[A-Za-z_]\w*', target.text or '') \
+                    or not _RX_17.fullmatch(target.text or '') \
                     or target.ty is None or (target.ty[1] >> 29) & 1 \
                     or ptr is None or ptr._unk or ptr.kind != 'ptr' \
                     or getattr(ptr, '_ifrecv', None) is not target:
@@ -2638,7 +2669,7 @@ task record (t61) for the measurement.
                 return None
             if not owner.flags & 0x20 or method.is_static \
                     or method.generic_container != -1 \
-                    or not re.fullmatch(r'[A-Za-z_]\w*', method.name):
+                    or not _RX_18.fullmatch(method.name):
                 return None
             delegate_td = self._td_of(recv.ty)
             if delegate_td is None or not any(
@@ -3108,7 +3139,7 @@ task record (t61) for the measurement.
         # tree-sitter grammar. Spell it as the deref the plain-store
         # twin uses (`((byte*)16)[0]` parses); the twin comparison
         # canonicalizes primitive casts, so the duplicate still drops.
-        mnum = re.fullmatch(r'\(?((?:0[xX][0-9a-fA-F]+|\d+))\)?', dst or '')
+        mnum = _RX_1.fullmatch(dst or '')
         if mnum:
             return '((byte*)%s)[0]' % mnum.group(1), src2
         # storing a bare temp into a typed location types the temp -- the
@@ -3134,14 +3165,14 @@ task record (t61) for the measurement.
         # first field (raw disp 0, no header) -- fold it so the
         # lvalue reads like the paired plain store and the twin
         # dedup in _wb_finish fires (`this` -> `this.this_`)
-        if dst_e is not None and re.match(r'[A-Za-z_$][\w$]*$', dst) and self._recv_is_vt(dst_e):
+        if dst_e is not None and _RX_4.match(dst) and self._recv_is_vt(dst_e):
             fe = self._field_expr(dst_e, 0, 8)
             if ('.' in fe.text or '->' in fe.text) \
                     and fe.kind in ('obj', 'arr', 'str'):
                 dst = fe.text
         if _paren_spans_all(dst):
             dst = '*' + dst
-        elif re.search(r'[+\-*/%]', dst) and not re.match(r'[\w$.]+$', dst):
+        elif _RX_14.search(dst) and not _RX_19.match(dst):
             # an address composite (or a PARTIAL deref/paren like
             # `*(x) + i*8 + 0x20` or `(x << 4) + i`, whose `*`/parens cover
             # only the first term) must read as the WHOLE write:
@@ -3155,7 +3186,7 @@ task record (t61) for the measurement.
         # field. Dedups in `_wb_finish` then see the same spelling as a
         # paired plain store instead of a permanent twin.
         try:
-            _mx = re.fullmatch(r'([A-Za-z_]\w*)\.([A-Za-z_]\w*)', (dst or '').strip())
+            _mx = _RX_5.fullmatch((dst or '').strip())
             if _mx is not None and len(arg_exprs) > 1:
                 _ve = arg_exprs[1]
                 _rty = _ve.ty if _ve is not None else None
@@ -3217,7 +3248,7 @@ task record (t61) for the measurement.
         # the exact-text dedup above.
         last = self._last_stmt_text()
         if last is not None:
-            lm = re.match(r'^(.*?) = .*;$', last)
+            lm = _RX_6.match(last)
             if lm is not None and _norm_twin(lm.group(1).strip()) == _norm_twin(dst):
                 if self.asm_comments and asm:
                     self.emit(ip, '', asm)
@@ -3699,7 +3730,7 @@ task record (t61) for the measurement.
                 # vtmethod expr's own text carries the slot (its
                 # recv the receiver); without this the site renders
                 # `/*vtable slot None*/` and no arity bound applies
-                mvt = re.search(r'\.vtable\[(\d+)\]$', e.text)
+                mvt = _RX_22.search(e.text)
                 if mvt is not None:
                     self.vt_recv_slot = int(mvt.group(1))
                     if getattr(e, 'recv', None) is not None:
@@ -3727,7 +3758,7 @@ task record (t61) for the measurement.
                 if e is not None:
                     # lifter-side text is `*(base + 0xNNN)`; the
                     # `)[0]` tail only appears later in _unsafify
-                    mvt2 = re.search(r'\+ (0x[0-9a-f]+)\)(?:\[0\])?$', e.text or '')
+                    mvt2 = _RX_27.search(e.text or '')
                     if mvt2 is not None:
                         c2 = int(mvt2.group(1), 16)
                         b2 = e.text[:mvt2.start()].rstrip()
@@ -3886,7 +3917,7 @@ task record (t61) for the measurement.
         # result -- instead of the stale-GPR spray with a fabricated
         # `object` RAX result that drops the value (`0f * 20.0f`). The
         # name stays `sub_X`; the managed identity is never inferred.
-        if target is not None and re.fullmatch(r'sub_[0-9a-f]+', name) is not None \
+        if target is not None and _RX_2.fullmatch(name) is not None \
                 and self._is_fp32_unary_leaf(target):
             value = self.reg('XMM0')
             width = None
@@ -3925,11 +3956,11 @@ task record (t61) for the measurement.
             a0 = dict.get(self.regs, 'RCX')
             s = None
             if a0 is not None and isinstance(a0.text, str):
-                m = re.match(r'&data_([0-9a-f]+)', a0.text)
+                m = _RX_15.match(a0.text)
                 if m:
                     s = self.bin.cstr(int(m.group(1), 16), 512)
                 else:
-                    m = re.match(r'&"([^"]*)"', a0.text)
+                    m = _RX_20.match(a0.text)
                     if m:
                         s = m.group(1)
             ann = None
@@ -4185,7 +4216,7 @@ task record (t61) for the measurement.
                             _ae._arr_inits = _inits
                         except AttributeError:
                             _inits = None
-                    if _inits is not None and re.fullmatch(r'\d+', _idx.strip()):
+                    if _inits is not None and _RX_23.fullmatch(_idx.strip()):
                         _inits[int(_idx)] = _val or 'default'
                         self.regs['RAX'] = _ae
                         if self.asm_comments and asm:
@@ -4851,11 +4882,11 @@ task record (t61) for the measurement.
                     # and the receiver cast `(T)x` fold too -- arg1 of an
                     # sret instance call is the receiver by the ABI
                     if rt2 == 'this' or '.' in rt2 or _BARE_TOKEN_RX.match(rt2) \
-                            or re.match(r'^s_[0-9a-fA-F]+$', rt2) \
-                            or (re.match(r'^[A-Za-z_]\w*$', rt2)
+                            or _RX_16.match(rt2) \
+                            or (_RX_26.match(rt2)
                                 and rt2 not in ('null', 'true', 'false', 'default')) \
-                            or re.match(r'^\([\w.<>\[\], ]+\)[\w.]+$', rt2) \
-                            or re.match(r'^[A-Za-z_][\w.]*(?:\[[^\[\]]*\])+$', rt2):
+                            or _RX_24.match(rt2) \
+                            or _RX_25.match(rt2):
                         if mbase2 == 'get_Item' and len(rest) == 2:
                             short2 = '%s[%s]' % (rt2, rest[1])
                         elif mbase2.startswith('get_') and len(rest) == 1:
@@ -4956,9 +4987,7 @@ task record (t61) for the measurement.
             # `self.Equals(...)` (see _value_receiver_field).
             if recv_txt and not recv_txt.startswith('&'):
                 _vfield = self._value_receiver_field(recv, m2)
-                if _vfield is not None and re.match(
-                        r'^(?:this|[A-Za-z_]\w*)(?:\.[A-Za-z_]\w*)*$',
-                        recv_txt):
+                if _vfield is not None and _RX_21.match(recv_txt):
                     recv_txt = '%s.%s' % (recv_txt, _vfield)
             mname = m2.name
             # A display budget must not change known instance dispatch. Keep
@@ -5048,7 +5077,7 @@ task record (t61) for the measurement.
                         _pb = bool((_pt[1] >> 29) & 1)
                     except Exception:
                         continue
-                    _m = re.fullmatch(r'([A-Za-z_]\w*)\.([A-Za-z_]\w*)', (_a or '').strip())
+                    _m = _RX_5.fullmatch((_a or '').strip())
                     if not _m:
                         continue
                     _x = _m.group(1)
@@ -5186,11 +5215,11 @@ task record (t61) for the measurement.
             a0 = args[0]
             if a0.startswith('&') and ('.' in a0
                                        or _BARE_TOKEN_RX.match(a0[1:])
-                                       or re.match(r'^s_[0-9a-fA-F]+$', a0[1:])):
+                                       or _RX_16.match(a0[1:])):
                 a0 = a0[1:]
             if a0 != args[0] or a0 == 'this' or '.' in a0 \
                     or _BARE_TOKEN_RX.match(a0) \
-                    or re.match(r'^s_[0-9a-fA-F]+$', a0):
+                    or _RX_16.match(a0):
                 args[0] = a0
                 cand = '%s.%s(%s)' % (_recv_fold(args[0]), mdot, self._render_args(args[1:]))
                 # fix 137: proved accessor rows use member syntax
@@ -5236,7 +5265,7 @@ task record (t61) for the measurement.
         # the klass arg was a nested init call instead of a klass-tracked
         # register (see the klass-kind branch above).
         if name == 'il2cpp_array_new' and args:
-            m0 = re.search(r'typeof\(([^[]+)(\[(,*)\])\)', args[0])
+            m0 = _RX_7.search(args[0])
             if m0:
                 rank = 1 + len(m0.group(3))
                 if len(args) > 1 + rank:
@@ -5252,8 +5281,8 @@ task record (t61) for the measurement.
                     self.emit(ins.ip, '', asm)
                 return
         if name == 'il2cpp_object_new' and args and \
-                re.match(r'^\w+\(', args[0]) and 'typeof(' in args[0]:
-            m0 = re.search(r'typeof\(([^)]+)\)', args[0])
+                _RX_8.match(args[0]) and 'typeof(' in args[0]:
+            m0 = _RX_9.search(args[0])
             if m0:
                 allocation = Expr('new %s()' % m0.group(1), None, 'obj')
                 allocation._alloc = allocation.text
@@ -5263,7 +5292,7 @@ task record (t61) for the measurement.
                 return
         if name in self.RT_ARITY and len(args) > self.RT_ARITY[name]:
             args = args[:self.RT_ARITY[name]]
-        elif re.fullmatch(r'sub_[0-9a-f]+', name):
+        elif _RX_2.fullmatch(name):
             # fix 132: the callee's entry-live registers decide the
             # positional list (see il2cpp/entrylive.py); no proof keeps
             # the four-GPR spray.
@@ -5338,7 +5367,7 @@ task record (t61) for the measurement.
                     sz = self.il._sf_field_size((m2.declaring, 0x11 << 16), 0) \
                         if dt is not None and dt.is_valuetype else None
                     slot = args[0][1:] if args and args[0].startswith('&') else None
-                    if slot is None and args and re.match(r'^s_[0-9a-fA-F]+$', args[0]):
+                    if slot is None and args and _RX_16.match(args[0]):
                         # the member fold strips the `&` (1899-1912);
                         # a slot-shaped receiver still names its home
                         # (18054: `s_48.ctor(t0, t1)` lost both `&`
@@ -5436,7 +5465,7 @@ task record (t61) for the measurement.
         # fix 132b: the caller's own code reads XMM0 -- a volatile
         # register the call just clobbered -- as the result, with a
         # scalar width, before touching RAX: the value lives in XMM0.
-        if re.fullmatch(r'sub_[0-9a-f]+', name):
+        if _RX_2.fullmatch(name):
             fw = xmm0_result_width(self.bin, ins.next_ip)
             if fw is None:
                 # A branch is not a return-type guess: every bounded native

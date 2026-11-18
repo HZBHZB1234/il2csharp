@@ -15,6 +15,13 @@ from il2cpp.binary import PE
 from il2cpp.names import ident_name
 from il2cpp.text import imm_of
 
+# Inline `re.<fn>("literal", ...)` calls hoisted to compiled patterns:
+# `re` caches 512 patterns, and a lift feeds it 300+ distinct literals,
+# so the cache thrashed (re._compile: 17.2 s / 433 k calls / 21 k real
+# compilations over 250 lifted methods). `re.sub(p, r, s, c, f)` IS
+# `_compile(p, f).sub(r, s, c)`, so these are the same calls.
+_RX_1 = re.compile(r'[A-Za-z_][A-Za-z_0-9]*')
+
 
 _NONVOLATILE = frozenset((Register.RBX, Register.RBP, Register.RSI, Register.RDI,
                           Register.R12, Register.R13, Register.R14, Register.R15))
@@ -107,7 +114,7 @@ def lift_u32_string_fold(il, method, td, insns, skip=(), eh=None):
                 or not _primitive(il.types[ps[0].type], 0x0e)):
             return None
         parameter = ident_name(ps[0].name)
-        if not re.fullmatch(r'[A-Za-z_][A-Za-z_0-9]*', parameter):
+        if not _RX_1.fullmatch(parameter):
             return None
         # Complete, contiguous, prefix-free instruction stream. No skipped
         # guards, cold islands, inserted stores or alternate entry are erased.

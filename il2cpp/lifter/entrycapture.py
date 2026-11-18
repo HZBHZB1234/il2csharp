@@ -11,6 +11,15 @@ from il2cpp.lifter.entryorigin import EntryInt32Origin
 from il2cpp.names import safe_ident
 from il2cpp.x64 import ARG_REGS
 
+# Inline `re.<fn>("literal", ...)` calls hoisted to compiled patterns:
+# `re` caches 512 patterns, and a lift feeds it 300+ distinct literals,
+# so the cache thrashed (re._compile: 17.2 s / 433 k calls / 21 k real
+# compilations over 250 lifted methods). `re.sub(p, r, s, c, f)` IS
+# `_compile(p, f).sub(r, s, c)`, so these are the same calls.
+_RX_1 = re.compile(r'\w+')
+_RX_2 = re.compile(r'^\s*unsafe\b')
+_RX_3 = re.compile(r'@?[A-Za-z_]\w*')
+
 
 class EntryCaptureDeclined(ValueError):
     """The entire speculative body must be discarded, not partly repaired."""
@@ -44,7 +53,7 @@ class EntryInt32Captures:
         params = lift.meta.method_params(method)
         names = [safe_ident(p.name) for p in params]
         if (len({n.lstrip('@') for n in names}) != len(names)
-                or any(re.fullmatch(r'@?[A-Za-z_]\w*', n) is None for n in names)):
+                or any(_RX_3.fullmatch(n) is None for n in names)):
             return
         base = int(lift.il.returns_sret(lift.il.types[method.return_type]))
         base += int(not method.is_static)
@@ -111,7 +120,7 @@ class EntryInt32Captures:
         code = '\n'.join(masked)
         if len(code) != len(source):
             raise EntryCaptureDeclined('literal mask changed source coordinates')
-        reserved = set(re.findall(r'\w+', source))
+        reserved = set(_RX_1.findall(source))
         reserved.update(safe_ident(p.name).lstrip('@') for p in
                         self._lift.meta.method_params(self.method))
         # A dry-only marker must not escape just because another parameter has
@@ -153,7 +162,7 @@ class EntryInt32Captures:
         # Only the canonical envelope emitted by _structure is supported.
         if result[:2] == ['unsafe', '{']:
             result[2:2] = declarations
-        elif result and re.match(r'^\s*unsafe\b', result[0]):
+        elif result and _RX_2.match(result[0]):
             raise EntryCaptureDeclined('unsupported unsafe envelope')
         else:
             result[:0] = declarations

@@ -7,6 +7,19 @@ from il2cpp.names import repr_f32, repr_f64
 from il2cpp.runtime.meta import IMM_OPS, meta_lit_repr
 from il2cpp.text import _ATOM_PREC, _BIN_PREC, _bin_txt, _fold_bin, _has_top_ternary, _int_lit, _term_up, disp_add, imm_of, reg_name, sdisp, strip_outer
 from il2cpp.x64 import ARG_REGS, RMW_OPS, STORE_MNEMONICS, VOLATILE, _CMOV_AS_J, _SFPF, _reg_size, flag_cond, _UNSIGNED_FLAGS, narrow_cmp_width, narrow_unsigned_cmp
+
+# Inline `re.<fn>("literal", ...)` calls hoisted to compiled patterns:
+# `re` caches 512 patterns, and a lift feeds it 300+ distinct literals,
+# so the cache thrashed (re._compile: 17.2 s / 433 k calls / 21 k real
+# compilations over 250 lifted methods). `re.sub(p, r, s, c, f)` IS
+# `_compile(p, f).sub(r, s, c)`, so these are the same calls.
+_RX_1 = re.compile(r'\bsub_[0-9a-fA-F]+\s*\(')
+_RX_2 = re.compile(r'^([\w.\[\]]+) \+ (.+?) \* (\d+)$')
+_RX_3 = re.compile(r'^[\w$]+$')
+_RX_4 = re.compile(r'([A-Za-z_]\w*)\.([A-Za-z_]\w*)')
+_RX_5 = re.compile(r's_[0-9a-fA-F]+')
+_RX_6 = re.compile(r'typeof\(([^[]+)(\[(,*)\])\)')
+_RX_7 = re.compile(r'sub_[0-9a-f]+')
 try:
     _MN_NAME = {getattr(Mnemonic, n): n for n in ('MOV', 'MOVZX', 'MOVSX', 'MOVSXD', 'CMP', 'TEST')}
 except Exception:                       # no iced (portable fakes)
@@ -220,7 +233,7 @@ class _InsnMixin:
             # null test would not mean what the pointer test means.
             return None
         core = strip_outer(rt)
-        if re.search(r'\bsub_[0-9a-fA-F]+\s*\(', rt):
+        if _RX_1.search(rt):
             # An unresolved call's declared return type is a guess (this
             # emitter spells the unknown ones `object`), so the null test
             # could be a reference test. Keep the pointer spelling.
@@ -232,7 +245,7 @@ class _InsnMixin:
             # Measured 0 of 377 real folds, so this is a trap, not a loss:
             # decline and keep today's text.
             return None
-        if re.match(r'^[\w$]+$', core) and core not in ('this', 'base'):
+        if _RX_3.match(core) and core not in ('this', 'base'):
             # A bare identifier is a temp/parameter whose C# DECLARED type
             # is decided downstream -- and that type is honestly `object`
             # whenever the value's only proof is a merge (measured: 2,473
@@ -586,7 +599,7 @@ class _InsnMixin:
                             self.regs.pop(r, None)
                         return
                     if nm == 'il2cpp_array_new' and args and args[0].startswith('typeof('):
-                        m0 = re.search(r'typeof\(([^[]+)(\[(,*)\])\)', args[0])
+                        m0 = _RX_6.search(args[0])
                         if m0:
                             rank = 1 + len(m0.group(3))
                             dims = [a for a in args[1:1 + rank] if a and a != '_']
@@ -608,7 +621,7 @@ class _InsnMixin:
                             arg_exprs = arg_exprs[:_keep]
                     if _eff_nm in self.RT_ARITY and len(args) > self.RT_ARITY[_eff_nm]:
                         args = args[:self.RT_ARITY[_eff_nm]]
-                    elif tail_nm is None and re.fullmatch(r'sub_[0-9a-f]+', nm) and len(args) > 4:
+                    elif tail_nm is None and _RX_7.fullmatch(nm) and len(args) > 4:
                         args = args[:4]
                     self._emit_tail(ip, '%s(%s)' % (
                         _eff_nm, self._render_args(args)), asm)
@@ -1880,7 +1893,7 @@ class _InsnMixin:
             vb = int(btxt, 0)
         except (ValueError, TypeError):
             return None
-        m = re.match(r'^([\w.\[\]]+) \+ (.+?) \* (\d+)$', a_txt)
+        m = _RX_2.match(a_txt)
         if m is None or self._ty_kind(ty) != 'arr':
             return None
         head, itxt, s_txt = m.group(1), m.group(2), m.group(3)
@@ -2735,8 +2748,7 @@ class _InsnMixin:
             # Display-only: every bookkeeping key below stays on raw `lv`.
             _fold = None
             try:
-                _mx = re.fullmatch(r'([A-Za-z_]\w*)\.([A-Za-z_]\w*)',
-                                    (lv or '').strip())
+                _mx = _RX_4.fullmatch((lv or '').strip())
                 if _mx is not None and ins.op_kind(1) == OpKind.REGISTER:
                     _re2 = self.reg(reg_name(ins.op1_register))
                     _rty = _re2.ty if _re2 is not None else None
@@ -2903,7 +2915,7 @@ class _InsnMixin:
         one field), the offset-0 field must exist at its exact width, and
         the rendered literal must compile there (integer fields always do;
         enum/bool/float fields only when `_fimm` names the member)."""
-        if not isinstance(lv, str) or not re.fullmatch(r's_[0-9a-fA-F]+', lv):
+        if not isinstance(lv, str) or not _RX_5.fullmatch(lv):
             return None
         ty = (getattr(self, 'slot_types', None) or {}).get(lv)
         if not isinstance(ty, tuple) or ((ty[1] >> 29) & 1) \

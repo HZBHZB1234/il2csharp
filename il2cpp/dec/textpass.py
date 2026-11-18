@@ -7,6 +7,26 @@ from il2cpp.runtime.fields import _storage_name
 from il2cpp.stmt_text import _fix_cond_line, _rsplit_op, _split_top
 from il2cpp.text import mask_spans as _mask_spans
 
+# Inline `re.<fn>("literal", ...)` calls hoisted to compiled patterns:
+# `re` caches 512 patterns, and a lift feeds it 300+ distinct literals,
+# so the cache thrashed (re._compile: 17.2 s / 433 k calls / 21 k real
+# compilations over 250 lifted methods). `re.sub(p, r, s, c, f)` IS
+# `_compile(p, f).sub(r, s, c)`, so these are the same calls.
+_RX_1 = re.compile(r'\(\([A-Za-z_][\w$]*\*\)')
+_RX_2 = re.compile(r'^!\((.*)\)$')
+_RX_3 = re.compile(r'\{\d')
+_RX_4 = re.compile(r'^(\s*)default\s*=.*;$')
+_RX_5 = re.compile(r'^\(\(byte\*\)[^()=]*\)(?:\[0\])?;')
+_RX_6 = re.compile(r'\s*\.\s*([A-Za-z_]\w*)')
+_RX_7 = re.compile(r'\*\x28')
+_RX_8 = re.compile(r':\s*default\b')
+_RX_9 = re.compile(r'[A-Za-z_]\w*$')
+_RX_10 = re.compile(r'\s*(?:[<>=|+*/%^\[\].&:-]|!(?==))|\s*[.,);}]|\s*$|\s*\?')
+_RX_11 = re.compile(r'[A-Za-z0-9_)\]>]')
+_RX_12 = re.compile(r'[A-Za-z0-9_)\]]')
+_RX_13 = re.compile(r'^(?:get|set)_')
+_RX_14 = re.compile(r';|(?<![=!<>])=(?!=)')
+
 def _needs_unsafe_block(lines):
     """True when any rendered line uses unsafe pointer syntax: a raw
     `*(...)` deref, a `(T*)` pointer cast of any primitive spelling (fix
@@ -14,7 +34,7 @@ def _needs_unsafe_block(lines):
     for ln in lines:
         if '*(' in ln or '*))' in ln or _has_arrow(ln):
             return True
-        if re.search(r'\(\([A-Za-z_][\w$]*\*\)', ln):
+        if _RX_1.search(ln):
             return True
     return False
 
@@ -61,7 +81,7 @@ class _TextPassMixin:
     @classmethod
     def _simplify_cond(cls, c: str) -> str:
         c = c.strip()
-        m = re.match(r'^!\((.*)\)$', c)
+        m = _RX_2.match(c)
         if m and cls._negation_spans_whole(c):
             inner = m.group(1).strip()
             for op, neg in cls.NEG.items():
@@ -196,7 +216,7 @@ class _TextPassMixin:
                 return hole_text(args[n], mo.group(2) or '')
 
             body = self._FMT_HOLE_RX.sub(hole, body)
-            if re.search(r'\{\d', body):
+            if _RX_3.search(body):
                 idx = i
                 continue
             rep = '$"' + body.replace('\x01', '{{').replace('\x02', '}}') + '"'
@@ -472,7 +492,7 @@ class _TextPassMixin:
                                              text[m2.end():].lstrip())
                 else:
                     masked, _ = _mask_line_spans(text, False)
-                    mm = re.search(r'\*\x28', masked)
+                    mm = _RX_7.search(masked)
                     if mm:
                         i = mm.start() + 1
                         depth = 0
@@ -513,7 +533,7 @@ class _TextPassMixin:
                             # of those four comparison operators -- or a
                             # statement-terminating `;` should still
                             # block the conversion.
-                            elif not re.search(r';|(?<![=!<>])=(?!=)', inner):
+                            elif not _RX_14.search(inner):
                                 text = text[:mm.start()] + '((byte*)%s)[0]' % inner + text[j + 1:]
                     if text == m:
                         break
@@ -1481,7 +1501,7 @@ class _TextPassMixin:
                 break
             inner = masked[j:closed]
             if '<' in inner:
-                m2 = re.match(r'\s*\.\s*([A-Za-z_]\w*)', masked[closed + 1:])
+                m2 = _RX_6.match(masked[closed + 1:])
                 if m2 is not None:
                     # the edit span stops at the member name so the `= v`
                     # tail is left exactly as written
@@ -1567,13 +1587,13 @@ class _TextPassMixin:
                         row = meta.properties[td.property_start + k]
                         nm = self._nm(meta, row[0])
                         if nm:
-                            out.add(re.sub(r'^(?:get|set)_', '', nm))
+                            out.add(_RX_13.sub('', nm))
                     for k in range(getattr(td, 'method_count', 0)):
                         mi = getattr(td, 'method_start', 0) + k
                         if 0 <= mi < len(meta.methods):
                             nm = self._nm(meta, meta.methods[mi].name)
                             if nm:
-                                out.add(re.sub(r'^(?:get|set)_', '', nm))
+                                out.add(_RX_13.sub('', nm))
                     for k in range(getattr(td, 'field_count', 0)):
                         fi = td.field_start + k
                         if 0 <= fi < len(meta.fields):
@@ -1874,16 +1894,16 @@ class _TextPassMixin:
                         k -= 1
                     back = s[k] if k >= 0 else ''
                     if back.isalnum() or back == '_':
-                        w = re.search(r'[A-Za-z_]\w*$', s[:k + 1])
+                        w = _RX_9.search(s[:k + 1])
                         if w and w.group(0) in _OPENS_EXPR:
                             back = ''
                     # `?` is deliberately NOT a back-value: a `? ?` chain
                     # must rewrite BOTH marks so the `unknown unknown`
                     # collapse below folds it to one `unknown`.
-                    if not (re.match(r'[A-Za-z0-9_)\]>]', prev)
-                            or re.match(r'[A-Za-z0-9_)\]]', back)):
+                    if not (_RX_11.match(prev)
+                            or _RX_12.match(back)):
                         tail = s[i + 1:]
-                        if re.match(r'\s*(?:[<>=|+*/%^\[\].&:-]|!(?==))|\s*[.,);}]|\s*$|\s*\?', tail):
+                        if _RX_10.match(tail):
                             out.append('unknown')
                             i += 1
                             continue
@@ -1974,7 +1994,7 @@ class _TextPassMixin:
                     # SetSelectedSortingIndex, Service.cs asyncService1).
                     live_q = []
                 if c == ':':
-                    m = re.match(r':\s*default\b', s[i:])
+                    m = _RX_8.match(s[i:])
                     if m:
                         nxt = i + len(m.group(0))
                         if nxt >= n or s[nxt] in ');,':
@@ -1991,14 +2011,13 @@ class _TextPassMixin:
         raw = [self._fix_select(ln) for ln in raw]
         # a store INTO an untracked address (`?addr = v;`) cannot be
         # re-expressed; keep the fact as a comment, drop the impossible line
-        raw = [re.sub(r'^(\s*)default\s*=.*;$',
-                      r'\1/* store into untracked ?addr elided */', ln) for ln in raw]
+        raw = [_RX_4.sub(r'\1/* store into untracked ?addr elided */', ln) for ln in raw]
         needs_unsafe = _needs_unsafe_block(raw)
         # drop pure value-discard statements: a line that IS only a
         # pointer cast/index with no assignment or call has no effect
         cleaned = []
         for ln in raw:
-            if re.match(r'^\(\(byte\*\)[^()=]*\)(?:\[0\])?;', ln):
+            if _RX_5.match(ln):
                 continue
             cleaned.append(ln)
         # drop duplicate call statements followed by var tN = <same call>

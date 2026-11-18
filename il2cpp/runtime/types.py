@@ -3,6 +3,16 @@ from il2cpp.common import compressed_int, csharp_type_name, i32, read_compressed
 from il2cpp.csharp import FA_LITERAL, FA_STATIC, field_attrs
 from il2cpp.names import sanitize_qualifier
 
+# Inline `re.<fn>("literal", ...)` calls hoisted to compiled patterns:
+# `re` caches 512 patterns, and a lift feeds it 300+ distinct literals,
+# so the cache thrashed (re._compile: 17.2 s / 433 k calls / 21 k real
+# compilations over 250 lifted methods). `re.sub(p, r, s, c, f)` IS
+# `_compile(p, f).sub(r, s, c)`, so these are the same calls.
+_RX_1 = re.compile(r'^(.*)`(\d+)$')
+_RX_2 = re.compile(r'_(\d+)$')
+_RX_3 = re.compile(r'__StaticArrayInitTypeSize=(\d+)')
+_RX_4 = re.compile(r'\$ArrayType=(\d+)')
+
 _SYNTH_NEXT_VA = [0x70000000]
 
 
@@ -92,8 +102,8 @@ class _TypesMixin:
                 # <PrivateImplementationDetails>, so the terminal segment
                 # matches — never the string start, which an owner prefix
                 # would defeat (leaving an unparseable `=`).
-                nm = re.sub(r'__StaticArrayInitTypeSize=(\d+)', r'__StaticArrayInitTypeSize_\1', nm)
-                nm = re.sub(r'\$ArrayType=(\d+)', r'_ArrayType_\1', nm)
+                nm = _RX_3.sub(r'__StaticArrayInitTypeSize_\1', nm)
+                nm = _RX_4.sub(r'_ArrayType_\1', nm)
         elif te == 0x0f:  # ptr
             inner = self.type_from_ptr(data)
             nm = self.type_name(inner, depth + 1) + '*'
@@ -296,7 +306,7 @@ class _TypesMixin:
             if not own_all:
                 # No container to split: backtick (if any) decides below.
                 return None
-            m = re.match(r'^(.*)`(\d+)$', td.name or '')
+            m = _RX_1.match(td.name or '')
             if not m:
                 outer = self._type_param_names(self.meta.typedefs[oi])
                 if len(own_all) <= len(outer) and list(own_all) == list(outer[:len(own_all)]):
@@ -324,7 +334,7 @@ class _TypesMixin:
         except Exception:
             pass
         try:
-            m = re.match(r'^(.*)`(\d+)$', td.name or '')
+            m = _RX_1.match(td.name or '')
         except Exception:
             return 0
         return int(m.group(2)) if m else 0
@@ -671,7 +681,7 @@ class _TypesMixin:
             # 113/117: EqualityComparer_1<T>) while metadata names
             # use `N -- try the exact key first so genuinely-named
             # Foo_2 rows still resolve, then the normalized one.
-            norm = re.sub(r'_(\d+)$', r'`\1', base)
+            norm = _RX_2.sub(r'`\1', base)
             td_idx = idx.get(norm) if norm != base else None
         if td_idx is None:
             return None
