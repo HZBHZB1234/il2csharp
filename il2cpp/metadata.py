@@ -1,6 +1,13 @@
 from il2cpp.prelude import *  # noqa: F401,F403
+from array import array
 from il2cpp.common import i32, u32
 from il2cpp.mmapfile import read_input
+
+# Row objects are ~950 k of them, and a plain dataclass instance carries a
+# `__dict__` (176-288 bytes each): measured, that is 300+ MB of the loader's
+# ~860 MB private commit. `slots=True` is a 3.10+ keyword, so 3.9 keeps the
+# dict form -- this is a footprint optimisation, never a semantic one.
+_ROW_KW = {'slots': True} if sys.version_info >= (3, 10) else {}
 
 HEADER_TABLES = [
     # (name, struct_size or None)
@@ -416,7 +423,11 @@ class Metadata:
         else:
             self.interfaces = [i32(d, ifo + i * 4) for i in range(ifc // 4)]
         vto, vtc = h['vtableMethodsOffset'], h['vtableMethodsSize']
-        self.vtable_methods = [u32(d, vto + i * 4) for i in range(vtc // 4)]
+        # 3.26 M u32 slots: a list of boxed ints cost ~117 MB here (26 MB of
+        # list pointers + 91 MB of int objects); `array('I')` is 13 MB and
+        # indexes identically.
+        self.vtable_methods = array('I', (
+            u32(d, vto + i * 4) for i in range(vtc // 4)))
 
         # Generic parameter constraints: ONE flat TypeIndex array, ranged by
         # each generic parameter row's (constraintsStart, constraintsCount).

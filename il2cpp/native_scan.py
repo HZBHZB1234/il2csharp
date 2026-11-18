@@ -68,6 +68,31 @@ def byte_view_of(binary, va, count):
     return fn(va, count) if fn is not None else None
 
 
+def pdata_ranges(data, offset, count, image_base):
+    """`.pdata` unwind records as (starts, ends), sorted by start.
+
+    Returns uint64 arrays over the valid records (`s_rva != 0 and e_rva >
+    s_rva`, in the order the loader's loop accepted them), or None when numpy
+    is unavailable. 2.8 M records on limbus: a list of tuples is 67 MB of
+    containers for 45 MB of data, and building it needs a 235 MB transient of
+    unpacked ints.
+    """
+    if not enabled() or count <= 0:
+        return None
+    dtype = _np.dtype([('s', '<u4'), ('e', '<u4'), ('u', '<u2'), ('pad', '<u2')])
+    try:
+        rec = _np.frombuffer(data, dtype=dtype, count=count, offset=offset)
+    except (ValueError, TypeError):
+        return None
+    starts = rec['s']
+    ends = rec['e']
+    keep = (starts != 0) & (ends > starts)
+    starts = starts[keep].astype(_np.uint64) + _np.uint64(image_base)
+    ends = ends[keep].astype(_np.uint64) + _np.uint64(image_base)
+    order = _np.argsort(starts, kind='stable')
+    return starts[order], ends[order]
+
+
 def byte_view(data, offset, count):
     """Zero-copy uint8 view, or None. Works on bytes and on an mmap."""
     if not enabled() or count <= 0:

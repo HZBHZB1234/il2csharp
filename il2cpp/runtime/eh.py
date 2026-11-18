@@ -1,4 +1,32 @@
 from il2cpp.prelude import *  # noqa: F401,F403
+from array import array
+from il2cpp import native_scan
+
+
+class _RangeTable:
+    """`(start, end)` pairs over two packed arrays.
+
+    `.pdata` holds 2.8 M records on limbus; a list of tuples is 67 MB of
+    containers for 45 MB of data. This keeps the sequence shape every caller
+    uses (`len`, iteration, `table[i] -> (start, end)`) over two `array('Q')`s
+    (or the numpy arrays the vectorised parse produces), and nothing else.
+    """
+
+    __slots__ = ('starts', 'ends')
+
+    def __init__(self, starts, ends):
+        self.starts = starts
+        self.ends = ends
+
+    def __len__(self):
+        return len(self.starts)
+
+    def __getitem__(self, i):
+        return (self.starts[i], self.ends[i])
+
+    def __iter__(self):
+        return zip(self.starts, self.ends)
+
 
 class _EhMixin:
     def load_function_bounds(self):
@@ -8,20 +36,33 @@ class _EhMixin:
         pd = next((s for s in b.sections if s.name == '.pdata'), None)
         if pd:
             o, n = pd.offset, pd.size // 12
+            packed = native_scan.pdata_ranges(b.d, o, n, b.image_base)
+            if packed is not None:
+                # `array('Q')`, not the raw numpy arrays: `function_extent` is
+                # on the hot path (every call target) and bisect/indexing then
+                # hands back plain ints instead of numpy scalars, while the
+                # footprint stays 2 x 8 bytes per record.
+                starts = array('Q', packed[0])
+                ends = array('Q', packed[1])
+                self.func_ranges = _RangeTable(starts, ends)
+                self._starts = starts
+                import bisect
+                self._bisect = bisect
+                return
             ranges = []
             for i in range(n):
                 s_rva, e_rva, _ = struct.unpack_from('<IIH', b.d, o + i * 12)
                 if s_rva and e_rva > s_rva:
                     ranges.append((b.image_base + s_rva, b.image_base + e_rva))
             ranges.sort()
-            self.func_ranges = ranges
+            self.func_ranges = _RangeTable(array('Q', (r[0] for r in ranges)),
+                                           array('Q', (r[1] for r in ranges)))
             import bisect
-            starts = [r[0] for r in ranges]
-            self._starts = starts
+            self._starts = self.func_ranges.starts
             self._bisect = bisect
         else:
-            self.func_ranges = []
-            self._starts = []
+            self.func_ranges = _RangeTable(array('Q'), array('Q'))
+            self._starts = self.func_ranges.starts
 
     def function_extent(self, va) -> Tuple[int, int]:
         """best-effort (start,end) of the function containing va."""
