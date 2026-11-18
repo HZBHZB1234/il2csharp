@@ -95,22 +95,96 @@ def census():
             'by_type': {k: counts[k] for k in interesting if k in counts}}
 
 
+def state_digest(meta, il):
+    """One hash over the entire resolved loader state.
+
+    This is the equivalence proof for `--no-numpy` (and for any future change
+    to the loader scans): the same binary must resolve to the same addresses,
+    the same module table, the same function bounds, the same icall/pinvoke
+    cell maps, and the same per-method address map. A digest that only sampled
+    would hide exactly the kind of silent misread the loader can produce.
+    """
+    import hashlib
+    h = hashlib.sha256()
+
+    def add(value):
+        h.update(repr(value).encode('utf-8', 'replace'))
+        h.update(b'\x1f')
+
+    for name in ('code_reg_va', 'meta_reg_va', 'meta_reg_anchor',
+                 'code_gen_modules_field', 'unresolved_static_call_ptrs',
+                 'unresolved_instance_call_ptrs', 'unresolved_virtual_call_count',
+                 'unresolved_virtual_call_ptrs', 'invoker_pointers_count',
+                 'invoker_pointers', 'generic_adjustor_thunks',
+                 'generic_method_pointers_count', 'generic_method_pointers',
+                 'reverse_p_invoke_count', 'reverse_p_invoke_wrappers',
+                 'rt_icall_resolve', 'rt_pinvoke_resolve',
+                 'generic_classes_count', 'generic_insts_count',
+                 'generic_method_table_count', 'types_count',
+                 'method_specs_count', 'field_offsets_count', 'type_sizes_count'):
+        add((name, getattr(il, name, None)))
+    add(sorted(getattr(il, 'modules', {}) or {}))
+    for name, value in sorted((getattr(il, 'modules', {}) or {}).items()):
+        add((name, getattr(value, '__dict__', repr(value))))
+    add(('func_ranges_len', len(getattr(il, 'func_ranges', ()) or ())))
+    for lo, hi in (getattr(il, 'func_ranges', ()) or ()):
+        h.update(b'%d,%d;' % (lo, hi))
+    for name in ('bss_usage_map', 'icall_cells', 'pinvoke_map', 'pinvoke_cells',
+                 'pinvoke_stubs'):
+        table = getattr(il, name, None)
+        if not isinstance(table, dict):
+            add((name, table))
+            continue
+        add((name, len(table)))
+        for key in sorted(table, key=repr):
+            add((key, table[key]))
+    add(('types_len', len(getattr(il, 'types', ()) or ())))
+    for entry in (getattr(il, 'types', ()) or ()):
+        h.update(repr(entry).encode('utf-8', 'replace'))
+        h.update(b';')
+    for name in ('method_specs', 'field_offsets', 'type_sizes', 'type_ptrs',
+                 'generic_classes', 'generic_insts', 'generic_method_table'):
+        table = getattr(il, name, None)
+        try:
+            size = len(table) if table is not None else None
+        except TypeError:                 # a bare pointer/count, not a table
+            add((name, repr(table)))
+            continue
+        add((name, size))
+        if table:
+            for entry in table:
+                h.update(repr(entry).encode('utf-8', 'replace'))
+                h.update(b';')
+    for m in meta.methods:
+        h.update(b'%d,%d,%d;' % (m.index, m.addr, m.image))
+    add(('typedefs', len(meta.typedefs), len(meta.fields), len(meta.params)))
+    return h.hexdigest()
+
+
 def main(argv):
     ap = argparse.ArgumentParser(prog='load_profile')
     ap.add_argument('--fixture', default=None, help='fixture id from fixtures/registry.json')
     ap.add_argument('--metadata', default=None)
     ap.add_argument('--binary', default=None)
     ap.add_argument('--json', default=None, help='write the full report here')
+    ap.add_argument('--profile', type=int, default=0,
+                    help='cProfile the load and print the top N by tottime')
     ap.add_argument('--tracing', action='store_true',
                     help='enable tracemalloc attribution (slows allocs 2-3x)')
     ap.add_argument('--no-mmap', action='store_true',
                     help='read the inputs instead of mapping them (A/B for the mmap change)')
+    ap.add_argument('--no-numpy', action='store_true',
+                    help='force the pure-Python loader scans (equivalence check, see state digest)')
     args = ap.parse_args(argv[1:])
 
     if args.no_mmap:
         import il2cpp.mmapfile as _mmapfile
         _mmapfile.MAP_THRESHOLD = 1 << 62
         print('mmap disabled: inputs are copied into the heap')
+    if args.no_numpy:
+        import il2cpp.native_scan as _native_scan
+        _native_scan.disable()
+        print('vectorised scans disabled: pure-Python loader path')
 
     gmd, bp = args.metadata, args.binary
     fixture = args.fixture
@@ -124,6 +198,13 @@ def main(argv):
 
     if args.tracing:
         tracemalloc.start(25)
+    if args.profile:
+        import cProfile
+        import pstats
+        prof = cProfile.Profile()
+        prof.enable()
+    else:
+        prof = None
     marks, report = Marks(), {}
     marks.start()
 
@@ -153,7 +234,31 @@ def main(argv):
     il.resolve_method_addrs()
     marks.mark('resolve_method_addrs()')
 
+    total = sum(r['sec'] for r in marks.rows)
+    report['marks'] = marks.rows
+    report['total_sec'] = round(total, 2)
+    # the footprint is read BEFORE the census/digest below: both walk every
+    # object and every table, so measuring after them would report their
+    # temporaries as if they were the load's
+    ws, private = rss_mb()
+    report['total_ws_mb'] = ws
+    report['total_private_mb'] = private
+    print('TOTAL %.2fs  ws=%sMB  private=%sMB  live objects=%d'
+          % (total, ws, private, len(gc.get_objects())), flush=True)
+
     report['census_after_load'] = census()
+    report['state_digest'] = state_digest(meta, il)
+    if prof is not None:
+        prof.disable()
+        import pstats
+        import io as _io
+        sio = _io.StringIO()
+        stats = pstats.Stats(prof, stream=sio)
+        stats.sort_stats('tottime').print_stats(args.profile)
+        text = sio.getvalue()
+        print('--- cProfile of the load (tottime) ---', flush=True)
+        print(text[:10000], flush=True)
+        report['cprofile'] = text[:20000]
     report['counts'] = {
         'methods': len(meta.methods), 'typedefs': len(meta.typedefs),
         'images': len(meta.images), 'fields': len(meta.fields),
@@ -180,11 +285,8 @@ def main(argv):
     total = sum(r['sec'] for r in marks.rows)
     report['marks'] = marks.rows
     report['total_sec'] = round(total, 2)
-    ws, private = rss_mb()
-    report['total_ws_mb'] = ws
-    report['total_private_mb'] = private
-    print('TOTAL %.2fs  ws=%sMB  private=%sMB  live objects=%d'
-          % (total, ws, private, report['census_after_load']['total_objects']))
+    print('TOTAL %.2fs  live objects=%d'
+          % (total, report['census_after_load']['total_objects']))
 
     if args.json:
         import json

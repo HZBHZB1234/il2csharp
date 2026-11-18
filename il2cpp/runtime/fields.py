@@ -1,4 +1,5 @@
 from il2cpp.prelude import *  # noqa: F401,F403
+from il2cpp import native_scan
 from il2cpp.common import csharp_type_name, u64
 from il2cpp.csharp import (FA_LITERAL, FA_STATIC, auto_property_name,
                            field_attrs, source_field_name)
@@ -122,12 +123,26 @@ class _FieldsMixin:
             data = b.read(sec.addr, sec.rawsize)
             if not data:
                 continue
-            pos = 0
-            while True:
-                p = data.find(pat, pos)
-                if p < 0:
-                    break
-                pos = p + 1
+            view = native_scan.byte_view_of(b, sec.addr, sec.rawsize)
+            if view is not None:
+                # Vectorised candidate discovery (il2cpp/native_scan.py); the
+                # per-hit tail walk below is byte-for-byte the original.
+                cand = [int(p) for p in native_scan.pattern_positions(view, pat)]
+                hits = (p for p in cand
+                        if p + 12 <= len(data) and data[p + 7] == 0xE8)
+            else:
+                def _hits():
+                    pos = 0
+                    while True:
+                        p = data.find(pat, pos)
+                        if p < 0:
+                            return
+                        pos = p + 1
+                        if p + 12 > len(data) or data[p + 7] != 0xE8:
+                            continue
+                        yield p
+                hits = _hits()
+            for p in hits:
                 # lea rcx,[rel SIG]  (7 bytes)
                 # call rel32        (5 bytes, at p+7)
                 # then the cached store `mov [rel CELL],rax` -- which this
@@ -272,23 +287,42 @@ class _FieldsMixin:
         if not helper:
             return cells
         from iced_x86 import Decoder, DecoderOptions
-        pat = b'\xe8'
         for sec in b.sections:
             if not sec.is_exec or sec.is_bss or sec.rawsize < 32:
                 continue
             data = b.read(sec.addr, sec.rawsize)
             if not data:
                 continue
-            pos = 0
-            while True:
-                p = data.find(pat, pos)
-                if p < 0:
-                    break
-                pos = p + 1
-                tgt = sec.addr + p + 5 + int.from_bytes(
-                    data[p + 1:p + 5], 'little', signed=True)
-                if tgt != helper:
-                    continue
+            view = native_scan.byte_view_of(b, sec.addr, sec.rawsize)
+            if view is not None:
+                # Vectorised candidate discovery (il2cpp/native_scan.py): the
+                # 0xE8 scan and the rel32 arithmetic were the whole cost (67 s
+                # of the load). The per-hit decode below is unchanged.
+                positions, targets = native_scan.call_targets(view, sec.addr, 5)
+                sites = [int(p) for p, t in zip(positions, targets)
+                         if int(t) == helper]
+                # the last four bytes carry a truncated displacement; the
+                # original compares whatever int.from_bytes made of them
+                for p in range(max(0, len(data) - 4), len(data)):
+                    if data[p] != 0xE8:
+                        continue
+                    if sec.addr + p + 5 + int.from_bytes(
+                            data[p + 1:p + 5], 'little', signed=True) == helper:
+                        sites.append(p)
+                sites.sort()
+            else:
+                sites = []
+                pos = 0
+                while True:
+                    p = data.find(b'\xe8', pos)
+                    if p < 0:
+                        break
+                    pos = p + 1
+                    tgt = sec.addr + p + 5 + int.from_bytes(
+                        data[p + 1:p + 5], 'little', signed=True)
+                    if tgt == helper:
+                        sites.append(p)
+            for p in sites:
                 site = sec.addr + p
                 # decode back ~0x60 for the descriptor leas, forward ~0x20
                 # for the cached store

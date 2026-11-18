@@ -1,4 +1,5 @@
 from il2cpp.prelude import *  # noqa: F401,F403
+from il2cpp import native_scan
 from il2cpp.binary import Binary, ELF
 from il2cpp.common import i64, u32, u64
 from il2cpp.metadata import Metadata, MethodDef
@@ -65,9 +66,14 @@ class _RegistrationMixin:
         module_vas = set()
         for s in b.sections:
             if not s.is_data or not s.rawsize: continue
-            qs = b.read_qword_array(s.addr, s.rawsize // 8)
-            for j, q in enumerate(qs):
-                if q not in name_vas: continue
+            qs = native_scan.qword_view_of(b, s.addr, s.rawsize // 8)
+            if qs is not None:
+                hits = native_scan.indices_where_value_in(qs, name_vas)
+            else:
+                raw = b.read_qword_array(s.addr, s.rawsize // 8)
+                hits = (j for j, q in enumerate(raw) if q in name_vas)
+            for j in hits:
+                j = int(j)
                 mva = s.addr + j * 8
                 mp_count = b.qword(mva + 8)
                 mp = b.qword(mva + 16)
@@ -81,10 +87,16 @@ class _RegistrationMixin:
         slots = {}
         for s in b.sections:
             if not s.is_data or not s.rawsize: continue
-            qs = b.read_qword_array(s.addr, s.rawsize // 8)
-            for j, q in enumerate(qs):
-                if q in module_vas:
-                    slots[s.addr + j * 8] = q
+            qs = native_scan.qword_view_of(b, s.addr, s.rawsize // 8)
+            if qs is not None:
+                hits = native_scan.indices_where_value_in(qs, module_vas)
+            else:
+                raw = b.read_qword_array(s.addr, s.rawsize // 8)
+                hits = (j for j, q in enumerate(raw) if q in module_vas)
+            for j in hits:
+                j = int(j)
+                slots[s.addr + j * 8] = (int(qs[j]) if qs is not None
+                                         else int(raw[j]))
         vas = sorted(slots)
         # longest contiguous run with step 8
         runs = []
@@ -106,12 +118,16 @@ class _RegistrationMixin:
         img_count = len(self.meta.images)
         for s in b.sections:
             if not s.is_data or not s.rawsize: continue
-            qs = b.read_qword_array(s.addr, s.rawsize // 8)
-            for j in range(len(qs) - 1):
-                if qs[j + 1] == lo and qs[j] == count:
-                    self.code_gen_modules_field = s.addr + (j + 1) * 8
-                    break
-            if self.code_gen_modules_field:
+            qs = native_scan.qword_view_of(b, s.addr, s.rawsize // 8)
+            if qs is not None:
+                hits = native_scan.indices_of_qword_pair(qs, count, lo)
+                first = int(hits[0]) if len(hits) else None
+            else:
+                raw = b.read_qword_array(s.addr, s.rawsize // 8)
+                first = next((j for j in range(len(raw) - 1)
+                              if raw[j + 1] == lo and raw[j] == count), None)
+            if first is not None:
+                self.code_gen_modules_field = s.addr + (first + 1) * 8
                 break
         if not self.code_gen_modules_field:
             raise RuntimeError('codeGenModules pointer not found')
@@ -427,35 +443,42 @@ class _RegistrationMixin:
         self.meta_reg_va = 0
         for s in b.sections:
             if not s.is_data or not s.rawsize: continue
-            qs = b.read_qword_array(s.addr, s.rawsize // 8)
-            for j in range(len(qs) - 3):
-                if qs[j] == td and qs[j + 2] == td:
-                    fo_ptr, sz_ptr = qs[j + 1], qs[j + 3]
-                    # validate a window of fieldOffsets entries: each non-NULL
-                    # pointer must address an int array starting small.  Null
-                    # slots are legitimate (typedefs with no fields, e.g.
-                    # <Module>), so scan past them instead of failing on the
-                    # first three entries.
-                    ok = seen = 0
-                    if fo_ptr and b.valid_va(fo_ptr):
-                        for k in range(1, min(64, td)):
-                            e = b.qword(fo_ptr + k * 8)
-                            if not e:
-                                continue
-                            seen += 1
-                            v = b.dword(e)
-                            if v is not None and 0 <= v < 0x10000:
-                                ok += 1
-                    sz_ok = False
-                    if sz_ptr and b.valid_va(sz_ptr):
-                        p = b.qword(sz_ptr)
-                        o = b.va2off(p) if p else None
-                        v = u32(b.d, o) if o is not None else None
-                        sz_ok = v is not None and 0 < v < 0x1000000
-                    if ok >= 2 and ok * 2 >= seen and sz_ok:
-                        self.meta_reg_anchor = s.addr + j * 8
-                        self.meta_reg_va = self.meta_reg_anchor - 10 * 8
-                        return
+            qs = native_scan.qword_view_of(b, s.addr, s.rawsize // 8)
+            if qs is not None:
+                cand = native_scan.indices_of_qword_pair(qs, td, td, gap=2)
+                cand = cand[cand <= qs.size - 4]     # the loop was range(len - 3)
+            else:
+                raw = b.read_qword_array(s.addr, s.rawsize // 8)
+                cand = (j for j in range(len(raw) - 3)
+                        if raw[j] == td and raw[j + 2] == td)
+            for j in cand:
+                j = int(j)
+                fo_ptr, sz_ptr = b.qword(s.addr + j * 8 + 8), b.qword(s.addr + j * 8 + 24)
+                # validate a window of fieldOffsets entries: each non-NULL
+                # pointer must address an int array starting small.  Null
+                # slots are legitimate (typedefs with no fields, e.g.
+                # <Module>), so scan past them instead of failing on the
+                # first three entries.
+                ok = seen = 0
+                if fo_ptr and b.valid_va(fo_ptr):
+                    for k in range(1, min(64, td)):
+                        e = b.qword(fo_ptr + k * 8)
+                        if not e:
+                            continue
+                        seen += 1
+                        v = b.dword(e)
+                        if v is not None and 0 <= v < 0x10000:
+                            ok += 1
+                sz_ok = False
+                if sz_ptr and b.valid_va(sz_ptr):
+                    p = b.qword(sz_ptr)
+                    o = b.va2off(p) if p else None
+                    v = u32(b.d, o) if o is not None else None
+                    sz_ok = v is not None and 0 < v < 0x1000000
+                if ok >= 2 and ok * 2 >= seen and sz_ok:
+                    self.meta_reg_anchor = s.addr + j * 8
+                    self.meta_reg_va = self.meta_reg_anchor - 10 * 8
+                    return
         if not self.meta_reg_va:
             raise RuntimeError('MetadataRegistration not found')
 

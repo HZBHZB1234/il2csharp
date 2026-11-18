@@ -179,6 +179,11 @@ class Metadata:
         d, h = self.d, self.hdr
         self.string_off = h['stringOffset']
         self.string_size = h['stringSize']
+        # A private bytes copy of just the string table. `self.d` may be an
+        # mmap, and `mmap.find` is ~30x slower than `bytes.find` here: 355 k
+        # lookups cost 11.1 s of the load against a few MB of copy, which the
+        # profiler showed plainly (tools/perf/load_profile.py --profile).
+        self._strings = bytes(d[self.string_off:self.string_off + self.string_size])
         self._str_cache: Dict[int, str] = {}
 
         # v38+ variable-width index sizes. The widths are derived from the
@@ -476,13 +481,12 @@ class Metadata:
             return self._str_cache[idx]
         if not (0 <= idx < self.string_size):
             return ''
-        # `self.d` may be an mmap (large inputs are not copied); a mapping
-        # has find() but not index(), so the terminator search spells both
-        # the same way and keeps the same corrupt-input behaviour.
-        e = self.d.find(b'\x00', self.string_off + idx)
+        # the string table's own bytes copy (`self._strings`): a mapping's
+        # find() is far slower, and this is the hottest read in the loader
+        e = self._strings.find(b'\x00', idx)
         if e < 0:
             raise ValueError('unterminated metadata string at 0x%x' % idx)
-        s = self.d[self.string_off + idx:e].decode('utf-8', 'replace')
+        s = self._strings[idx:e].decode('utf-8', 'replace')
         self._str_cache[idx] = s
         return s
 

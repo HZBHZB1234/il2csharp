@@ -1,4 +1,5 @@
 from il2cpp.prelude import *  # noqa: F401,F403
+from il2cpp import native_scan
 from il2cpp.common import u16, u32, u64
 from il2cpp.mmapfile import read_input
 
@@ -74,6 +75,26 @@ class Binary:
         o = self.va2off(va)
         if o is None: return []
         return list(struct.unpack_from('<%dQ' % count, self.d, o))
+
+    def qword_view(self, va, count):
+        """Zero-copy uint64 view at `va`, or None.
+
+        None means "no vectorised path here": numpy is absent, the VA is not
+        file-backed, or the view cannot be built. Every caller keeps its
+        `read_qword_array` loop as the fallback, so this never changes the
+        answer -- only the loop's language (il2cpp/native_scan.py).
+        """
+        o = self.va2off(va)
+        if o is None:
+            return None
+        return native_scan.qword_view(self.d, o, count)
+
+    def byte_view(self, va, count):
+        """Zero-copy uint8 view at `va`, or None (same contract as above)."""
+        o = self.va2off(va)
+        if o is None:
+            return None
+        return native_scan.byte_view(self.d, o, count)
 
 
 class PE(Binary):
