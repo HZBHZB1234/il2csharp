@@ -1,4 +1,5 @@
 from il2cpp.prelude import *  # noqa: F401,F403
+from il2cpp import native_ext
 
 # Inline `re.<fn>("literal", ...)` calls hoisted to compiled patterns:
 # `re` caches 512 patterns, and a lift feeds it 300+ distinct literals,
@@ -54,6 +55,13 @@ def _mask_scan(line, i, n):
     return ''.join(out), inbc
 
 
+# Optional Rust kernel (native/maskkernel): the same decision table as
+# `_MASK_RE`, without the regex, ~800 calls per lifted method. Absent -> the
+# Python path below, byte-identical; `IL2CSHARP_NO_NATIVE=1` forces it, which
+# is how tools/perf/body_parity.py A/Bs the two.
+_MASK_KERNEL = native_ext.load('maskkernel')
+
+
 def mask_spans(line, in_block_comment):
     """Blank string/char literals and comments with NULs, same length.
 
@@ -61,6 +69,8 @@ def mask_spans(line, in_block_comment):
     line of the built tree): token spans stay aligned with the original line
     while the scanners only ever see code. `in_block_comment` carries a `/*`
     still open on the previous line."""
+    if _MASK_KERNEL is not None:
+        return _MASK_KERNEL.mask_spans(line, in_block_comment)
     n = len(line)
     if in_block_comment:
         j = line.find('*/')

@@ -100,3 +100,11 @@ validation_reports/*_candidate_*.json
 # Runtime state: daemon record, EH proof cache, logs, spawn lock.
 # Safe to delete at any time; the only cost is recomputing the EH proof.
 .warm/
+
+# --- 2026-11-16 optional native kernels (native/*) ----------------------
+# cargo build artifacts are rebuildable and never committed: native/ holds the
+# crate sources + Cargo.lock only. il2cpp/native_ext.py finds a built kernel at
+# native/<name>/target/release/<name>.(dll|so|dylib) or under $IL2CSHARP_NATIVE.
+native/*/target/
+*.pyd
+*.dylib
