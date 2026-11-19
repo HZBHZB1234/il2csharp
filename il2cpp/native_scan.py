@@ -19,6 +19,7 @@ question in the plan is about the *lift*, not the loader.
 """
 import os
 import sys
+from array import array
 
 # OpenBLAS allocates a buffer pool sized by the core count when numpy is
 # imported: measured +224 MB of private commit per process on an 8-thread
@@ -60,6 +61,27 @@ def qword_view_of(binary, va, count):
     """
     fn = getattr(binary, 'qword_view', None)
     return fn(va, count) if fn is not None else None
+
+
+def u32_array(data, offset, count):
+    """`count` little-endian u32 values as `array('I')`, or None.
+
+    `struct.unpack_from('<%dI')` into a list boxes every value; the vtable is
+    3.26 M slots, so that was both 4.5 s and 100+ MB. `array('I')` is 4 bytes
+    per slot and is what the loader keeps anyway.
+    """
+    if not enabled() or count <= 0:
+        return None
+    try:
+        view = _np.frombuffer(data, dtype='<u4', count=count, offset=offset)
+    except (ValueError, TypeError):
+        return None
+    out = array('I')
+    if sys.byteorder == 'little':
+        out.frombytes(view.tobytes())      # one memcpy, no per-item boxing
+    else:
+        out.extend(view)
+    return out
 
 
 def byte_view_of(binary, va, count):

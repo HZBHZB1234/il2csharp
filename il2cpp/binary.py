@@ -64,10 +64,15 @@ class Binary:
     def cstr(self, va, maxlen=256) -> Optional[str]:
         o = self.va2off(va)
         if o is None: return None
-        e = self.d.find(b'\x00', o, o + maxlen)
+        # `self.d` may be an mmap, and `mmap.find` measured 11.2 s over 81 k
+        # calls in the loader scans (~137 us each, against ~0.2 us for a
+        # bounded bytes slice). Same semantics: no terminator inside `maxlen`
+        # -> None.
+        chunk = self.d[o:o + maxlen]
+        e = chunk.find(b'\x00')
         if e < 0: return None
         try:
-            return self.d[o:e].decode('utf-8')
+            return chunk[:e].decode('utf-8')
         except UnicodeDecodeError:
             return None
 
