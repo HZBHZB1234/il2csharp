@@ -1,5 +1,5 @@
 from il2cpp.prelude import *  # noqa: F401,F403
-from array import array
+from il2cpp.common import frozen_array
 from il2cpp import native_scan
 
 
@@ -38,12 +38,14 @@ class _EhMixin:
             o, n = pd.offset, pd.size // 12
             packed = native_scan.pdata_ranges(b.d, o, n, b.image_base)
             if packed is not None:
-                # `array('Q')`, not the raw numpy arrays: `function_extent` is
-                # on the hot path (every call target) and bisect/indexing then
+                # `FrozenArray('Q')`, not the raw numpy arrays: `function_extent`
+                # is on the hot path (every call target) and bisect/indexing then
                 # hands back plain ints instead of numpy scalars, while the
-                # footprint stays 2 x 8 bytes per record.
-                starts = array('Q', packed[0])
-                ends = array('Q', packed[1])
+                # footprint stays 2 x 8 bytes per record. Frozen because the
+                # entry-recovery arena shares immutable loader tables instead of
+                # copying 22 MB of records per attempt.
+                starts = frozen_array('Q', packed[0])
+                ends = frozen_array('Q', packed[1])
                 self.func_ranges = _RangeTable(starts, ends)
                 self._starts = starts
                 import bisect
@@ -55,13 +57,14 @@ class _EhMixin:
                 if s_rva and e_rva > s_rva:
                     ranges.append((b.image_base + s_rva, b.image_base + e_rva))
             ranges.sort()
-            self.func_ranges = _RangeTable(array('Q', (r[0] for r in ranges)),
-                                           array('Q', (r[1] for r in ranges)))
+            self.func_ranges = _RangeTable(
+                frozen_array('Q', (r[0] for r in ranges)),
+                frozen_array('Q', (r[1] for r in ranges)))
             import bisect
             self._starts = self.func_ranges.starts
             self._bisect = bisect
         else:
-            self.func_ranges = _RangeTable(array('Q'), array('Q'))
+            self.func_ranges = _RangeTable(frozen_array('Q'), frozen_array('Q'))
             self._starts = self.func_ranges.starts
 
     def function_extent(self, va) -> Tuple[int, int]:

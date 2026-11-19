@@ -1,4 +1,5 @@
 from il2cpp.prelude import *  # noqa: F401,F403
+import array
 
 #!/usr/bin/env python3
 """
@@ -23,6 +24,47 @@ Usage:
 # ----------------------------------------------------------------------------
 # helpers
 # ----------------------------------------------------------------------------
+
+class FrozenArray(array.array):
+    """An `array.array` that refuses every mutation after construction.
+
+    The loader's two big tables -- 3.26 M vtable slots and 2.8 M `.pdata`
+    records -- must not be copied into every entry-recovery arena attempt, and
+    the arena may only SHARE state that cannot change underneath it
+    (`dec/entrycapture.py`). Freezing is that proof, not a convention: each
+    mutator raises, so "immutable by construction" holds for a future caller
+    too.
+
+    Build one through `frozen_array`, which uses the base-class methods for the
+    one allowed fill (`array.array.frombytes`) instead of unblocking anything.
+    """
+
+    def _frozen(self, *a, **k):
+        raise TypeError('FrozenArray is immutable')
+
+    __setitem__ = __delitem__ = _frozen
+    append = extend = insert = pop = remove = _frozen
+    reverse = sort = __iadd__ = __imul__ = _frozen
+    frombytes = fromlist = fromunicode = _frozen
+
+
+def frozen_array(typecode, values=()):
+    """`FrozenArray` from an iterable or a buffer, without a Python-level loop.
+
+    `values` may be another `array.array`/numpy array of matching width; the
+    bytes are copied in one `frombytes`. Anything else falls back to the
+    initializer, which is what `array.array` itself does.
+    """
+    out = FrozenArray(typecode)
+    if isinstance(values, FrozenArray):
+        array.array.frombytes(out, values.tobytes())
+        return out
+    if hasattr(values, 'tobytes') and hasattr(values, 'dtype'):
+        array.array.frombytes(out, values.tobytes())
+        return out
+    array.array.frombytes(out, array.array(typecode, values).tobytes())
+    return out
+
 
 def u32(d, o): return struct.unpack_from('<I', d, o)[0]
 def i32(d, o): return struct.unpack_from('<i', d, o)[0]

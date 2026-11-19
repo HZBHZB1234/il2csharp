@@ -9,6 +9,7 @@ from bisect import bisect_right
 import struct
 
 from il2cpp.lifter.abi import is_win64_pe
+from il2cpp.mmapfile import is_read_only
 
 
 class NativeUnwindBoundary:
@@ -238,7 +239,10 @@ class NativeUnwindCache:
         """
         try:
             data, base = binary.d, binary.image_base
-            if type(data) is not bytes or type(base) is not int or not is_win64_pe(binary):
+            # A read-only mapping is immutable like bytes (see mmapfile.py);
+            # a bytearray or a writable mapping is what this guard rejects.
+            if (not is_read_only(data) or type(base) is not int
+                    or not is_win64_pe(binary)):
                 self._clear()
                 return None
             sections = tuple((s.addr, s.size, s.offset, s.rawsize, s.is_exec)

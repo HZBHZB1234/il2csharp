@@ -21,6 +21,8 @@ import os
 import sys
 from array import array
 
+from il2cpp.common import frozen_array
+
 # OpenBLAS allocates a buffer pool sized by the core count when numpy is
 # imported: measured +224 MB of private commit per process on an 8-thread
 # machine (253 MB vs 29.5 MB), for a library this project uses only for
@@ -64,11 +66,13 @@ def qword_view_of(binary, va, count):
 
 
 def u32_array(data, offset, count):
-    """`count` little-endian u32 values as `array('I')`, or None.
+    """`count` little-endian u32 values as a `FrozenArray`, or None.
 
     `struct.unpack_from('<%dI')` into a list boxes every value; the vtable is
-    3.26 M slots, so that was both 4.5 s and 100+ MB. `array('I')` is 4 bytes
-    per slot and is what the loader keeps anyway.
+    3.26 M slots, so that was both 4.5 s and 100+ MB. The frozen array is 4
+    bytes per slot and is what the loader keeps anyway; it is immutable by
+    construction, which is what lets the entry-recovery arena share it instead
+    of copying 13 MB per attempt (`dec/entrycapture.py`).
     """
     if not enabled() or count <= 0:
         return None
@@ -76,12 +80,7 @@ def u32_array(data, offset, count):
         view = _np.frombuffer(data, dtype='<u4', count=count, offset=offset)
     except (ValueError, TypeError):
         return None
-    out = array('I')
-    if sys.byteorder == 'little':
-        out.frombytes(view.tobytes())      # one memcpy, no per-item boxing
-    else:
-        out.extend(view)
-    return out
+    return frozen_array('I', view)
 
 
 def byte_view_of(binary, va, count):

@@ -8,6 +8,7 @@ from itertools import islice
 
 from il2cpp.lifter.abi import is_win64_pe
 from il2cpp.lifter.unwindproof import NativeUnwindBoundary, NativeUnwindCache
+from il2cpp.mmapfile import is_read_only
 
 
 class EntryInt32Origin:
@@ -25,7 +26,10 @@ class EntryInt32Origin:
             # Identity is a live snapshot only for immutable native bytes.
             # Unwind indexing copies the image, so mutable backing could leave
             # that proof stale after an in-place write on the same object.
-            if type(self._data) is not bytes:
+            # A read-only mapping (il2cpp/mmapfile.py) is equally immutable;
+            # rejecting it would silently disable the whole origin analysis on
+            # every real input, which is exactly what the parity check caught.
+            if not is_read_only(self._data):
                 return
             self._base = self.bin.image_base
             self._sections = self._section_key()

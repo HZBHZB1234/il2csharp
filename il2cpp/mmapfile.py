@@ -25,8 +25,15 @@ the noise of parsing 51 k type rows.
 """
 import mmap
 import os
+import weakref
 
 MAP_THRESHOLD = 16 * 1024 * 1024
+
+# Every mapping this module hands out, so `is_read_only` can answer from the
+# object's provenance instead of guessing: `mmap` exposes no `access`
+# attribute, and a caller could in principle have opened its own writable
+# mapping of the same file.
+_MAPPED = weakref.WeakSet()
 
 
 def read_input(path):
@@ -38,8 +45,32 @@ def read_input(path):
     if size < MAP_THRESHOLD:
         with open(path, 'rb') as fh:
             return fh.read()
+    return map_readonly(path)
+
+
+def map_readonly(path):
+    """Map the whole file read-only, registering it for `is_read_only`."""
     fh = open(path, 'rb')
     try:
-        return mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ)
+        data = mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ)
+        _MAPPED.add(data)
+        return data
     finally:
         fh.close()
+
+
+def is_read_only(data):
+    """Is this immutable byte backing, i.e. `bytes` or a read-only mapping?
+
+    Several proofs cache an image snapshot and compare identity later
+    (`lifter/entryorigin.py`, `lifter/unwindproof.py`,
+    `dec/entrycapture.py`'s name table): a `bytearray` -- or a mapping someone
+    opened writable -- could be rewritten in place and leave that proof stale,
+    so those sites reject it. Mapping through `read_input` is `ACCESS_READ`,
+    which is exactly as immutable as a bytes object, so it must pass; treating
+    the type name instead silently switched those proofs off for every real
+    input above `MAP_THRESHOLD` (found by the 1,203-method parity check: mi
+    115514 lost its entry-int32 capture).
+    """
+    ty = type(data)
+    return ty is bytes or (ty is mmap.mmap and data in _MAPPED)

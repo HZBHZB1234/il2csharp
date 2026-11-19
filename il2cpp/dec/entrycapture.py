@@ -4,14 +4,18 @@ A failed attempt never reuses its lifter, runtime, caches or synthetic addresses
 The caller's baseline lifter/decompiler remain the authoritative continuation,
 including Emitter.lifter's flat fallback. No candidate state is committed.
 """
+import array
 import bisect
 from collections import defaultdict, deque
 import copy
+import mmap
 import re
 import sys
 from types import ModuleType, SimpleNamespace
 
 from il2cpp.lifter.entrycapture import EntryInt32Captures
+from il2cpp.common import FrozenArray
+from il2cpp.mmapfile import is_read_only
 from il2cpp.lifter.entryorigin import EntryInt32Origin
 from il2cpp.lifter.unwindproof import NativeUnwindCache
 from il2cpp.names import safe_ident
@@ -31,6 +35,14 @@ class ArenaDeclined(ValueError):
 
 
 _ATOMIC_TYPES = frozenset((str, bytes, int, float, bool, complex, type(None), range))
+# A read-only mapping (`il2cpp/mmapfile.py`) stands in for the metadata and
+# binary bytes above the mmap threshold. It is immutable by construction and
+# far too large to copy, so the model graph must SHARE it exactly as it shares
+# a bytes literal -- and `copy.deepcopy` cannot rebuild a mapping at all
+# (`cannot pickle 'mmap.mmap' object`), so the walk seeds it into the memo.
+# Deliberately not part of `_ATOMIC_TYPES`: that set also decides whether a
+# metadata record's state is all-scalar, and a 50 MB file view is not a scalar.
+_SHARED_IMMUTABLES = _ATOMIC_TYPES | frozenset((mmap.mmap, FrozenArray))
 _METADATA_RECORDS = frozenset((TypeDef, MethodDef, FieldDef, ParamDef, ImageDef))
 _COPY_HOOKS = ('__slots__', '__deepcopy__', '__getstate__', '__setstate__',
                '__reduce__', '__reduce_ex__', '__new__', '__getattribute__',
@@ -109,7 +121,7 @@ def _mutable_graph(roots, immutable_memo=None):
     allowed to smuggle a reference to the live runtime into an attempt. The
     only admitted module is bisect, stored by the runtime as a pure search API.
     """
-    atomic = _ATOMIC_TYPES
+    atomic = _SHARED_IMMUTABLES
     leaf_types = _metadata_leaf_types()
     containers = (list, dict, tuple, set, frozenset, defaultdict, deque)
     work = list(roots)
@@ -118,6 +130,10 @@ def _mutable_graph(roots, immutable_memo=None):
         obj = work.pop()
         ty = type(obj)
         if ty in atomic:
+            # deepcopy cannot rebuild a mapping and must not copy a frozen
+            # loader table, so seed both once as the shared object they are.
+            if (ty is mmap.mmap or ty is FrozenArray) and immutable_memo is not None:
+                immutable_memo[id(obj)] = obj
             continue
         if ty is ModuleType:
             if obj is not bisect:
@@ -134,6 +150,13 @@ def _mutable_graph(roots, immutable_memo=None):
             # the full graph path. Never seed an unproved mutable model node.
             if immutable_memo is not None:
                 immutable_memo[key] = obj
+            continue
+        if ty is array.array:
+            # A plain numeric buffer is mutable model state, so deepcopy copies
+            # it; its payload is atomic, so there is nothing to traverse. The
+            # loader's own big tables are FrozenArray (shared, above) precisely
+            # so this branch never copies 13-22 MB per attempt.
+            mutable[key] = obj
             continue
         if ty in containers:
             if ty not in (tuple, frozenset):
@@ -247,7 +270,7 @@ def _marker_reservations(metadata, baseline):
     # All metadata spellings are included, even fields/types/properties hidden
     # in baseline output. A later cleanup may expose one of these symbols.
     backing, offset, size = metadata.d, metadata.string_off, metadata.string_size
-    if type(backing) is not bytes:
+    if not is_read_only(backing):
         raise ArenaDeclined('mutable metadata name table')
     if (type(offset) is not int or type(size) is not int
             or offset < 0 or size < 0 or offset > len(backing)
