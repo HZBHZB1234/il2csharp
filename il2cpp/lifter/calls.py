@@ -5315,6 +5315,15 @@ task record (t61) for the measurement.
         # out-arguments and declarations only, so a bare `_` in an
         # ordinary argument list is CS0103 (235 sites tree-wide). A
         # `default` literal is legal anywhere and states the same thing.
+        # A RuntimeFieldHandle argument carries the field whose
+        # fieldDefaultValues blob IS the array literal; name the field in a
+        # marker so the final text pass can fold the allocation + call into
+        # `new T[n] { ... }` (il2cpp/rva.py, dec/build.py::_final_text).
+        if name and name.endswith('InitializeArray') and len(arg_exprs) > 1 \
+                and len(args) > 1:
+            _fld = getattr(arg_exprs[1], '_field', None)
+            if _fld is not None:
+                args[1] = '/*fld:%d*/ default' % _fld
         call = short if short is not None else '%s(%s)' % (
             name, self._render_args(args))
         # conversion-operator twins (Decimal.op_Explicit x4...): decls

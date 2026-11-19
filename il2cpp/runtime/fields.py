@@ -38,6 +38,30 @@ from il2cpp.runtime.meta import meta_lit_repr
 _RX_1 = re.compile(r'`(\d+)')
 
 class _FieldsMixin:
+    def _field_ref_row(self, idx):
+        """FieldRef row -> global FieldDef row.
+
+        A kind-4 metadata usage cell holds an index into the metadata's
+        FieldRef table, not a FieldDef row: each FieldRef names a field
+        RELATIVE to its declaring type `(typeIndex, fieldIndex)`, and the
+        runtime resolves `fieldDefs[typeDef.fieldStart + fieldIndex]`
+        (Il2CppDumper's StructGenerator does exactly this). Read as a bare
+        field row the answer is wrong on every v38+ file whose FieldRef
+        order differs from the FieldDef order -- Limbus idx 19 named a URP
+        field instead of <PrivateImplementationDetails>'s slot. Falls back
+        to the old reading when the table or a row is unreadable.
+        """
+        refs = getattr(self.meta, 'field_refs', None)
+        if refs and 0 <= idx < len(refs):
+            ty, local = refs[idx]
+            t = self.types[ty] if 0 <= ty < len(self.types) else None
+            td = self.td_of_ty(t) if t is not None else None
+            if td is not None and 0 <= td < len(self.meta.typedefs):
+                row = self.meta.typedefs[td].field_start + local
+                if 0 <= row < len(self.meta.fields):
+                    return row
+        return idx if 0 <= idx < len(self.meta.fields) else None
+
     def decode_slot(self, slot_va) -> Optional[dict]:
         """Decode a lazy metadata usage slot; returns annotation dict."""
         cache = self.__dict__.setdefault('_slot_cache', {})
@@ -60,12 +84,13 @@ class _FieldsMixin:
                     if idx < len(self.meta.methods):
                         r['method'] = idx
                         r['text'] = self.method_simple_name(idx)
-                elif kind == 4:  # FieldInfo
-                    if idx < len(self.meta.fields):
-                        f = self.meta.fields[idx]
-                        owner = self._field_owner(idx)
-                        r['field'] = idx
-                        r['text'] = ('%s.%s' % (owner, _storage_name(self, idx))) if owner else _storage_name(self, idx)
+                elif kind == 4:  # FieldInfo (a FieldRef row)
+                    fidx = self._field_ref_row(idx)
+                    if fidx is not None:
+                        f = self.meta.fields[fidx]
+                        owner = self._field_owner(fidx)
+                        r['field'] = fidx
+                        r['text'] = ('%s.%s' % (owner, _storage_name(self, fidx))) if owner else _storage_name(self, fidx)
                         r['ftype'] = f.type
                 elif kind == 5:  # StringLiteral
                     if idx < len(self.meta.string_literals):

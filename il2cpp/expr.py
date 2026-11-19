@@ -81,7 +81,12 @@ class Expr:
                   # access reads as the property (`o.X`); an address-take
                   # respells to the renamed storage field, because a property
                   # has no address (CS0206).
-                  '_aprop')
+                  '_aprop',
+                  # RuntimeFieldHandle payload: the metadata field row the
+                  # `ldtoken` named. `_call` turns it into the `/*fld:N*/`
+                  # marker and `_final_text` folds the array literal through
+                  # `il2cpp/rva.py`; nothing else reads it.
+                  '_field')
 
     def __init__(self, text, ty=None, kind='?', recv=None):
         self.text = text      # rendered C# expression
@@ -118,6 +123,8 @@ class Expr:
         if name == '_usg_root':
             return None
         if name == '_arr_inits':
+            return None
+        if name == '_field':
             return None
         raise AttributeError(name)
 

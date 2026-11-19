@@ -693,6 +693,10 @@ class _ValuesMixin:
             t._mi = e._mi
         if getattr(e, '_usg_idx', None) is not None:
             t._usg_idx = e._usg_idx
+        # a RuntimeFieldHandle temp still names the field whose payload the
+        # paired InitializeArray call consumes (il2cpp/rva.py).
+        if getattr(e, '_field', None) is not None:
+            t._field = e._field
         # the temp freezes this exact value, so newarr-exactness and
         # array-klass provenance ride along (same value, same klass).
         if getattr(e, '_newarr', None) is not None:

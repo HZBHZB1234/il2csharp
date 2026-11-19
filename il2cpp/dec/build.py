@@ -7,6 +7,7 @@ from il2cpp.text import imm_of, reg_name, mask_spans
 from il2cpp.initguard import metadata_init_guards, is_init_barrier
 from il2cpp.names import safe_ident
 from il2cpp.expr import unwrap_accessor_markers
+from il2cpp.rva import array_literal
 import collections
 
 # Inline `re.<fn>("literal", ...)` calls hoisted to compiled patterns:
@@ -19,6 +20,19 @@ _RX_2 = re.compile(r'`\d+(?=<|$)')
 _RX_3 = re.compile(r'^\s*switch\b')
 _RX_4 = re.compile(r'^\s*(?!return\b|throw\b|goto\b)[\w.<>\[\]]+ __ret( =|;)')
 _RX_5 = re.compile(r'^L_[0-9a-fA-F]+:$')
+# `InitializeArray(new T[n], /*fld:<field row>*/ default);` -- the lifter names
+# the RVA field whose fieldDefaultValues blob IS the array literal (see
+# il2cpp/rva.py); this pass folds the allocation + call into `new T[n] { ... }`.
+_RX_INITARR = re.compile(
+    r'^(\s*)(?:\w+\.)*RuntimeHelpers\.InitializeArray\(([^,]+),'
+    r'(?: /\*fld:(\d+)\*/ default)\);$')
+_RX_ARR_ALLOC = re.compile(r'^\s*var (\w+) = (new \S+\[\d+\]);$')
+_RX_ARR_STORE = re.compile(r'^(\s*)(.+?) = ([^;]+);$')
+_RX_NEWARR = re.compile(r'^new (\S+)\[(\d+)\]$')
+#: The lifter's transport marker for a resolved handle whose payload the fold
+#: declined (non-primitive element, byte-count mismatch, unexpected consumer):
+#: normalized back to the pre-existing honest spelling below.
+_RX_FLD_MARK = re.compile(r'/\*fld:\d+\*/ default')
 
 class _BuildMixin:
     def __init__(self, lifter: Lifter):
@@ -465,11 +479,76 @@ class _BuildMixin:
                 break
         return ['%s%s __ret = default;' % (ind, tn)] + list(lines)
 
+    def _fold_static_array_inits(self, lines: List[str]) -> List[str]:
+        """Fold `InitializeArray(new T[n], /*fld:F*/ default)` + its store.
+
+        IL2CPP materializes a static array literal as an allocation, a
+        RuntimeFieldHandle for a `<PrivateImplementationDetails>` RVA field and
+        one `RuntimeHelpers.InitializeArray` call.  The bytes live in the
+        metadata's fieldDefaultValues blob (`il2cpp/rva.py`), and the lifter
+        names the field on the handle argument.  When the very next statement
+        stores that same allocation, the two lines become one carrying the
+        values.  Decline-by-default: no proveable element type/count/bytes, or
+        a different consumer, leaves today's honest marker untouched.
+        """
+        out = list(lines)
+        n = len(out)
+        drop = set()
+        for i in range(n):
+            if 'InitializeArray' not in out[i]:
+                continue
+            m = _RX_INITARR.match(out[i])
+            if not m or not m.group(3):
+                continue
+            arg, fld = m.group(2).strip(), int(m.group(3))
+            alloc_at = None
+            alloc_text = arg
+            if not _RX_NEWARR.match(alloc_text):
+                # bound allocation: `var arrayN = new T[n];` above the call
+                for k in range(i - 1, -1, -1):
+                    if not out[k].strip() or out[k].lstrip().startswith('//'):
+                        continue
+                    am = _RX_ARR_ALLOC.match(out[k])
+                    if am and am.group(1) == arg:
+                        alloc_at, alloc_text = k, am.group(2)
+                    break
+                if alloc_at is None:
+                    continue
+            j = i + 1
+            while j < n and (not out[j].strip() or out[j].lstrip().startswith('//')):
+                j += 1
+            if j >= n:
+                continue
+            sm = _RX_ARR_STORE.match(out[j])
+            if not sm or sm.group(3).strip() != arg:
+                continue
+            nm = _RX_NEWARR.match(alloc_text)
+            if not nm:
+                continue
+            lit = array_literal(self.L.il, fld, nm.group(1), int(nm.group(2)))
+            if lit is None:
+                continue
+            out[j] = '%s%s = %s;' % (sm.group(1), sm.group(2), lit)
+            # Drop the consumed call line (and the bound allocation's own
+            # line): a blanked line would leave an empty statement gap in
+            # the method body, which no later pass squeezes.
+            drop.add(i)
+            if alloc_at is not None:
+                drop.add(alloc_at)
+        # Declines keep today's spelling: the `/*fld:N*/` marker is transport
+        # between the lifter and this pass, never output (an enum/struct array
+        # or an unexpected consumer must render exactly as before).
+        for k, ln in enumerate(out):
+            if k not in drop and '/*fld:' in ln:
+                out[k] = _RX_FLD_MARK.sub('/*unknown*/ default', ln)
+        return [ln for k, ln in enumerate(out) if k not in drop]
+
     def _final_text(self, raw: List[str]) -> List[str]:
         """Last-pass text cleanup over the fully structured statements:
         `default`-junk arrives from several later passes (select folds,
         `: default` fallbacks), so the de-queue/op rules run once more here
         where they can see the final spellings."""
+        raw = self._fold_static_array_inits(raw)
         out = []
         for ln in raw:
             prev = None

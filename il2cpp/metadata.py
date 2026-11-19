@@ -423,6 +423,24 @@ class Metadata:
                                                    ifc // iw))]
         else:
             self.interfaces = [i32(d, ifo + i * 4) for i in range(ifc // 4)]
+        # FieldRef rows: the index space of a `ldtoken <field>` metadata
+        # usage cell (kind 4). A row names a field RELATIVE to a type:
+        # {typeIndex, fieldIndex}; the runtime resolves
+        # `fieldDefs[typedef(typeIndex).fieldStart + fieldIndex]`. Treating
+        # the usage index as a global field row mis-decoded every RVA
+        # handle: Limbus idx 19 read as a URP field instead of
+        # <PrivateImplementationDetails>'s 8th slot, so
+        # `RuntimeHelpers.InitializeArray` pointers never resolved and the
+        # array literals stayed `default`.
+        fro, frs = h['fieldRefsOffset'], h['fieldRefsSize']
+        fr_stride = (self.type_w + 4) if self.v38 else 8
+        self.field_refs = []
+        if fro and frs // fr_stride:
+            for i in range(frs // fr_stride):
+                b = fro + i * fr_stride
+                ty = (self._read_vw(b, fr_stride - 4) if self.v38
+                      else i32(d, b))
+                self.field_refs.append((ty, i32(d, b + fr_stride - 4)))
         vto, vtc = h['vtableMethodsOffset'], h['vtableMethodsSize']
         # 3.26 M u32 slots: a list of boxed ints cost ~117 MB here (26 MB of
         # list pointers + 91 MB of int objects); `array('I')` is 13 MB and

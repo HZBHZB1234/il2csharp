@@ -885,6 +885,10 @@ class _InsnMixin:
                                  usg.get('type'), 'usage')
                         if usg.get('td') is not None:
                             e._td = usg['td']
+                        if usg.get('kind') == 4 and usg.get('field') is not None:
+                            # RuntimeFieldHandle (ldtoken field): keep the
+                            # FieldInfo identity for the InitializeArray fold.
+                            e._field = usg['field']
                         self.set_reg(dst, e)
                         return
                     s = self._rip_str(slot)
@@ -2156,6 +2160,12 @@ class _InsnMixin:
                 elif k == 3 and usg.get('method') is not None:
                     e.kind = 'methodinfo'
                     e._mi = usg['method']
+                elif k == 4 and usg.get('field') is not None:
+                    # RuntimeFieldHandle read (the InitializeArray argument):
+                    # the FieldInfo identity is the only key to the static
+                    # array payload (`il2cpp/rva.py`); see the marker fold in
+                    # `_final_text`.
+                    e._field = usg['field']
                 return e
             q = self.bin.qword(slot)
             if q is not None and self.bin.is_exec_va(q):
