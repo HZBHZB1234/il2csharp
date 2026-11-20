@@ -1732,10 +1732,16 @@ class _TextPassMixin:
         ECMA-335 II.23.1.15's visibility is a DIFFERENT table from member
         access (0 NotPublic/internal, 1 Public, 2 NestedPublic, 3 NestedPrivate,
         4 NestedFamily, 5 NestedAssembly, 6 NestedFamANDAssem,
-        7 NestedFamORAssem), so it is translated to the member mask and fed
-        to the same `_sf_accessible` walk. A nested type is visible only
-        where its OWNER is visible too. Unreadable flags, an unknown owner or
-        a cycle decline.
+        7 NestedFamORAssem). For a TOP-LEVEL type (bits 0/1) the row's own
+        flags are the whole fact. For a NESTED type (bits >= 2) the nested
+        spelling is a MEMBER of its OWNER, so its visibility is an attribute
+        of the OWNER TypeDef, not of the nested row: the check must run as
+        `_sf_accessible(owner, as_member, body)` with the owner as decl_td.
+        Running it against the nested row itself answers "may this body read
+        a member of the nested type" and wrongly refuses a nested-private
+        or nested-family type from its own enclosing body. The owner must
+        itself be nameable from `body` as well. Unreadable flags, a missing
+        owner or a cycle decline.
         """
         L = getattr(self, 'L', None)
         if L is None or td_idx is None or body is None or depth > 32:
@@ -1745,12 +1751,15 @@ class _TextPassMixin:
         except Exception:
             return False
         as_member = {0: 3, 1: 6, 2: 6, 3: 1, 4: 4, 5: 3, 6: 2, 7: 5}.get(bits)
-        if as_member is None or not self._sf_accessible(td_idx, as_member, body):
+        if as_member is None:
             return False
-        if bits >= 2:                        # a nested type: owner must show too
+        if bits >= 2:                        # nested: visibility belongs to owner
             owner = self._sf_td_owner(td_idx)
-            return owner is not None and self._sf_type_visible(owner, body,
-                                                               depth + 1)
+            if owner is None or not self._sf_accessible(owner, as_member, body):
+                return False
+            return self._sf_type_visible(owner, body, depth + 1)
+        if not self._sf_accessible(td_idx, as_member, body):
+            return False
         return True
 
     def _sf_type_denies(self, member, row, body):
