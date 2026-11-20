@@ -1606,6 +1606,186 @@ class _TextPassMixin:
         self.__dict__['_sf_type_surface_cache'] = cache
         return cache
 
+    def _sf_type_rows(self, name):
+        """`(kind, row, bits, is_static)` for every row of the UNIQUE
+        `System.Type` TypeDef named `name`, or None when no fact was read.
+
+        Round 7 built the deny side as a NAME SET (the fallback list unioned
+        with every property/method/field name of Type) and round 8's queue
+        asked whether that decision can be TAKEN from the metadata ROW
+        instead -- a name list cannot say whether the row is a private
+        static field (`_impl`, `s_defaultBinder`) or a public instance
+        property (`Name`, `IsValueType`), and a public-only filter would
+        throw that fact away. Here the row is read per `(typedef, name)`,
+        with its own kind, flags and access bits. A name with NO row is a
+        fallback/klass name: no fact, so the caller keeps declining.
+        Cached per instance: TypeDef indices and row indices are binary-local.
+        """
+        cache = self.__dict__.setdefault('_sf_type_rows_cache', None)
+        if cache is None:
+            cache = {}
+            L = getattr(self, 'L', None)
+            td = self._td_idx_unique_by_name('System.Type') if L is not None \
+                else None
+            if td is not None:
+                meta = L.meta
+                try:
+                    trow = meta.typedefs[td]
+                    for k in range(trow.field_count):
+                        fi = trow.field_start + k
+                        if not (0 <= fi < len(meta.fields)):
+                            continue
+                        nm = self._nm(meta, meta.fields[fi].name)
+                        if not nm:
+                            continue
+                        try:
+                            attrs = field_attrs(L.il, meta.fields[fi])
+                        except Exception:
+                            continue          # unreadable flags: no fact
+                        cache.setdefault(nm, []).append(
+                            ('field', fi, attrs & 7, bool(attrs & FA_STATIC)))
+                    for k in range(getattr(trow, 'property_count', 0)):
+                        pi = trow.property_start + k
+                        if not (0 <= pi < len(meta.properties)):
+                            continue
+                        nm = self._nm(meta, meta.properties[pi][0])
+                        if nm:
+                            attrs = meta.properties[pi][3] \
+                                if len(meta.properties[pi]) > 3 else 0
+                            cache.setdefault(nm, []).append(
+                                ('property', pi, attrs & 7, False))
+                    for k in range(getattr(trow, 'method_count', 0)):
+                        mi = trow.method_start + k
+                        if not (0 <= mi < len(meta.methods)):
+                            continue
+                        nm = self._nm(meta, meta.methods[mi].name)
+                        if nm:
+                            cache.setdefault(nm, []).append(
+                                ('method', mi, meta.methods[mi].flags & 7,
+                                 False))
+                except Exception:
+                    cache = {}
+            self.__dict__['_sf_type_rows_cache'] = cache
+        return cache.get(name)
+
+    def _sf_property_getter(self, td_idx, prop):
+        """Getter METHOD index from the property row of `td_idx`, else None.
+
+        The getter twin of `_sf_property_setter`: the row's accessor indices
+        are RELATIVE to the type's method range, and `[1]` is the getter.
+        """
+        L = getattr(self, 'L', None)
+        if L is None:
+            return None
+        meta = L.meta
+        try:
+            td = meta.typedefs[td_idx]
+        except Exception:
+            return None
+        for k in range(getattr(td, 'property_count', 0)):
+            pi = getattr(td, 'property_start', 0) + k
+            if not (0 <= pi < len(meta.properties)):
+                continue
+            row = meta.properties[pi]
+            if self._nm(meta, row[0]) != prop:
+                continue
+            rel = row[1] if len(row) > 1 else None
+            if not isinstance(rel, int) or rel < 0:
+                return None
+            mi = getattr(td, 'method_start', 0) + rel
+            return mi if 0 <= mi < len(meta.methods) else None
+        return None
+
+    def _sf_readable_field(self, row, body):
+        """True when the proved static field can be READ from `body`.
+
+        The read-side twin of `_sf_unwritable`'s accessibility clause (no
+        assignability fact -- a `readonly` field is legal to read). Used only
+        where the metadata row proves that a non-public Type name is not a
+        genuine member access; every other read keeps its byte-identical
+        decline, so this cannot lose a site that today rewrites.
+        """
+        L = getattr(self, 'L', None)
+        if L is None or body is None:
+            return False
+        il, meta = L.il, L.meta
+        td_idx, fi = row
+        try:
+            attrs = field_attrs(il, meta.fields[fi])
+            prop = auto_property_name(il, fi)
+        except Exception:
+            return False
+        if prop is None:
+            return self._sf_accessible(td_idx, attrs & 7, body)
+        getter = self._sf_property_getter(td_idx, prop)
+        if getter is None:
+            return False                      # write-only: not a C# property read
+        try:
+            bits = meta.methods[getter].flags & 7
+        except Exception:
+            return False
+        return self._sf_accessible(td_idx, bits, body)
+
+    def _sf_type_visible(self, td_idx, body, depth=0):
+        """True when the TypeDef's OWN visibility lets `body` name it.
+
+        ECMA-335 II.23.1.15's visibility is a DIFFERENT table from member
+        access (0 NotPublic/internal, 1 Public, 2 NestedPublic, 3 NestedPrivate,
+        4 NestedFamily, 5 NestedAssembly, 6 NestedFamANDAssem,
+        7 NestedFamORAssem), so it is translated to the member mask and fed
+        to the same `_sf_accessible` walk. A nested type is visible only
+        where its OWNER is visible too. Unreadable flags, an unknown owner or
+        a cycle decline.
+        """
+        L = getattr(self, 'L', None)
+        if L is None or td_idx is None or body is None or depth > 32:
+            return False
+        try:
+            bits = L.meta.typedefs[td_idx].flags & 7
+        except Exception:
+            return False
+        as_member = {0: 3, 1: 6, 2: 6, 3: 1, 4: 4, 5: 3, 6: 2, 7: 5}.get(bits)
+        if as_member is None or not self._sf_accessible(td_idx, as_member, body):
+            return False
+        if bits >= 2:                        # a nested type: owner must show too
+            owner = self._sf_td_owner(td_idx)
+            return owner is not None and self._sf_type_visible(owner, body,
+                                                               depth + 1)
+        return True
+
+    def _sf_type_denies(self, member, row, body):
+        """True when a READ of `typeof(X).member` must keep `typeof`.
+
+        The set alone only says "this name is on System.Type's surface".
+        The per-row fact decides: a NON-PUBLIC STATIC FIELD row cannot be a
+        genuine C# `typeof(X).m` member read -- C# cannot reach a non-public
+        Type member from another type, and a static member is never an
+        instance access -- so that name is denied ONLY if the target field
+        is itself unreadable or its declaring type is not nameable here.
+        A public row, any method/property row, a klass member and a name with
+        no metadata row behind it all keep declining (no proof, or the
+        round-8 pin that a public Type member stays declined).
+        """
+        if member is None:
+            return False
+        if member not in self._sf_type_surface():
+            return False                      # not a Type/klass name at all
+        if member in self._SFSPELL_KLASS_MEMBERS:
+            return True                       # native klass member, no row
+        rows = self._sf_type_rows(member)
+        if not rows:
+            return True                       # fallback list only: no fact
+        for kind, _r, bits, is_static in rows:
+            if kind != 'field' or not is_static or bits in (6, 7):
+                return True                   # public/instance/property/method
+        if row is None or body is None:
+            return True
+        if not self._sf_readable_field(row, body):
+            return True                       # CS0122 on the target field
+        if not self._sf_type_visible(row[0], body):
+            return True                       # CS0122 on the declaring type
+        return False
+
     def _sf_proof(self, ty, member, off, scope, members, write=False):
         """`(type text, field name)` for a provable `X.field`, else None.
 
@@ -1622,9 +1802,11 @@ class _TextPassMixin:
              ownership is proved through the metadata arity name `` `N ``.
              Duplicate names decline either way.
           2. READ ONLY: the member is not `System.Type`/Il2CppClass surface
-             (deny set derived from the metadata, see `_sf_type_surface`).
+             (deny set derived from the metadata, plus a per-row fact; see `_sf_type_denies`).
              Its rationale is "do not read a Type INSTANCE member through the
-             type name"; a store cannot be a Type member access at all, so on
+             type name"; a per-row fact proves a non-public static field of Type is not such a read,
+            but only when the target field and its declaring type are nameable
+            from here. A store cannot be a Type member access at all, so on
              the store form the field-row proof is the whole name proof.
           3. OWNERSHIP: the member is the ONE static, non-literal FieldDef
              that row declares under that storage name (`_static_field_row`,
@@ -1659,9 +1841,10 @@ class _TextPassMixin:
             if td is None:
                 return None              # no unique TypeDef for this spelling
             bind, arity = ty.split('.')[0], 0
-            surface = self._sf_type_surface()
-            if member is not None and member in surface:
-                return None              # Type API / klass member: never a field
+            # READ clause 2 is decided below, AFTER the field row is known:
+            # the per-(typedef, name) row fact may prove that a non-public
+            # Type static field cannot be a genuine `typeof(X).m` member read,
+            # but only when the target field and its type are nameable here.
         try:
             tdrow = L.meta.typedefs[td]
         except Exception:
@@ -1677,6 +1860,9 @@ class _TextPassMixin:
         row = self._static_field_row(td, name)
         if row is None:
             return None                  # not a static FieldDef of X
+        if not write and self._sf_type_denies(member, row,
+                                               self._current_td_index()):
+            return None                  # Type API / klass member: never a field
         if write and self._sf_unwritable(row):
             return None                  # proved owner, but not assignable
         if self._sf_name_hidden(td, name):
