@@ -56,6 +56,29 @@ def _raw_lift(il, mi, mp):
     return _lift(il, mi)
 
 
+def _sugar_input(il, mi):
+    """The exact lines entering `_is_sugar` for a real fixture method.
+
+    Captured from the fixture lift itself; no hand-written diamond, no stub
+    row and no fabricated instruction. The largest captured body is the one
+    the CFG structured before this pass rewrote it.
+    """
+    orig = sugar_mod._SugarMixin._is_sugar
+    seen = []
+
+    def capture(self, lines):
+        seen.append(list(lines))
+        return orig(self, lines)
+
+    sugar_mod._SugarMixin._is_sugar = capture
+    try:
+        _lift(il, mi)
+    finally:
+        sugar_mod._SugarMixin._is_sugar = orig
+    assert seen
+    return max(seen, key=lambda b: sum('typeHierarchyDepth' in s for s in b))
+
+
 @pytest.mark.game('unitask')
 def test_population_is_the_eight_pairs_on_the_five_real_bodies(unitask_il,
                                                                monkeypatch):
@@ -170,6 +193,51 @@ def test_same_t_and_convergence_gates_on_a_real_body(unitask_il):
     bad_arm.insert(bad_arm.index(a[0]) + 1, 'sideEffect();')
     got = dec._isinst_diamond_fold(bad_arm)
     assert not any(' is System.' in ln for ln in got), got
+
+
+@pytest.mark.game('unitask')
+def test_the_fullmatch_guard_cannot_invert_a_negated_depth(unitask_il):
+    """The late `fullmatch` guard at sugar.py:145 is load-bearing.
+
+    MUTATION: replacing `self._IDEEP_RX.fullmatch(cond)` with `.search(cond)`
+    finds the `<` INSIDE `!(ex.getClass().typeHierarchyDepth < typeof(T)...
+    )`, so the whole negated condition is rewritten as `!(ex is T)` -- the
+    OPPOSITE of the native `>=` arm. The observed inverted output under that
+    mutation is TWO lines `if (!(ex is System.OperationCanceledException))`,
+    although the native `!(depth < T)` + `!=` diamond says MATCH on that path.
+    With the guard intact the negated body is left byte-identical (no `is`
+    line at all). This pin fails on the mutation for exactly that reason.
+
+    POLARITY on the mi 20158 family this file already owns: the native
+    `<`+`!=` diamond emits `!(ex is T)` at _is_sugar time and the final
+    lifted body shows the native-inverted `ex is T`; neither shape ever emits
+    `!(ex is T)` where the native says match.
+    """
+    dec = Decompiler(Lifter(unitask_il))
+    raw = _sugar_input(unitask_il, 20158)
+    # control: the real `<`+`!=` diamond folds with the MISMATCH spelling
+    base = dec._isinst_diamond_fold(list(raw))
+    assert [s.strip() for s in base if 'ex is ' in s] == [
+        'if (!(ex is System.OperationCanceledException))',
+        'if (!(ex is System.OperationCanceledException))']
+    # and the final rendered polarity is the native-inverted MATCH spelling
+    assert 'ex is System.OperationCanceledException' in \
+        '\n'.join(_lift(unitask_il, 20158))
+
+    # Negate ONLY the depth condition of that same real body. `!(depth < T)`
+    # is the match arm, so no `is` spelling may appear; fullmatch declines.
+    neg = []
+    for s in raw:
+        if 'ex.getClass().typeHierarchyDepth <' in s:
+            s = s.replace('ex.getClass().typeHierarchyDepth <',
+                          '!(ex.getClass().typeHierarchyDepth <')
+            s = s.replace('){', ')){')
+        neg.append(s)
+    assert any('!(ex.getClass().typeHierarchyDepth <' in s for s in neg)
+    out = dec._isinst_diamond_fold(neg)
+    assert not [s for s in out if 'ex is ' in s], out
+    assert [s.strip() for s in out if 'typeHierarchyDepth' in s] == \
+        [s.strip() for s in neg if 'typeHierarchyDepth' in s]
 
 
 @pytest.mark.game('unitask')
