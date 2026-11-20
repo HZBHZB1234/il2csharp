@@ -799,12 +799,19 @@ class _HighLevelMixin:
         """True when a clause copy's right side cannot observe anything.
 
         `T t;` reads nothing. `T t = rhs;` is admitted only for a BARE
-        identifier (`obj3`, `this`, a parameter, a field name) or a literal
-        from `_LOCK_LITERAL_RX`. An index, a division, a member access, an
-        operator, a cast or a call is refused: with no surviving mention there
-        is no twin that re-evaluates the read, so the fold would delete both
-        the value AND any exception it could raise. This is an additional gate
-        for D3b only; D1/D2/D3a and their existing folds are unchanged."""
+        identifier or a literal from `_LOCK_LITERAL_RX`. In THIS text domain a
+        bare identifier is a LOCAL TEMP -- the lifter's own `objN`/`numN`/
+        `flagN`/`realN`/`s_XX` name, or `this` -- because every field access is
+        spelled with a receiver (`T.s_field`, `this.f`), so an implicit member
+        read (which could call a getter or trigger a cctor) is not a spelling
+        this gate can see. Round 9's review measured the domain: all 127
+        clause-tail statements reaching this rule on both fixtures are bare
+        local temps, 0 member spellings. An index, a division, a member
+        access, an operator, a cast or a call is refused: with no surviving
+        mention there is no twin that re-evaluates the read, so the fold would
+        delete both the value AND any exception it could raise. This is an
+        additional gate for D3b only; D1/D2/D3a and their existing folds are
+        unchanged."""
         if ' = ' not in s:
             return True
         rhs = s.split(' = ', 1)[1].strip()
