@@ -908,6 +908,73 @@ class _HighLevelMixin:
                     return False
         return True
 
+    # R9/head-glue: MSVC emits a four-line cctor guard in the try prefix of a
+    # static-field lock. Recognise the WHOLE block here, beside
+    # `_lock_pure_stmt`, so the head loop can consume all four lines as one
+    # droppable unit: the sugar strip runs AFTER this pass and cannot reach it.
+    _LOCK_CLSINIT_GUARD_RX = re.compile(
+        r'^if \(!\(\*\(typeof\(([^)]*)\) \+ 0xe0\) != 0\)\)$')
+    _LOCK_CLSINIT_CALL_RX = re.compile(
+        r'^object ([A-Za-z_]\w*) = il2cpp_runtime_class_init\(typeof\(([^)]*)\)\);$')
+
+    def _lock_clsinit_head(self, st, tri, tb, ei, fb, ts, t_end, obj, i=0):
+        """(init temp, 4) when `head[i:i+4]` is the compiler's class-init
+        guard for the SAME type whose static field the emitted lock names;
+        else None. All-or-nothing: one failed fact declines the whole region.
+
+        WHY DROPPING IT IS SOUND (subsumption, not deletion): the guard reads
+        the type's cctor-state byte and, when it is clear, calls
+        `il2cpp_runtime_class_init(typeof(T))`. The fold emits
+        `lock (T.s_field)` -- a STATIC MEMBER ACCESS on T. In C#, reading a
+        static member of T triggers T's class initialization, so the emitted
+        line re-performs the guard's work at the same point (just before the
+        lock is taken). The source wrote the static access, not the guard, so
+        removing the four compiler lines changes no observable behaviour.
+
+        The facts, each load-bearing:
+        (a) the head is exactly `if (!(*(typeof(T) + 0xe0) != 0))` -- a
+            `typeof(T)` receiver and a LITERAL zero comparand. A variable
+            comparand, `== 0`, `0xe4`, a numbered receiver or a `[0]` spelling
+            is not this guard and declines (mi 5230's hashtable comparand);
+        (b) the next three lines are exactly `{`, `object t =
+            il2cpp_runtime_class_init(typeof(T));`, `}` with the SAME T, and
+            the resolved Enter monitor is `T.<field>` -- directly or through
+            the one-copy peel mi 532 uses. Otherwise the guard could belong to
+            an unrelated type and the emitted lock would not re-init it;
+        (c) the init temp is not mentioned anywhere outside the block, so
+            dropping it cannot leave a dangling read;
+        (d) the guard's OWN `typeof(T) + 0xe0` byte is only read by further
+            identical guards and is never written. A read of a DIFFERENT
+            type's +0xe0 byte (mi 532 has one for `T.<>c`) is a different
+            byte and irrelevant; any other line naming `typeof(T)` with
+            `0xe0` declines.
+        """
+        head = st[tri + 2:tri + 2 + ei]
+        if i + 4 > len(head):
+            return None
+        m = self._LOCK_CLSINIT_GUARD_RX.match(head[i])
+        if m is None or head[i + 1] != '{' or head[i + 3] != '}':
+            return None
+        ty = m.group(1)
+        call = self._LOCK_CLSINIT_CALL_RX.match(head[i + 2])
+        if call is None or call.group(2) != ty:
+            return None
+        tok = call.group(1)
+        if not obj.startswith(ty + '.'):
+            return None
+        rt = re.compile(r'(?<![\w.])%s(?![\w])' % re.escape(tok))
+        outside = st[:tri] + head[:i] + head[i + 4:] \
+            + st[tri + 3 + ei:tb] + st[fb + 1:ts] + st[t_end + 1:] \
+            + [st[tri + 2 + ei]]
+        if any(rt.search(s) for s in outside):
+            return None
+        ty_expr = 'typeof(%s)' % ty
+        for s in st:
+            if '0xe0' in s and ty_expr in s \
+                    and self._LOCK_CLSINIT_GUARD_RX.match(s) is None:
+                return None
+        return tok, 4
+
     def _lock_try_fold(self, lines, st, tri, tb, ei, fb, ts, t_end, tail):
         """`lock (obj) { body }` for the proved try/finally region, or None
         when the shape does not admit it: something before the Enter that
@@ -915,7 +982,11 @@ class _HighLevelMixin:
         clause whose live-out copies are not provably dead (they belong to
         the region, so they may only vanish with the finally when nothing
         reads them -- `_lock_tail_dead`), an Enter argument the stripped text
-        cannot spell, or a flag the protected body touches."""
+        cannot spell, or a flag the protected body touches. The compiler's
+        four-line `typeof(T) + 0xe0` class-init guard is admitted as one unit
+        when the emitted `lock (T.field)` re-triggers that same type's
+        initialization (`_lock_clsinit_head`); every other head statement must
+        still be droppable pure glue."""
         if tail and not self._lock_tail_dead(st, tri, tri + 3 + ei, tb, tail,
                                             fb, ts, t_end):
             return None
@@ -932,11 +1003,22 @@ class _HighLevelMixin:
             return None
         head = st[tri + 2:tri + 2 + ei]
         toks = []
-        for s in head:
-            t = self._lock_pure_stmt(s)
+        i = 0
+        while i < len(head):
+            # the compiler's class-init block is consumed as ONE four-line
+            # unit; its temp joins the dropped tokens (proved unread above)
+            cls = self._lock_clsinit_head(st, tri, tb, ei, fb, ts, t_end,
+                                          obj, i)
+            if cls is not None:
+                tok, n = cls
+                toks.append(tok)
+                i += n
+                continue
+            t = self._lock_pure_stmt(head[i])
             if t is None:
                 return None
             toks.append(t)
+            i += 1
         # the fold must not release on a condition the native finally does
         # not (round-7/t25 gap 2), and it may not reason about a flag whose
         # ADDRESS escapes the region prefix (t42 review R2c)

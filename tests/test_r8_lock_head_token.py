@@ -303,26 +303,51 @@ def _blockers(raw):
 
 @pytest.mark.game('unitask')
 def test_the_five_fold_status(raw_game_decompiler):
-    """As of t81 (the clause-tail deadness rule) mi 6837 folds to
-    `lock (this.Reader)`; the other four keep byte-identical text because a
-    different refusal remains (2760 field store, 6264 class-init guard,
-    5219 class-init guard, 9692 arms-not-one-release). Their old sha16 values
-    were f10378531a25f4d3 / b4b4715aa3272609 / 8df4b2f1282667e5 /
-    b01d3907a622f740 -- unchanged, which is what this pin asserts."""
+    """CURRENT status (round-9 head-glue): 6837 still folds from the tail
+    rule, and 5219/6264 now fold because their only head-glue was the
+    compiler's `typeof(T) + 0xe0` class-init block. 2760 (field store) and
+    9692 (arms-not-one-release) still decline at their exact pre-t81 bytes
+    f10378531a25f4d3 / b01d3907a622f740. Each folded argument is the native
+    Enter's own monitor; neutering `_lock_clsinit_head` restores the two
+    class-init bodies' old bytes (b4b4715aa3272609 / 8df4b2f1282667e5)."""
+    import hashlib
+    import il2cpp.dec.highlevel as HL
     il, dec = raw_game_decompiler
-    foldable = {6837}
-    for mi in FIVE:
+
+    def lift(mi):
         m = il.meta.methods[mi]
         td = il.meta.typedefs[m.declaring]
-        text = '\n'.join(dec.lift_method(m, td))
+        return '\n'.join(dec.lift_method(m, td))
+
+    def sha(text):
+        return hashlib.sha256(text.encode('utf-8')).hexdigest()[:16]
+
+    foldable = {
+        6837: ('lock (this.Reader)', None),
+        5219: ('lock (System.Runtime.Remoting.RemotingServices.app_id_lock)',
+               'b4b4715aa3272609'),
+        6264: ('lock (System.Runtime.Serialization.Formatters.Binary.'
+               'BinaryFormatter.typeNameCache)', '8df4b2f1282667e5'),
+    }
+    for mi in FIVE:
+        text = lift(mi)
         locks = [s.strip() for s in text.split('\n')
                  if s.strip().startswith('lock (')]
         if mi in foldable:
-            assert locks == ['lock (this.Reader)'], (mi, locks)
+            assert locks == [foldable[mi][0]], (mi, locks)
             assert 'Monitor.Enter(' not in text and 'Monitor.Exit(' not in text
         else:
             assert locks == [], (mi, locks)
             assert 'Monitor.Enter(' in text and 'Monitor.Exit(' in text, mi
+    for mi, (want, old) in foldable.items():
+        if old is None:
+            continue
+        saved = HL._HighLevelMixin._lock_clsinit_head
+        HL._HighLevelMixin._lock_clsinit_head = lambda *a, **k: None
+        try:
+            assert sha(lift(mi)) == old, (mi, sha(lift(mi)))
+        finally:
+            HL._HighLevelMixin._lock_clsinit_head = saved
 
 
 @pytest.mark.game('unitask')

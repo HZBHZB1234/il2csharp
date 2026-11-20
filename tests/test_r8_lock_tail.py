@@ -654,15 +654,54 @@ def test_the_gained_bodies_fold_and_leave_no_dangling_temp(
 
 
 @pytest.mark.game('unitask')
-def test_the_residual_four_keep_their_bytes(raw_game_decompiler):
-    """2760/5219/6264/9692 stay declined: the tail rule either does not admit
-    them or a LATER gate refuses (head store, class-init guard, arms not one
-    release). Their 2026-11-17 text is byte-identical to the pre-t81 run."""
+def test_the_residual_two_decline_and_two_now_fold(raw_game_decompiler):
+    """Round 9 head-glue, restated against the CURRENT rule.
+
+    2760 (head field store + unknown shared-body call) and 9692 (finally
+    arms not one release) still decline, with their exact pre-t81 bytes.
+    5219 and 6264 were head-glue declines only because of the compiler's
+    `typeof(T) + 0xe0` class-init block; the new classifier admits that block
+    and they fold to `lock (T.field)`. For each, the emitted argument is the
+    native Enter's own static field (read off the classifier-free arm), and
+    neutering the classifier restores the exact old text.
+    """
+    import hashlib
+    import il2cpp.dec.highlevel as HL
     il, dec = raw_game_decompiler
-    for mi in (2760, 5219, 6264, 9692):
+
+    def lift(mi):
         m = il.meta.methods[mi]
-        td = il.meta.typedefs[m.declaring]
-        lines = dec.lift_method(m, td)
-        text = '\n'.join(lines)
-        assert 'lock (' not in text, mi
-        assert 'Monitor.Enter(' in text and 'Monitor.Exit(' in text, mi
+        return dec.lift_method(m, il.meta.typedefs[m.declaring])
+
+    def sha(lines):
+        return hashlib.sha256('\n'.join(lines).encode('utf-8')).hexdigest()[:16]
+
+    for mi, old in ((2760, 'f10378531a25f4d3'),
+                    (9692, 'b01d3907a622f740')):
+        lines = lift(mi)
+        assert 'lock (' not in '\n'.join(lines), mi
+        assert any('Monitor.Enter(' in s for s in lines), mi
+        assert any('Monitor.Exit(' in s for s in lines), mi
+        assert sha(lines) == old, (mi, sha(lines))
+
+    want = {
+        5219: ('lock (System.Runtime.Remoting.RemotingServices.app_id_lock)',
+               'b4b4715aa3272609'),
+        6264: ('lock (System.Runtime.Serialization.Formatters.Binary.'
+               'BinaryFormatter.typeNameCache)', '8df4b2f1282667e5'),
+    }
+    saved = HL._HighLevelMixin._lock_clsinit_head
+    HL._HighLevelMixin._lock_clsinit_head = lambda *a, **k: None
+    try:
+        off = {mi: lift(mi) for mi in want}       # revert receipt
+    finally:
+        HL._HighLevelMixin._lock_clsinit_head = saved
+    assert {mi: sha(off[mi]) for mi in want} == {
+        mi: old for mi, (_lock, old) in want.items()}
+    for mi, (lock_line, _old) in want.items():
+        enter = [s.strip() for s in off[mi] if 'Monitor.Enter(' in s][0]
+        native_arg = enter.split('Monitor.Enter(')[1].split(', ref ')[0]
+        assert lock_line == 'lock (%s)' % native_arg, (mi, lock_line,
+                                                       native_arg)
+        assert [s.strip() for s in lift(mi)
+                if s.strip().startswith('lock (')] == [lock_line], mi

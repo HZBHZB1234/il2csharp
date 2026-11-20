@@ -454,33 +454,34 @@ def test_every_seeded_pad_names_the_monitor_the_enter_took(raw_game_decompiler):
 
 
 @pytest.mark.game('unitask')
-def test_the_five_decline_at_the_measured_gate(raw_game_decompiler,
-                                               monkeypatch):
-    """WHICH gate refuses each recovered body, measured by wrapping the fold.
+def test_the_five_gate_status(raw_game_decompiler,
+                              monkeypatch):
+    """WHICH gate decides each recovered body, measured by wrapping the fold.
 
-    t70's report (and the commit that landed it) said the five still-declining
-    bodies fell on `_lock_monitor_proved`, "a monitor that is one of the
-    dropped head tokens".  That attribution was never measured, and it is
-    FALSE: the gate is not consulted for any of them.  Measured here, per
-    body, by wrapping `_lock_try_fold`, `_lock_tail_dead`, `_lock_pure_stmt`
-    and `_lock_monitor_proved`:
+    t70's report (and the commit that landed it) said the five bodies fell
+    on `_lock_monitor_proved`, "a monitor that is one of the dropped head
+    tokens".  That attribution was never measured, and it is FALSE: the gate
+    is not consulted for any of them.  Measured here, per body, by wrapping
+    `_lock_try_fold`, `_lock_tail_dead`, `_lock_pure_stmt` and
+    `_lock_monitor_proved`:
 
       2760  `_lock_try_fold` IS called, `tail_len=1`; the tail is ADMITTED
-            (`_lock_tail_dead` True) and the fold then stops at the
-            head-glue check (`obj2.m_Manager = this;`);
-      6264  same: `tail_len=1`, admitted, head-glue refuses the class-init
-            guard;
-      5219  `tail_len=0`, head-glue refuses the class-init guard;
+            (`_lock_tail_dead` True) and the fold stops at the head-glue
+            check (`obj2.m_Manager = this;`) -- still declines;
+      6264  same `tail_len=1`, tail admitted; the compiler's `typeof(T) +
+            0xe0` class-init block used to be the head-glue refusal, and
+            round 9 admits it, so the body now FOLDS;
+      5219  `tail_len=0`, the same class-init block was its only head-glue
+            refusal; it now FOLDS too;
       6837  `tail_len=4`, admitted, `_lock_monitor_proved` returns TRUE and
             the body FOLDS to `lock (this.Reader)`;
       9692  `_lock_try_fold` is never called -- its finally arms are not one
             release, so no fold is ever attempted.
 
-    The `tail` argument was the first refusal for 2760/6264/6837 when this
-    commit landed; round 8/t81's `_lock_tail_dead` later admitted 2760/6264's
-    tails (and 6837 folded), which is why the gate names below are the
-    CURRENT ones.  What has never changed is that the head-token rule is not
-    involved.
+    What has never changed is that the head-token rule is not involved. The
+    two class-init bodies' new folds are proved against their native Enter
+    arguments and by a revert arm in `test_the_five_fold_status` and
+    `test_r8_lock_tail.py`.
     """
     import il2cpp.dec.highlevel as HL
 
@@ -541,15 +542,20 @@ def test_the_five_decline_at_the_measured_gate(raw_game_decompiler,
             'mi %d: _lock_monitor_proved returned False -- the t70 '
             'attribution would be right after all' % mi)
 
-    assert labels == {2760: 'head-glue', 5219: 'head-glue',
-                      6264: 'head-glue', 6837: 'folded',
+    assert labels == {2760: 'head-glue', 5219: 'folded',
+                      6264: 'folded', 6837: 'folded',
                       9692: 'no-fold-attempt'}, labels
     # and the evidence each label rests on
     for mi in (2760, 6264):
         tail_len, tail_dead, _mons, _folds = facts[mi]
         assert (tail_len, tail_dead) == (1, True), (mi, facts[mi])
-    tail_len, _td, _mons, _folds = facts[5219]
+    tail_len, _td, _mons, folds = facts[5219]
     assert tail_len == 0, facts[5219]
+    assert folds == ['lock (System.Runtime.Remoting.RemotingServices.'
+                     'app_id_lock)'], folds
+    _tl, _td, _mons, folds = facts[6264]
+    assert folds == ['lock (System.Runtime.Serialization.Formatters.Binary.'
+                     'BinaryFormatter.typeNameCache)'], folds
     tail_len, tail_dead, mons, folds = facts[6837]
     assert (tail_len, tail_dead, mons) == (4, True, [True]), facts[6837]
     assert folds == ['lock (this.Reader)'], folds
