@@ -258,7 +258,27 @@ ALIASED = [
     "this.Use(obj15);",
 ]
 
+# Round 9: obj17 has no surviving mention and its right side is a bare
+# identifier, so `_lock_tail_dead`'s D3b admission drops both copies and the
+# whole region folds. The emitted argument is the native Enter's static field.
 ALIASED_OUT = [
+    "lock (UnityEngine.BeforeRenderHelper.s_OrderBlocks)",
+    "{",
+    "this.Body();",
+    "}",
+    "object obj15 = UnityEngine.BeforeRenderHelper.s_OrderBlocks;",
+    "this.Use(obj15);",
+]
+
+# The round-6 capability, kept: the SAME region with an unprovable tail copy
+# (a division, which `_lock_obs_free_rhs` refuses) cannot fold, so the pass
+# must fall back to dropping only the inlined twin. One Enter, one release
+# still lives in the finally; no `lock` line may appear.
+ALIASED_UNPROVABLE_TAIL = [
+    ("object obj17 = num2 / 2;" if s.strip() == "object obj17 = obj6;" else s)
+    for s in ALIASED
+]
+ALIASED_UNPROVABLE_TAIL_OUT = [
     "try",
     "{",
     "object obj6 = UnityEngine.BeforeRenderHelper.s_OrderBlocks;",
@@ -273,12 +293,12 @@ ALIASED_OUT = [
     "{",
     "if (*(obj8 + 0x0) == 0)",
     "{",
-    "object obj17 = obj6;",
+    "object obj17 = num2 / 2;",
     "}",
     "else",
     "{",
     "System.Threading.Monitor.Exit(*(obj9 + 0x0));",
-    "object obj17 = obj6;",
+    "object obj17 = num2 / 2;",
     "}",
     "}",
     "object obj15 = UnityEngine.BeforeRenderHelper.s_OrderBlocks;",
@@ -286,9 +306,93 @@ ALIASED_OUT = [
 ]
 
 
-def test_aliased_flag_and_monitor_twin_drops():
-    assert lock_pass(ALIASED) == ALIASED_OUT
-    assert counts(lock_pass(ALIASED)) == (1, 1)
+def test_aliased_folds_to_one_lock():
+    """Round 9 re-base: the alias chain proves the finally's Exit names the
+    Enter monitor, and the clause copies are observation-free with no live
+    reader, so the region now FOLDS instead of only dropping the twin.
+
+    Measured soundness facts (all load-bearing):
+      * the emitted `lock (...)` argument is the Enter argument
+        `UnityEngine.BeforeRenderHelper.s_OrderBlocks`;
+      * both Exits on the pass input -- `*(obj9 + 0x0)` and `obj6` -- resolve
+        through `obj6 = s_OrderBlocks; obj9 = &obj6;` to that same monitor;
+      * each dropped `object obj17 = obj6;` declares a token with NO surviving
+        mention and a bare-identifier RHS (`_lock_obs_free_rhs` True).
+    Reverting the round-9 hunk (`_lock_tail_dead`'s D3b call to
+    `_lock_obs_free_rhs`) restores the exact old twin-drop-only text below.
+    """
+    import inspect
+    import re
+
+    import il2cpp.dec.highlevel as HL
+
+    out = lock_pass(ALIASED)
+    assert out == ALIASED_OUT
+
+    locks = [s.strip() for s in out if s.strip().startswith("lock (")]
+    assert locks == ["lock (UnityEngine.BeforeRenderHelper.s_OrderBlocks)"], out
+    # one lock owns the single implicit release: no textual Enter/Exit and
+    # certainly no SECOND Exit survives the fold
+    assert counts(out) == (0, 0), out
+    assert not any("Monitor.Enter(" in s or "Monitor.Exit(" in s for s in out)
+
+    st = [s.strip() for s in ALIASED]
+    d = Decompiler.__new__(Decompiler)
+    enter = [s for s in st if "Monitor.Enter(" in s][0]
+    mon = enter.split("Monitor.Enter(")[1].split(", ref ")[0]
+    assert mon == locks[0][len("lock ("):-1]
+    for exit_line in [s for s in st if "Monitor.Exit(" in s]:
+        ex = exit_line.split("Monitor.Exit(")[1].rsplit(");", 1)[0]
+        assert d._lock_alias(st, ex, mon), (exit_line, mon)
+        assert d._lock_resolve(st, ex, True) == \
+            d._lock_resolve(st, mon, True) == mon
+    tails = [s for s in st if "obj17" in s]
+    assert len(tails) == 2
+    for s in tails:
+        tok = HL._HighLevelMixin._lock_pure_stmt(s)
+        assert tok == "obj17" and HL._HighLevelMixin._lock_declares(s, tok)
+        assert HL._HighLevelMixin._lock_obs_free_rhs(s) is True
+    rx = re.compile(r"(?<![\w.])obj17(?![\w])")
+    assert not any(rx.search(s) for s in out)
+
+    saved = inspect.getattr_static(HL._HighLevelMixin, "_lock_obs_free_rhs")
+    HL._HighLevelMixin._lock_obs_free_rhs = lambda *a, **k: False
+    try:
+        old = lock_pass(ALIASED)
+    finally:
+        setattr(HL._HighLevelMixin, "_lock_obs_free_rhs", saved)
+    assert old != ALIASED_OUT and "try" in old
+    assert counts(old) == (1, 1)
+    assert not any(s.strip().startswith("lock (") for s in old)
+
+
+def test_twin_drop_only_when_the_tail_is_unprovable():
+    """Keep round 6's own capability: `object obj17 = num2 / 2;` is pure glue
+    but its dividing RHS can throw, so `_lock_obs_free_rhs` refuses D3b and
+    the fold cannot proceed. The pass must then drop ONLY the inlined twin:
+    one Enter, one release in the finally, no `lock` line."""
+    import inspect
+
+    import il2cpp.dec.highlevel as HL
+
+    out = lock_pass(ALIASED_UNPROVABLE_TAIL)
+    assert out == ALIASED_UNPROVABLE_TAIL_OUT, out
+    assert counts(out) == (1, 1), out
+    assert not any(s.strip().startswith("lock (") for s in out)
+    assert any("finally" in s for s in out)
+    assert sum(1 for s in out if "Monitor.Exit(" in s) == 1
+
+    # the round-9 gate is load-bearing: without it the unprovable RHS would
+    # be admitted and the region would fold, breaking this round-6 pin
+    saved = inspect.getattr_static(HL._HighLevelMixin, "_lock_obs_free_rhs")
+    HL._HighLevelMixin._lock_obs_free_rhs = lambda *a, **k: True
+    try:
+        broad = lock_pass(ALIASED_UNPROVABLE_TAIL)
+    finally:
+        setattr(HL._HighLevelMixin, "_lock_obs_free_rhs", saved)
+    assert [s.strip() for s in broad
+            if s.strip().startswith("lock (")] == [
+        "lock (UnityEngine.BeforeRenderHelper.s_OrderBlocks)"], broad
 
 
 def test_roslyn_zero_init_capture_alias():
