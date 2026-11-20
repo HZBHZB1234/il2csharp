@@ -1166,6 +1166,21 @@ class _HighLevelMixin:
                 ts += 1
             twin = self._lock_guard(st, ts)
             if twin is None:
+                # No inlined twin: the finally's Exit is the ONLY release the
+                # native code performs, so there is no second one to drop.
+                # Every fact above is already proved (one Enter in this try,
+                # one guarded Exit in the finally on the Enter's own flag and
+                # monitor, no nested region, no in-body release), so feed the
+                # SAME fold with a no-op twin boundary. `t_end = ts - 1` makes
+                # the fold's two kept slices `lines[fb+1:ts]` (the bookkeeping
+                # gap, which stays) and `lines[t_end+1:] == lines[ts:]` -- all
+                # text after the finally, preserved verbatim. With any other
+                # `t_end` a real kept line would be dropped or duplicated;
+                # nothing is deleted here except the proved region itself.
+                fold = self._lock_try_fold(lines, st, tri, tb, ei, fb, ts,
+                                           ts - 1, tail)
+                if fold is not None:
+                    return fold
                 continue
             t_flag, t_mon, t_end, t_tail = twin
             # the twin must be the bare release on the same flag and the
