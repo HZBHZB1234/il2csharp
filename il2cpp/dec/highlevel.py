@@ -786,6 +786,33 @@ class _HighLevelMixin:
                 return True
         return False
 
+    # R9: the ONLY copy case deletes the statement outright, with no join twin
+    # to re-do its read. D1's `_RX_18` rejects calls, `new`, `throw`, `++` and
+    # `--`, but still admits `T t = a[i];` and `T t = a / b;` -- an array index,
+    # a division or a member dereference can THROW, and deleting it would delete
+    # an exception the native finally raises. A bare identifier or a literal
+    # cannot: those are the shapes the compiler's phi copies actually have.
+    _LOCK_BARE_IDENT_RX = re.compile(r'^[A-Za-z_@][\w@]*$')
+
+    @classmethod
+    def _lock_obs_free_rhs(cls, s: str) -> bool:
+        """True when a clause copy's right side cannot observe anything.
+
+        `T t;` reads nothing. `T t = rhs;` is admitted only for a BARE
+        identifier (`obj3`, `this`, a parameter, a field name) or a literal
+        from `_LOCK_LITERAL_RX`. An index, a division, a member access, an
+        operator, a cast or a call is refused: with no surviving mention there
+        is no twin that re-evaluates the read, so the fold would delete both
+        the value AND any exception it could raise. This is an additional gate
+        for D3b only; D1/D2/D3a and their existing folds are unchanged."""
+        if ' = ' not in s:
+            return True
+        rhs = s.split(' = ', 1)[1].strip()
+        if rhs.endswith(';'):
+            rhs = rhs[:-1].strip()
+        return bool(cls._LOCK_BARE_IDENT_RX.match(rhs)
+                    or cls._LOCK_LITERAL_RX.match(rhs))
+
     def _lock_tail_dead(self, st, tri, body_lo, body_hi, tail, fb, ts, t_end):
         """True when the finally's in-clause live-out copies are provably DEAD.
 
@@ -806,11 +833,35 @@ class _HighLevelMixin:
             protected body. The clause's declaration is scoped to the guard
             arm, so a mention up there is a different variable -- and one
             whose live range the dropped statement would sit inside;
-        D3. the FIRST surviving mention of the token after the clause is a
-            DECLARATION of it. The fold keeps `st[fb+1:ts]` and
-            `st[t_end+1:]` verbatim, so a read before that declaration would
-            read a value the fold deleted, and no mention at all is no proof
-            either (nothing re-establishes the token).
+        D3. the token's surviving mentions in the text the fold keeps after
+            the clause. D3a: the FIRST such mention is a DECLARATION of the
+            token -- the fold keeps `st[fb+1:ts]` and `st[t_end+1:]` verbatim,
+            so a read before that declaration would read a value the fold
+            deleted. D3b: there is NO surviving mention at all. That is a
+            PROVED DEAD STORE (round 9), not conservatism: the statement
+            declared the token inside the finally's guard arm (D1), and the
+            only texts the fold keeps are `above = st[:tri]`, the protected
+            `body`, `post = st[fb+1:ts] + st[t_end+1:]`, and the `lock (obj)`
+            line it writes. D2 has already excluded `above` and `body`, and
+            D3b is exactly "no mention in `post`". The emitted line cannot
+            read the token either: `obj` is either a member/mixed expression
+            (not a bare token, hence not the token) or a bare token that
+            `_lock_monitor_proved` required to be DEFINED at depth 0 above the
+            try -- which is a mention in `above` and would have failed D2.
+            The mention regex is a SUPERSET of genuine reads of the local:
+            every read spells it as a standalone identifier, which the regex
+            matches; it also matches literal/comment spellings (a false
+            mention -> an extra DECLINE, never an unsound admit) and
+            deliberately misses `x.t`, where `t` is a MEMBER name, not the
+            local. So no surviving mention implies no reader. And because the
+            no-twin case deletes the ONLY copy, D3b additionally requires the
+            deleted right side to be OBSERVATION-FREE (`_lock_obs_free_rhs`): a
+            bare identifier or a literal. D1 alone is not enough here -- it
+            still admits `T t = a[i];` and `T t = a / b;`, and without a join
+            twin to re-do the read the fold would delete the exception those
+            raise. Together the two facts make the deletion observation-free:
+            it changes no value, and it cannot change which exception the kept
+            text observes.
 
         All-or-decline: one unproved statement keeps the whole clause, i.e.
         byte-identical old text. That D3 does not measure brace depth is
@@ -825,7 +876,10 @@ class _HighLevelMixin:
         introduces no dangling token in any of them. The 54th candidate,
         survivors mi 39923, is refused by `_LOCK_CALL_RX` (its monitor
         resolves to a call result, which a `lock (...)` line would
-        re-evaluate)."""
+        re-evaluate). Round 9's census (both fixtures, one fixed-seed run)
+        measured D3b's population at ZERO: the admit arm changes no body and
+        gains no fold. This arm therefore removes a proved over-decline; it
+        is not a source of new fixture folds."""
         above = st[:tri]
         body = st[body_lo:body_hi]
         post = st[fb + 1:ts] + st[t_end + 1:]
@@ -844,7 +898,14 @@ class _HighLevelMixin:
                     return False            # a read/write before the redecl
                 break
             else:
-                return False
+                # D3b: the token has no surviving mention at all. D1 proves
+                # the dropped statement is a pure declaration, D2 excludes
+                # `above`/`body`, and `post` is empty of the token, so no kept
+                # text -- including the emitted `lock (obj)` line -- can read
+                # it. With no twin to re-do the read, the RHS must also be
+                # observation-free or the fold would delete a possible throw.
+                if not self._lock_obs_free_rhs(s):
+                    return False
         return True
 
     def _lock_try_fold(self, lines, st, tri, tb, ei, fb, ts, t_end, tail):

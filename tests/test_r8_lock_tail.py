@@ -32,6 +32,17 @@ Two changes, in this order, because a wrong fold is worse than a declined one:
            verbatim, so a read before it would read a deleted value, and no
            mention at all proves nothing).
 
+   ROUND 9 CORRECTION, so the paragraph above reads as round-8 history and
+   not as the current rule: "no mention at all proves nothing" was an
+   over-decline. A token with NO surviving mention anywhere in the kept text
+   is a proved dead store, and it is now admitted -- but only because the
+   no-twin deletion needs a fact round 8 did not need: the deleted copy's
+   right side must be OBSERVATION-FREE (`_lock_obs_free_rhs`: a bare
+   identifier or a literal). Without a join twin to re-do the read, dropping
+   `T t = a[i];` would delete the exception the native finally raises. The
+   current rule therefore reads D3a (first mention is a declaration) and D3b
+   (no mention at all, plus an observation-free right side).
+
    All-or-decline: one unproved statement keeps the whole clause, i.e.
    byte-identical old text.
 
@@ -271,10 +282,22 @@ def test_a_tail_token_read_before_its_redecl_declines():
     assert out == _pass(lines, {'_lock_tail_dead': _no_tail})
 
 
-def test_a_tail_token_with_no_redecl_declines():
-    """D3's other half: a declaration nobody re-establishes proves nothing."""
+def test_a_tail_token_with_no_redecl_is_proved_dead():
+    """Round 9 D3b: obj18's token has NO surviving mention in kept text, and
+    its right side (`flag1`) is a bare identifier, so deleting the only copy
+    is observation-free. The branch is reached, the fold fires, and the
+    emitted `lock (...)` names the monitor the native Enter passes (here the
+    template's Enter argument, `this.syncLock`). FAIL-IF-REVERTED: with the
+    D3b refusal restored the whole region stays."""
     lines = _region(tail=DEAD_TAIL, post=['string obj17 = key;'])
-    assert _admits(lines) is False
+    assert _admits(lines) is True
+    out = _pass(lines)
+    native_arg = [s.strip() for s in lines if 'Monitor.Enter(' in s][0] \
+        .split('Monitor.Enter(')[1].split(', ref ')[0]
+    assert native_arg == 'this.syncLock'
+    assert _locks(out) == ['lock (%s)' % native_arg], out
+    old = _pass(lines, {'_lock_tail_dead': lambda *a, **k: False})
+    assert _locks(old) == []
 
 
 def test_a_tail_token_mentioned_above_the_try_declines():
@@ -305,10 +328,18 @@ def test_an_impure_tail_statement_declines():
 
 
 def test_one_unproved_copy_keeps_the_whole_clause():
-    """All-or-decline: obj18 has no redecl, so obj17's proof does not carry."""
-    lines = _region(tail=DEAD_TAIL, post=['string obj17 = key;'])
+    """All-or-decline SURVIVES round 9: the witness is now a GENUINELY
+    unproved copy -- obj18's first surviving mention is a READ, so D3a
+    refuses -- not the old no-mention case. A second assertion records that
+    a no-mention copy alone (obj18 absent from the post) is now admitted."""
+    lines = _region(tail=DEAD_TAIL,
+                    post=['Use(obj18);', 'string obj17 = key;',
+                          'object obj18 = copyOfCache;'])
     assert _admits(lines) is False
     assert _locks(_pass(lines)) == []
+    alone = _region(tail=DEAD_TAIL, post=['string obj17 = key;'])
+    assert _admits(alone) is True
+    assert _locks(_pass(alone)) == ['lock (this.syncLock)']
 
 
 def test_a_region_without_a_tail_is_untouched():
