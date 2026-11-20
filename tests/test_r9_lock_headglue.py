@@ -253,6 +253,39 @@ def test_a_different_init_type_or_numbered_receiver_declines(
 
 
 @pytest.mark.game('unitask')
+def test_the_monitor_is_exactly_one_member_of_the_guard_type(
+        raw_game_decompiler):
+    """t18 regression: the single-member remainder check, positive and
+    negative, on the real mi 1842 guard. A nested type (`A.B.C.d`) or a
+    member navigation (`T.field.Sub`) must decline; one field and an array
+    suffix (`T.arr[0]`) still admit, since reading `T.arr` re-triggers T."""
+    il, _ = raw_game_decompiler
+    raw = _real_region(il, 1842)
+    assert _classify(raw) == ('obj8', 4)
+    assert _locks(_pass(il, raw)) == ['lock (System.Random.s_globalRandom)']
+
+    nested = [s.replace('typeof(System.Random)', 'typeof(A.B)')
+              .replace('System.Random.s_globalRandom', 'A.B.C.d')
+              for s in raw]
+    assert _classify(nested) is None
+    nested_out = _pass(il, nested)
+    assert _locks(nested_out) == []
+    assert any('Monitor.Enter(' in s for s in nested_out)
+    assert 'object obj8 = il2cpp_runtime_class_init(typeof(A.B));' \
+        in nested_out
+
+    nav = [s.replace('System.Random.s_globalRandom',
+                     'System.Random.s_globalRandom.Sub') for s in raw]
+    assert _classify(nav) is None
+    assert _locks(_pass(il, nav)) == []
+
+    arr = [s.replace('System.Random.s_globalRandom',
+                     'System.Random.arr[0]') for s in raw]
+    assert _classify(arr) == ('obj8', 4)
+    assert _locks(_pass(il, arr)) == ['lock (System.Random.arr[0])']
+
+
+@pytest.mark.game('unitask')
 def test_the_five_audit_declines_stay(raw_game_decompiler):
     """mi 2760/2763/5230/5610/24736 keep their exact bytes with the
     classifier live and neutered: the head rule does not touch them."""

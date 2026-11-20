@@ -924,6 +924,19 @@ class _HighLevelMixin:
     _LOCK_CLSINIT_CALL_RX = re.compile(
         r'^object ([A-Za-z_]\w*) = il2cpp_runtime_class_init\(typeof\(([^)]*)\)\);$')
 
+    @staticmethod
+    def _lock_clsinit_owner(ty: str, obj: str) -> bool:
+        """True when `obj` is EXACTLY one static member of `T`, i.e. `T.field`.
+
+        A nested type (`A.B.C.d`) or a member navigation (`T.field.Sub`) names
+        a DIFFERENT type's static member, so reading it would trigger that
+        type's initializer, not T's -- the guard would not be subsumed. An
+        array suffix is fine: `T.arr[0]` still reads the static field `T.arr`
+        and therefore still triggers T's initialization.
+        """
+        prefix = ty + '.'
+        return obj.startswith(prefix) and '.' not in obj[len(prefix):]
+
     def _lock_clsinit_head(self, st, tri, tb, ei, fb, ts, t_end, obj, i=0):
         """(init temp, 4) when `head[i:i+4]` is the compiler's class-init
         guard for the SAME type whose static field the emitted lock names;
@@ -945,9 +958,19 @@ class _HighLevelMixin:
             is not this guard and declines (mi 5230's hashtable comparand);
         (b) the next three lines are exactly `{`, `object t =
             il2cpp_runtime_class_init(typeof(T));`, `}` with the SAME T, and
-            the resolved Enter monitor is `T.<field>` -- directly or through
-            the one-copy peel mi 532 uses. Otherwise the guard could belong to
-            an unrelated type and the emitted lock would not re-init it;
+            the resolved Enter monitor is EXACTLY ONE MEMBER of T -- `T.field`
+            -- directly or through the one-copy peel mi 532 uses. After the
+            `T.` prefix the remainder must contain no further `.`; an array
+            suffix is fine (`T.arr[0]` still reads the static field `T.arr`
+            and so still triggers T's initialization), but a nested type or
+            a member navigation does NOT qualify. t18's counterexample: real
+            unitask mi 1842 with only the guard changed to `typeof(A.B)` and
+            the monitor to `A.B.C.d` was admitted by the old textual
+            `startswith(ty + '.')` test, so the fold deleted A.B's cctor guard
+            while `lock (A.B.C.d)` re-initializes C, not A.B -- an initializer
+            with observable side effects was dropped, not subsumed. A
+            remainder with another `.` therefore declines (over-decline is
+            the acceptable cost);
         (c) the init temp is not mentioned anywhere outside the block, so
             dropping it cannot leave a dangling read;
         (d) the guard's OWN `typeof(T) + 0xe0` byte is only read by further
@@ -967,7 +990,10 @@ class _HighLevelMixin:
         if call is None or call.group(2) != ty:
             return None
         tok = call.group(1)
-        if not obj.startswith(ty + '.'):
+        # EXACTLY one member of T (see `_lock_clsinit_owner`): the t18 blocker
+        # was a plain `startswith(ty + '.')` test, which admitted A.B's guard
+        # for a monitor `A.B.C.d` and deleted A.B's initializer.
+        if not self._lock_clsinit_owner(ty, obj):
             return None
         rt = re.compile(r'(?<![\w.])%s(?![\w])' % re.escape(tok))
         outside = st[:tri] + head[:i] + head[i + 4:] \
