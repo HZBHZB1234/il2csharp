@@ -66,12 +66,188 @@ class _SugarMixin:
             out.append(s)
         return out
 
+    @staticmethod
+    def _isinst_arm(lines, idx):
+        """The `{...}` arm that follows the condition at `idx`, as a tuple of
+        statements, or None when there is no block. Braces are counted on the
+        statement text (the diamond's arms are plain C# blocks at this point).
+        """
+        if idx + 1 >= len(lines) or lines[idx + 1].strip() != '{':
+            return None
+        depth = 0
+        for k in range(idx + 1, len(lines)):
+            depth += lines[k].count('{') - lines[k].count('}')
+            if depth == 0:
+                return tuple(s.strip() for s in lines[idx + 2:k])
+        return None
+
+    # A TYPED local declaration with a side-effect-free guard RHS. Bare
+    # assignments are NOT declarations -- dropping one would remove a real
+    # write to an outer local -- and a call's result is an effect.
+    _ISINST_GUARD_DECL = re.compile(
+        r'^[A-Za-z_][\w.<>,\[\]? ]*\s+([A-Za-z_]\w*)\s*=\s*'
+        r'(?:[A-Za-z_][\w.]*\.getClass\(\)(?:\.typeHierarchy)?|'
+        r'typeof\([^)]*\)\.typeHierarchyDepth|'
+        r'\*\([^;]*\+ 0x0\))\s*;$')
+
+    @classmethod
+    def _isinst_core(cls, lines, arm):
+        """The arm's fall-through outcome: the arm with GUARD declarations
+        dropped, but only when the local's SOLE mention in that arm is the
+        declaration itself (C# block scope). A guard that any statement in the
+        same arm reads is a real effect and keeps the arm distinct, so the two
+        arms then fail convergence. The `lines` argument is kept for the
+        symmetrical whole-body check the caller applies when dropping.
+        """
+        core = []
+        for s in arm:
+            m = cls._ISINST_GUARD_DECL.match(s)
+            if m:
+                name = m.group(1)
+                rx = re.compile(r'(?<![\w.])%s(?![\w])' % re.escape(name))
+                if sum(1 for ln in arm if rx.search(ln)) == 1:
+                    continue                  # sole mention is the declaration
+            core.append(s)
+        return tuple(core)
+
+    def _isinst_diamond_fold(self, lines: List[str]) -> List[str]:
+        """The two literal forms of the same native `isinst` diamond whose
+        klass was never materialized into a link (audit-other-bucket-r9 §2.2):
+
+          * `recv.getClass()` is STILL inline in both reads;
+          * the klass pointer is read from a reference header (`*(base+0x0)`)
+            and probed at 0x130 / 0xc8 with the same T.
+
+        These are real IL2CPP class-hierarchy reads, so the fold is legal, but
+        only when the proof obligations are all present:
+          1. ONE klass expression is shared by the depth compare and the
+             hierarchy probe (same receiver text, or the same header deref);
+          2. the probe's T is the depth compare's T (`same_t`);
+          3. both mismatch arms have the SAME fall-through outcome after dead
+             guard declarations are removed;
+          4. only declarations whose sole mention is themselves are dropped.
+        A raw deref through a local whose definition is NOT a proved header
+        read, a mixed polarity (`==` probe), a negated depth, a generic-shared
+        receiver and a differing T all decline byte-identically.
+        """
+        n = len(lines)
+        edits = {}
+        for i, s in enumerate(lines):
+            if 'typeHierarchyDepth' not in s or ' < ' not in s:
+                continue
+            q0 = _RX_4.match(s)
+            if q0 is None:
+                continue
+            cond = q0.group(3).strip()
+            # FULL condition match: a `!(depth < T.depth)` gate is the OPPOSITE
+            # (the `is` arm), not a fail check, and a search() here would
+            # silently drop its `!`. Same for `>=` and any compound condition.
+            d = self._IDEEP_RX.fullmatch(cond)
+            if d:
+                recv, t = d.group(1), d.group(2)
+                klass = '%s.getClass()' % recv
+                # `recv` must be a stable reference expression: a local, a
+                # field path or an index, never a call / raw pointer expr.
+                if '(' in recv or '*' in recv:
+                    continue
+            else:
+                d = self._RAWDEPTH_RX.fullmatch(cond)
+                if not d:
+                    continue
+                klass, t = d.group(1), d.group(2)
+                m = re.match(r'^\*\((\S+) \+ 0x0\)$', klass)
+                if not m:
+                    continue
+                recv = m.group(1)
+                if '(' in recv or '*' in recv:
+                    continue
+            # the RHS type identity must be the literal `typeof(T)` the native
+            # code loaded; a bare identifier may be a shared generic variable,
+            # and a generic spelling has no proved klass identity here.
+            if not t.startswith('typeof(') or '<' in t or '>' in t:
+                continue
+            if '<' in recv or '>' in recv or '?' in recv:
+                continue
+            # obligation 2: the probe must name that exact klass and that T.
+            ppat = (r'\*\(' + re.escape(klass) +
+                    r'\.typeHierarchy \+ ' + re.escape(t) +
+                    r'\.typeHierarchyDepth(?:\s*&\s*0x[0-9a-fA-F]+(?:/\*z\*/))?'
+                    r'\*8 - 0x8\) != ' + re.escape(t))
+            probed = None
+            for j in range(i + 1, min(n, i + 24)):
+                q = _RX_4.match(lines[j])
+                if q is None or 'typeHierarchy' not in q.group(3):
+                    continue
+                pcond = q.group(3).strip()
+                if re.fullmatch(ppat, pcond):
+                    probed = j
+                    break
+                # the header-deref probe wraps the klass in one more deref
+                if klass.startswith('*('):
+                    alt = ppat.replace(re.escape(klass) + r'\.typeHierarchy',
+                                       r'\*\(' + re.escape(klass) +
+                                       r' \+ 0xc8\)')
+                    if re.fullmatch(alt, pcond):
+                        probed = j
+                        break
+            if probed is None:
+                continue
+            # obligation 3: the two mismatch arms converge on one outcome.
+            a1, a2 = self._isinst_arm(lines, i), self._isinst_arm(lines, probed)
+            if a1 is None or a2 is None:
+                continue
+            if self._isinst_core(lines, a1) != self._isinst_core(lines, a2):
+                continue
+            if i in edits or probed in edits:
+                continue
+            edits[i] = '!({recv} is {ty})'.format(recv=recv, ty=t[7:-1]
+                                                   if t.startswith('typeof(')
+                                                   else t)
+            edits[probed] = edits[i]
+        if not edits:
+            return lines
+        out = []
+        for idx, s in enumerate(lines):
+            if idx not in edits:
+                out.append(s)
+                continue
+            m = _RX_4.match(s)
+            if m is None:
+                return lines                  # never rewrite a non-condition
+            out.append('%s%s (%s)' % (m.group(1), m.group(2), edits[idx]))
+        # obligation 4: drop only declarations whose sole surviving mention
+        # is the declaration itself (the existing pass below applies the same
+        # test to its own link temps).
+        rx_decl = re.compile(
+            r'^\s*(?:[A-Za-z_][\w.]*(?:<[^=]*?>)?(?:\[\d*\])*(?:\* )?)?'
+            r'([A-Za-z_]\w*) = (?:[A-Za-z_][\w.]*\.getClass\(\)|'
+            r'\*\(\*\([\w.\[\]]+ \+ 0x0\)(?: \+ 0x0)?\)|'
+            r'typeof\([^)]*\)\.typeHierarchyDepth);$')
+        names = set()
+        for s in out:
+            m = rx_decl.match(s)
+            if m:
+                names.add(m.group(1))
+        if names:
+            drop = set()
+            for name in names:
+                rx = re.compile(r'(?<![\w.])%s(?![\w])' % re.escape(name))
+                if sum(1 for ln in out if rx.search(ln)) <= 1:
+                    drop.add(name)
+            if drop:
+                drx = re.compile(
+                    r'^\s*(?:[A-Za-z_][\w.]*(?:<[^=]*?>)?(?:\[\d*\])*(?:\* )?)?(%s) = '
+                    % '|'.join(re.escape(d) for d in sorted(drop)))
+                out = [s for s in out if not drx.match(s)]
+        return out
+
     def _is_sugar(self, lines: List[str]) -> List[str]:
         """The inlined il2cpp IsInst fast path: a depth pre-check
         (`objType.typeHierarchyDepth < typeof(T).typeHierarchyDepth`, taken
         when definitely-not-T) and the hierarchy check
         (`objType.typeHierarchy[T.depth - 1] != typeof(T)`). With the
         `klass = recv.getClass()` link both become `recv is T`."""
+        lines = self._isinst_diamond_fold(lines)
         link = {}
         tlink = {}
         for s in lines:

@@ -847,6 +847,30 @@ class _StructureMixin:
         # needs those parens once the mask is gone -- so they can no
         # longer be assumed present either.
         r'\*\((\w+)\.typeHierarchy \+ \(?((?:typeof\([^)]*\))|\w+)\.typeHierarchyDepth(?: & 0xFF(?:FF)?/\*z\*/)?\)?\*8 - 0x8\) != (\2|\w+)')
+    # The residual inline isinst diamond. `_HIER_RX`/`_DEPTH_RX` above own the
+    # MATERIALIZED-link form (`klass = recv.getClass();` read as a local).
+    # These four own the two shapes whose klass was never linked: the receiver's
+    # `getClass()` is still inline in both reads, or the klass pointer is read
+    # out of an object header at +0x0 and probed at 0x130 / 0xc8. `_is_sugar`
+    # must prove the two reads carry ONE klass expression and the SAME T before
+    # it rewrites either; a raw `*(base + 0x130)` through an unlinked local
+    # is deliberately NOT in these patterns.
+    _IDEEP_RX = re.compile(
+        r'([A-Za-z_][\w.]*)\.getClass\(\)\.typeHierarchyDepth < '
+        r'((?:typeof\([^)]*\))|[A-Za-z_][\w.]*)\.typeHierarchyDepth')
+    _IPROBE_RX = re.compile(
+        r'\*\(([A-Za-z_][\w.]*)\.getClass\(\)\.typeHierarchy \+ '
+        r'((?:typeof\([^)]*\))|[A-Za-z_][\w.]*)\.typeHierarchyDepth'
+        r'(?: & 0xFF(?:FF)?/\*z\*/)?\*8 - 0x8\) != '
+        r'((?:typeof\([^)]*\))|[A-Za-z_][\w.]*)')
+    _RAWDEPTH_RX = re.compile(
+        r'\*\((\*\([\w.\[\]]+ \+ 0x0\)) \+ 0x130\) < '
+        r'((?:typeof\([^)]*\))|[A-Za-z_][\w.]*)\.typeHierarchyDepth')
+    _RAWPROBE_RX = re.compile(
+        r'\*\(\*\((\*\([\w.\[\]]+ \+ 0x0\)) \+ 0xc8\) \+ '
+        r'((?:typeof\([^)]*\))|[A-Za-z_][\w.]*)\.typeHierarchyDepth'
+        r'(?: & 0xFF(?:FF)?/\*z\*/)?\*8 - 0x8\) != '
+        r'((?:typeof\([^)]*\))|[A-Za-z_][\w.]*)')
 
     _IMG_TABLE_RX = re.compile(
         r'\*\(&data_180000000 \+ ((?:(?!&data_180000000).)+?) \+ (0x[0-9a-f]+)\)'
