@@ -83,10 +83,15 @@ class RealMeta:
 
     def __init__(self):
         self.typedefs = [_td('', '', 0, 0) for _ in range(80)]
-        self.fields = [NS(name='', type=INT) for _ in range(200)]
+        for _i, _td_row in enumerate(self.typedefs):
+            _td_row.index = _i                 # production TypeDefs carry index
+        # PRODUCTION shape: a field row's `type` is an INDEX into il.types,
+        # whose low 16 bits carry FieldAttributes. A tuple here is not a type
+        # word and makes field_attrs() raise on `0 <= f.type`.
+        self.fields = [NS(name='', type=0) for _ in range(200)]
         self.properties = []
         self.events = []
-        self.methods = [NS(name='', param_count=0, is_static=True,
+        self.methods = [NS(name='', flags=6, param_count=0, is_static=True,
                            declaring=0) for _ in range(8)]
         self.nested_types = []
         self.string_size = 10 ** 6            # getstr(idx) demands an int
@@ -96,6 +101,13 @@ class RealMeta:
             raise TypeError("'<=' not supported between instances of "
                             "'int' and '%s'" % type(idx).__name__)
         return str(self.fields[idx].name) if idx < len(self.fields) else ''
+
+    def type_fields(self, td):
+        return list(range(td.field_start, td.field_start + td.field_count))
+
+    def type_methods(self, td):
+        return list(range(td.method_start,
+                          td.method_start + td.method_count))
 
     def method_params(self, m):
         return []
@@ -146,7 +158,7 @@ def _stub(current_td=None, extra_field=None, nested=(), methods=()):
         fi, name = extra_field
         fields[fi] = NS(name=name, type=1)
     for k, (mi, nm) in enumerate(methods):
-        meta.methods[mi] = NS(name=nm, param_count=0, is_static=True,
+        meta.methods[mi] = NS(name=nm, flags=6, param_count=0, is_static=True,
                               declaring=0)
 
     offsets = {i: [0x10] for i in range(80)}
@@ -402,9 +414,18 @@ def test_f3_a_type_member_outside_the_block_list_must_not_become_a_field():
     for name in ('IsSerializable', 'IsNotPublic', 'GetInterface', 'GetEvents',
                  'MakeByRefType', 'IsNestedPublic', 'GetInterfaceMap'):
         assert name in surface, name
-    dec = _stub(extra_field=(106, 'IsSerializable'))
+    # field 103 is the NEXT row of Widget's own field island
+    # (field_start=100, field_count=3 -> rows 100/101/102): a field placed at
+    # 106 was never walked by _static_field_row, and the code then read an
+    # unfilled default row. Production field islands are contiguous.
+    # REAL body evidence: without a current type `_sf_member_names` returns
+    # None and clause 5 declines for the WRONG reason, so neutering the Type
+    # exclusion would still leave the line untouched. An unrelated holder
+    # body has member evidence and no shadow, isolating F3 as the sole gate.
+    dec = _stub(current_td=TD_HOLDER, extra_field=(103, 'IsSerializable'))
     dec.L.meta.typedefs[TD_WIDGET].field_count = 4
-    dec.L.meta.fields[106] = NS(name='IsSerializable', type=1)
+    assert [f.name for f in dec.L.meta.fields[100:104]] == \
+        ['count', 'value', 'Name', 'IsSerializable']
     line = 'x = typeof(MyGame.Widget).IsSerializable;'
     assert dec._spell_static_fields([line]) == [line]
 

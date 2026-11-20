@@ -50,11 +50,12 @@ def _td(ns, name, field_start, field_count, parent=-1, **kw):
     return NS(namespace=ns, name=name, field_start=field_start,
               field_count=field_count, parent=parent, is_valuetype=False,
               property_count=0, event_count=0, nested_count=0, nested_start=0,
-              method_start=0, method_count=0, **kw)
+              method_start=0, method_count=0, flags=1, **kw)
 
 
 def _stub(current_td=None, *, int_names=False, dup_widget=False,
-          own_nested_tip=False, shadow_method=None, type_props=()):
+          own_nested_tip=False, shadow_method=None, type_props=(),
+          private_binder=False):
     """A Decompiler carrying only the metadata the proof reads.
 
     `int_names=False` is the PRODUCTION shape for this fixture family: row
@@ -74,12 +75,26 @@ def _stub(current_td=None, *, int_names=False, dup_widget=False,
             raise TypeError('Metadata.getstr takes a string-table index')
         return strings[c]
 
+    def prop_cell(text):
+        # PRODUCTION shape: a property row's [0] is ALWAYS a string-table
+        # INDEX, even in this fixture family where field/typedef names arrive
+        # already decoded. The round-7 double stored a pre-resolved str there,
+        # which hid the fact that _storage_name now walks the property table.
+        strings.append(text)
+        return len(strings) - 1
+
     tds = [_td('', '', 0, 0) for _ in range(110)]
+    for _i, _td_row in enumerate(tds):
+        _td_row.index = _i                 # production TypeDefs carry index
     fields = [NS(name=cell(''), type=CP_TY) for _ in range(160)]
     types = [None] * 14
     types[0] = CP_TY
     types[1] = STATIC_INT
     types[2] = INSTANCE_REF
+    # the mi-2190 class of row: System.Type's OWN private static field. The
+    # attributes live in the low 16 bits of the Il2CppType word, exactly as
+    # field_attrs() reads them in production.
+    types[3] = (0, (0x08 << 16) | FA_STATIC | 1)
 
     tds[WIDGET] = _td(cell('MyGame'), cell('Widget'), 100, 3)
     fields[ROW_COUNT] = NS(name=cell('count'), type=1)
@@ -116,6 +131,9 @@ def _stub(current_td=None, *, int_names=False, dup_widget=False,
     tds[TYPE_TD].property_start = 0
     tds[TYPE_TD].method_count = 1
     tds[TYPE_TD].method_start = 0
+    if private_binder:
+        tds[TYPE_TD].field_start, tds[TYPE_TD].field_count = 158, 1
+        fields[158] = NS(name=cell('s_defaultBinder'), type=3)
 
     if dup_widget:
         tds[DUP_WIDGET] = _td(cell('MyGame'), cell('Widget'), 154, 1)
@@ -146,10 +164,14 @@ def _stub(current_td=None, *, int_names=False, dup_widget=False,
     if own_nested_tip:
         smap[NESTED_OWN] = {0x10: ('count', 1)}
 
-    method_rows = [NS(name=cell('Finalize'))]        # Type's own method
+    # method rows carry `flags` (MethodAttributes) in production: the row
+    # fact reads `flags & 7` for the System.Type surface.
+    method_rows = [NS(name=cell('Finalize'), flags=6)]   # Type's own method
     if shadow_method:
-        method_rows.append(NS(name=cell(shadow_method)))
-    prop_rows = [(cell(p),) for p in type_props]
+        method_rows.append(NS(name=cell(shadow_method), flags=6))
+    # production property row: (name index, getter, setter, attrs, token),
+    # with accessor indices RELATIVE to the declaring type's method range.
+    prop_rows = [(prop_cell(p), 0, -1, 0, 0) for p in type_props]
 
     class _Meta:
         def __init__(self):
@@ -164,6 +186,13 @@ def _stub(current_td=None, *, int_names=False, dup_widget=False,
         def getstr(self, c):
             self.getstr_calls += 1
             return txt(c)
+
+        def type_fields(self, td):
+            return list(range(td.field_start, td.field_start + td.field_count))
+
+        def type_methods(self, td):
+            return list(range(td.method_start,
+                              td.method_start + td.method_count))
 
         def method_params(self, m):
             return []
@@ -403,6 +432,29 @@ def test_the_type_surface_is_derived_from_metadata():
         assert nm in surface, nm
     line = 'x = typeof(MyGame.Widget).Below;'
     assert dec._spell_static_fields([line]) == [line]
+
+
+def test_a_nonpublic_type_row_is_read_inside_but_not_outside_system_type():
+    """The mi-2190 class of gained site, on a production-shaped row:
+    `System.Type`'s OWN private static field (`attrs` in the low 16 bits of
+    `il.types[3]`, field 158 owned by TypeDef 90) is admitted when the body is
+    System.Type itself and refused from an unrelated type (CS0122). The fact
+    that the name is on the surface is READ from that field row, not pinned.
+    """
+    inside = _stub(current_td=TYPE_TD, private_binder=True)
+    outside = _stub(current_td=WIDGET, private_binder=True)
+    assert inside._sf_type_rows('s_defaultBinder') == [
+        ('field', 158, 1, True)]
+    line = 'x = typeof(System.Type).s_defaultBinder;'
+    assert inside._spell_static_fields([line]) == \
+        ['x = System.Type.s_defaultBinder;']
+    assert outside._spell_static_fields([line]) == [line]
+    # the same row is a genuine Type member for neither body: the decision is
+    # the target field's accessibility, not a name-list membership test.
+    assert inside._sf_type_denies('s_defaultBinder', (TYPE_TD, 158),
+                                  TYPE_TD) is False
+    assert outside._sf_type_denies('s_defaultBinder', (TYPE_TD, 158),
+                                   WIDGET) is True
 
 
 def test_the_klass_surface_is_pinned():
