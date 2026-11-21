@@ -2051,9 +2051,176 @@ class _HighLevelMixin:
             return None
         return None
 
+    # MSVC loop rotation: native `i=0; if (n<=0) goto exit; do { body;
+    # i++; } while (i<n)` renders as an entry if + do-while + a redundant
+    # `if (!(i+1<n)) break;` at the latch. Evidence that separates it from a
+    # genuine do-while is the ENTRY SKIP TEST plus a pure bound phi copy.
+    _ROT_COND = re.compile(r'^(v\d+) \+ (\d+) (<|<=) (\w+)$')
+    _ROT_WHILE = re.compile(r'^while \(([^()]*)\);$')
+    _ROT_BREAK = re.compile(r'^if \(!\((.+)\)\)$')
+    _ROT_ASSIGN = re.compile(
+        r'^(?:[A-Za-z_][\w.<>\[\]]*\s+)?(\w+)\s*(?:=|\+=|-=|\*=|/=)\s')
+
+    @classmethod
+    def _rot_entry_bound(cls, text):
+        """The bound token tested by an entry `if (n > 0)` skip guard.
+
+        Only strict positive tests qualify: `!(n <= 0)`, `n > 0`, `!(n < 1)`,
+        `n >= 1`. `n >= 0` / `n != 0` are declined -- a negative bound would
+        enter the loop even though native `test/jle` skips it.
+        """
+        s = text.strip()
+        for pat in (r'if \(!\(\s*(\w+)\s*<=\s*0\s*\)\)$',
+                    r'if \(\s*(\w+)\s*>\s*0\s*\)$',
+                    r'if \(!\(\s*(\w+)\s*<\s*1\s*\)\)$',
+                    r'if \(\s*(\w+)\s*>=\s*1\s*\)$'):
+            m = re.fullmatch(pat, s)
+            if m:
+                return m.group(1)
+        return None
+
+    def _rotated_for_sugar(self, lines: List[str]) -> List[str]:
+        """Fold an MSVC-rotated do-while back into a `for`.
+
+        Shape proved here (mi 70923 @ c7b78b7, survivors fixture, native
+        VA 0x180401ea0):
+
+            if (S > 0) { B = S; C = 0;
+              do { BODY; if (!(C + K < B)) { break; } C = C + K; }
+              while (C + K < B); }
+
+        with `B = S;` a pure phi copy of the entry-tested S. Fold to
+        `for (C = 0; C < B; C += K) { BODY }`. Declines unless EVERY proof
+        holds: an entry skip test (a genuine do-while lacks one), a pure
+        bound copy, a literal counter init, no write to bound/counter in the
+        body other than the back-edge step, exact complement between the
+        break test and the while tail, and no continue/goto that bypasses
+        the step. A genuine do-while is therefore never converted.
+        """
+        if len(lines) < 6:
+            return lines
+        depths = []
+        d = 0
+        for ln in lines:
+            depths.append(d)
+            t = ln.strip()
+            if t == '{':
+                d += 1
+            elif t == '}':
+                d -= 1
+        out = list(lines)
+        i = 0
+        while i < len(out):
+            if out[i].strip() != 'do':
+                i += 1
+                continue
+            close = _match_brace(out, i + 1)
+            if close is None or close + 1 >= len(out) or close - i < 4:
+                i += 1
+                continue
+            mw = self._ROT_WHILE.fullmatch(out[close + 1].strip())
+            if mw is None:
+                i += 1
+                continue
+            cm = self._ROT_COND.fullmatch(mw.group(1))
+            if cm is None:
+                i += 1
+                continue
+            ctr, k, op, bound = cm.groups()
+            body = list(range(i + 2, close))
+            if not body:
+                i += 1
+                continue
+            # the back-edge step, and only that write to the counter
+            step_idx = None
+            for q in reversed(body):
+                sm = self._INC_RX.fullmatch(out[q].strip())
+                if sm and sm.group(1) == ctr and sm.group(2) == '+' \
+                        and sm.group(3) == k:
+                    step_idx = q
+                    break
+            if step_idx is None:
+                i += 1
+                continue
+            # exact complement: if (!(COND)) { break; } immediately above step
+            if (step_idx - 4 < i + 2
+                    or out[step_idx - 1].strip() != '}'
+                    or out[step_idx - 2].strip() != 'break;'
+                    or out[step_idx - 3].strip() != '{'):
+                i += 1
+                continue
+            bm = self._ROT_BREAK.fullmatch(out[step_idx - 4].strip())
+            if bm is None or bm.group(1) != mw.group(1):
+                i += 1
+                continue
+            # no control transfer that skips the step, no write to bound/counter
+            bad = False
+            for q in body:
+                if q == step_idx:
+                    continue
+                t = out[q].strip()
+                if t == 'continue;' or t.startswith('goto ') or t.startswith('goto L_'):
+                    bad = True
+                    break
+                am = self._ROT_ASSIGN.match(t)
+                if am and am.group(1) in (ctr, bound):
+                    bad = True
+                    break
+            if bad:
+                i += 1
+                continue
+            # entry skip test, directly enclosing this do, plus the pure
+            # bound copy and literal counter init on its entry edge
+            lvl = depths[i]
+            hdr = None
+            for q in range(i - 1, -1, -1):
+                if depths[q] < lvl:
+                    hdr = q
+                    break
+            if hdr is None:
+                i += 1
+                continue
+            # the first shallower line is the guard's `{`; its head is above
+            src = self._rot_entry_bound(out[hdr])
+            if src is None and hdr > 0:
+                src = self._rot_entry_bound(out[hdr - 1])
+                if src is not None:
+                    hdr -= 1
+            if src is None:
+                i += 1
+                continue
+            win = range(hdr + 2, i)  # lines inside the entry guard, before do
+            copy_idx = init_idx = None
+            for q in win:
+                t = out[q].strip()
+                if re.fullmatch(r'%s = %s;' % (re.escape(bound), re.escape(src)), t):
+                    copy_idx = q
+                elif re.fullmatch(r'%s = (.+);' % re.escape(ctr), t):
+                    v = re.fullmatch(r'%s = (.+);' % re.escape(ctr), t).group(1)
+                    if _RX_47.match(v):
+                        init_idx, init_val = q, v
+            if copy_idx is None or init_idx is None:
+                i += 1
+                continue
+            # fold: for (C = init; C < B; C += K) { BODY minus break/step }
+            # Keep the pure bound copy (B = S) above the for: B is its live
+            # declaration; drop only the counter's standalone init line.
+            prefix = [out[q] for q in range(hdr + 1, i) if q != init_idx]
+            kept = out[i + 2:step_idx - 4] + out[step_idx + 1:close]
+            step_txt = ('%s++' % ctr) if k == '1' else ('%s += %s' % (ctr, k))
+            head = '%s = %s' % (ctr, init_val)
+            new = prefix + ['for (%s; %s %s %s; %s)' % (head, ctr, op, bound, step_txt),
+                            '{'] + kept + ['}']
+            out[hdr + 1:close + 2] = new
+            # re-scan from the if head: an enclosing rotated loop may now be
+            # exposed; advancing past it is enough for the common case.
+            i = hdr + 1
+        return out
+
     def _for_sugar(self, lines: List[str]) -> List[str]:
         """while + counter phi -> for. The increment is the phi copy on the back
         edge, the initial value the copy on the entry edge."""
+        lines = self._rotated_for_sugar(lines)
         i = 0
         while i < len(lines):
             s = lines[i].strip()
