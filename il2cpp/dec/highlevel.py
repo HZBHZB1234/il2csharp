@@ -7,6 +7,13 @@ from il2cpp.stmt_text import _split_top
 from il2cpp.expr import _mentions
 from il2cpp.text import mask_spans as _mask_spans
 
+# `_sub_outside_literals` accepts a plain string pattern and escaped it on
+# every call. Called once per rendered line, that is ~2,346 identical
+# `re.compile(re.escape(...))` requests per 100 lifted methods. Keep the
+# Python implementation reachable and cache the compiled pattern by the
+# caller's string (unbounded in principle, one entry in practice).
+_SUB_STR_RX_CACHE = {}
+
 # Inline `re.<fn>("literal", ...)` calls hoisted to compiled patterns:
 # `re` caches 512 patterns, and a lift feeds it 300+ distinct literals,
 # so the cache thrashed (re._compile: 17.2 s / 433 k calls / 21 k real
@@ -6644,7 +6651,10 @@ class _HighLevelMixin:
         must not import each other). See there for the contract.
         """
         if isinstance(rx, str):
-            rx = re.compile(re.escape(rx))
+            _cached = _SUB_STR_RX_CACHE.get(rx)
+            if _cached is None:
+                _cached = _SUB_STR_RX_CACHE[rx] = re.compile(re.escape(rx))
+            rx = _cached
         out = []
         last = 0
         for m in rx.finditer(masked):

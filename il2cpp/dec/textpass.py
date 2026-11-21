@@ -26,6 +26,12 @@ _RX_11 = re.compile(r'[A-Za-z0-9_)\]>]')
 _RX_12 = re.compile(r'[A-Za-z0-9_)\]]')
 _RX_13 = re.compile(r'^(?:get|set)_')
 _RX_14 = re.compile(r';|(?<![=!<>])=(?!=)')
+# The two `unknown` repairs below run per LINE (both sit inside list
+# comprehensions over the body), so compiling their constant patterns there
+# ran ~2,346 times per 100 lifted methods with exactly one distinct pattern
+# each. Same pattern, same result: compile once at module scope.
+_RX_UNKNOWN_PAIR = re.compile(r'\bunknown\s+unknown\b')
+_RX_UNKNOWN_MEMBER_DEFAULT = re.compile(r'\bunknown\.([A-Za-z_]\w*)\s*:\s*default\b')
 
 def _needs_unsafe_block(lines):
     """True when any rendered line uses unsafe pointer syntax: a raw
@@ -2114,7 +2120,7 @@ class _TextPassMixin:
         # a chain of two unknown operands with an unknown operator between
         # them (`? ? ?` -> `unknown unknown unknown`) collapses to one.
         for _ in range(3):
-            raw = [self._sub_outside_literals(re.compile(r'\bunknown\s+unknown\b'), 'unknown', ln, _mask_line_spans(ln, False)[0])
+            raw = [self._sub_outside_literals(_RX_UNKNOWN_PAIR, 'unknown', ln, _mask_line_spans(ln, False)[0])
                    if 'unknown' in ln else ln
                    for ln in raw]
         # `?.NAME : default` is the selective-shock `?` receiver: the rewrite
@@ -2123,7 +2129,7 @@ class _TextPassMixin:
         # argument list (RuntimeHelpers.InitializeArray family). A real
         # ternary keeps its `?` outside strings, so a `: default` whose
         # enclosing statement region has none is a dangling tail.
-        raw = [self._sub_outside_literals(re.compile(r'\bunknown\.([A-Za-z_]\w*)\s*:\s*default\b'), 'unknown.\\1', ln, _mask_line_spans(ln, False)[0]) for ln in raw]
+        raw = [self._sub_outside_literals(_RX_UNKNOWN_MEMBER_DEFAULT, 'unknown.\\1', ln, _mask_line_spans(ln, False)[0]) for ln in raw]
 
         def _strip_dangling_default(ln: str) -> str:
             out = []
