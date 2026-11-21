@@ -1,9 +1,15 @@
 from il2cpp.prelude import *  # noqa: F401,F403
+from il2cpp import native_ext as _native_ext
 from il2cpp import native_scan
 from il2cpp.binary import Binary, ELF
 from il2cpp.common import i64, u32, u64
 from il2cpp.metadata import Metadata, MethodDef
 from il2cpp.runtime.meta import CodeGenModule
+
+# Optional Rust multi-pattern scan for the image-name pass below. The Python
+# loop stays reachable: a fresh clone has no crate and IL2CSHARP_NO_NATIVE=1
+# forces it. Both produce the same set of candidate name VAs.
+_NAMESCAN = _native_ext.load('namescan')
 
 class _RegistrationMixin:
     def __init__(self, meta: Metadata, bin_: Binary):
@@ -49,16 +55,25 @@ class _RegistrationMixin:
             return
         # 1. locate image-name strings in the binary -> candidate name VAs
         name_vas = set()
-        for img in self.meta.images:
-            nm = (img.name + '\x00').encode()
-            pos = 0
-            while True:
-                i = b.d.find(nm, pos)
-                if i < 0: break
-                pos = i + 1
-                va = self._off2va(i)
+        nms = [(img.name + '\x00').encode() for img in self.meta.images]
+        if _NAMESCAN is not None:
+            # One pass over the mapped binary instead of one whole-file find
+            # per name per occurrence (326 finds on limbus v39). The Python
+            # fallback below is the oracle and runs on a fresh clone.
+            for off, _k in _NAMESCAN.scan_all(b.d, nms):
+                va = self._off2va(off)
                 if va is not None:
                     name_vas.add(va)
+        else:
+            for nm in nms:
+                pos = 0
+                while True:
+                    i = b.d.find(nm, pos)
+                    if i < 0: break
+                    pos = i + 1
+                    va = self._off2va(i)
+                    if va is not None:
+                        name_vas.add(va)
         if not name_vas:
             raise RuntimeError('no image name strings found in binary')
         # single pass over data qwords: find pointers to those strings that

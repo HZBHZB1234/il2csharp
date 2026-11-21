@@ -1,0 +1,15 @@
+[package]
+name = "namescan"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+name = "namescan"
+crate-type = ["cdylib"]
+
+[dependencies]
+# abi3-py311, not py38: the zero-copy mmap scan needs PyBuffer, which CPython
+# only added to the limited API in 3.11. The Python fallback covers older
+# interpreters; this crate is optional anyway.
+pyo3 = { version = "0.23", features = ["extension-module", "abi3-py311"] }

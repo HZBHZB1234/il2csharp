@@ -57,6 +57,16 @@ compares 120 real bodies with the kernel on and off; `body_parity` is the
 corpus gate. Measured on limbus v39: this region was 21% of a 100-method
 cProfile and touched by only 3 commits.
 
+## namescan
+
+`scan_all(data, names) -> [(offset, name_index), ...]`, replacing the
+image-name search at the top of `Il2Cpp.find_registrations`: 326 whole-file
+`mmap.find` calls over a 156 MB binary became one byte-bucketed pass. The
+kernel only returns byte offsets; Python still owns `_off2va`, the `name_vas`
+set and the rest of registration, so the Python loop remains the fallback and
+the oracle (`IL2CSHARP_NO_NATIVE=1`). `tests/test_native_namescan.py` pins
+overlapping hits, empty/absent patterns and the real fixture's candidate VAs.
+
 ## Adding another kernel
 
 Keep the boundary a whole call, not a whole pass, until a pass has been ported
