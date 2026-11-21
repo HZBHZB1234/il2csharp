@@ -5481,7 +5481,22 @@ task record (t61) for the measurement.
                 return
             dstreg = self._return_value_register(rty)
             isf = dstreg == 'XMM0'
-            result = Expr(call, rty,
+            # Round 10 (t5): a resolved *non*-MethodSpec call on a closed
+            # generic receiver (e.g. `ArrayPool<char>.Rent`, whose declaring
+            # method is a plain MethodDef) still declares its return as the
+            # DEFINITION's open type (`T[]`). `_call_instantiation_args`
+            # already proved THIS call's own class/method arguments above
+            # (`_hint_inst_args`); reuse that proof here, at the call, so the
+            # returned-value local is typed from evidence captured NOW.
+            # Lifetime boundary: a pending call is bound LATER (analyze.py),
+            # after later calls have overwritten `_hint_inst_args`, so the
+            # closed type must be frozen on the Expr at this instruction --
+            # never read from the mutable hint slot at bind time. Rendering
+            # (`te`, `isf`, `call`) keeps the open declaration and is byte-
+            # identical; only the value's carried type moves. A call with no
+            # provable instantiation leaves the open type untouched (decline).
+            result_ty = self._hint_closed_type(rty)
+            result = Expr(call, result_ty,
                           'obj' if te >= 0x10 else ('float' if isf else 'int'))
             self.regs[dstreg] = result
             # An unresolved shared call was always materialized at its call
