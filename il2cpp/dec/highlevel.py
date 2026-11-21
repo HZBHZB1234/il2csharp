@@ -2,6 +2,7 @@ from il2cpp.prelude import *  # noqa: F401,F403
 from il2cpp.cfg import INT_TY, _match_brace
 from il2cpp.csharp import FA_LITERAL, FA_STATIC, field_attrs
 from il2cpp.metadata import MethodDef
+from il2cpp import native_ext as _native_ext
 from il2cpp.names import safe_ident
 from il2cpp.stmt_text import _split_top
 from il2cpp.expr import _mentions
@@ -13,6 +14,24 @@ from il2cpp.text import mask_spans as _mask_spans
 # Python implementation reachable and cache the compiled pattern by the
 # caller's string (unbounded in principle, one entry in practice).
 _SUB_STR_RX_CACHE = {}
+
+# Optional Rust veto kernel (`native/vetokernel`). The whole Python decision
+# below stays reachable: a fresh clone has no crate, IL2CSHARP_NO_NATIVE=1
+# forces the Python path, and the kernel returns -1 for the one branch that
+# needs Python callbacks (an `&token` whose binder type must be proved).
+_VETO_KERNEL = _native_ext.load('vetokernel')
+
+
+def _hetero_ret_ok(lifter, method):
+    """The one method-wide fact the Rust veto kernel cannot derive from text."""
+    try:
+        if method is None:
+            return False
+        _ri = getattr(method, 'return_type', -1)
+        _rty = lifter.L.il.types[_ri] if 0 <= _ri < len(lifter.L.il.types) else None
+        return isinstance(_rty, tuple) and ((_rty[1] >> 16) & 0xFF) == 0x1c
+    except Exception:
+        return False
 
 # Inline `re.<fn>("literal", ...)` calls hoisted to compiled patterns:
 # `re` caches 512 patterns, and a lift feeds it 300+ distinct literals,
@@ -3487,6 +3506,12 @@ class _HighLevelMixin:
             above 4,000 lines the veto declines -- that keeps `object`, the
             honest default, and a finite lift.
             """
+            if _VETO_KERNEL is not None:
+                _pre0 = tok_of.get(_nm_post, _nm_post)
+                _kv = _VETO_KERNEL.hetero_vetoed(
+                    shadow, _pre0, _hetero_ret_ok(self, method))
+                if _kv >= 0:            # 1 = veto, 0 = clean, -1 = use Python
+                    return bool(_kv)
             if len(shadow) > 4000:
                 return True
             try:

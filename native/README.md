@@ -44,6 +44,19 @@ while preserving the line's character length. Measured on limbus v39, uniform
 400-method sample: lift 82.4 -> 66.5 ms/method (19%), 400/400 bodies
 byte-identical.
 
+## vetokernel
+
+`hetero_vetoed(shadow, token, ret_ok) -> 1 | 0 | -1`, replacing the textual
+half of `dec/highlevel.py::_hetero_vetoed`: for every local, Python used to
+compile 9-11 regexes with the token baked in and rescan every shadow line.
+The Rust version is a literal character scan with the same short-circuit
+order. It is deliberately tri-state: `-1` hands the one callback-dependent
+branch (an `&token` whose binder type Python must prove) back to the untouched
+Python implementation. `tests/test_native_veto.py` pins the decision table and
+compares 120 real bodies with the kernel on and off; `body_parity` is the
+corpus gate. Measured on limbus v39: this region was 21% of a 100-method
+cProfile and touched by only 3 commits.
+
 ## Adding another kernel
 
 Keep the boundary a whole call, not a whole pass, until a pass has been ported
