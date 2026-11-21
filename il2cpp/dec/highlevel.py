@@ -2288,6 +2288,159 @@ class _HighLevelMixin:
             i += 2
         return lines
 
+    _FE_CUR_RX = re.compile(r'^([A-Za-z_@]\w*)\s*=\s*([A-Za-z_@]\w*)\.(_currentValue|_current|Current)\s*;$')
+    _FE_ALIAS_RX = re.compile(r'^([A-Za-z_@]\w*)\s*=\s*([A-Za-z_@]\w*)\s*;$')
+    _FE_WHILE_RX = re.compile(r'^\s*while\s*\((.*)\)\s*$')
+    _FE_MOVENEXT_RX = re.compile(r'([A-Za-z_@]\w*)\.MoveNext\(\)')
+
+    def _foreach_current_place(self, lines: List[str]) -> List[str]:
+        """Move an enumerator's Current read from the preheader into the loop.
+
+        Native foreach lowering is `call MoveNext; test al; je exit;
+        mov reg,[home+Current]` (mi 70754 / 0x1803f0f70). When the lifter
+        tracked the home's pre-call value, it emitted `cur = src.Current`
+        before the loop and never refreshed it. This is a deliberately
+        conservative TEXTUAL SAFETY HEURISTIC, not an alias/dataflow proof:
+        it only moves a line when the loop receiver is textually a copy of
+        the same source object, the hoisted read names the same source and
+        an enumerator Current field, and no use of the element local
+        intervenes between the read and the loop; it declines everything
+        else. When
+        it fires the read lands at the first statement of the loop body,
+        i.e. after MoveNext succeeds. Counterexample refused:
+        a Current read outside the loop that is consumed before the loop
+        (or by another source object) is left untouched, because the
+        element local then has an intervening read or no matching alias.
+        """
+        if not lines:
+            return lines
+        depth = []
+        d = 0
+        for st in lines:
+            depth.append(d)
+            s = st.strip()
+            if s == '{':
+                d += 1
+            elif s == '}':
+                d -= 1
+        for i, st in enumerate(lines):
+            mw = self._FE_WHILE_RX.match(st)
+            if mw is None or i + 1 >= len(lines) \
+                    or lines[i + 1].strip() != '{':
+                continue
+            mn = self._FE_MOVENEXT_RX.search(mw.group(1))
+            if mn is None:
+                continue
+            recv = mn.group(1)
+            dd = depth[i]
+            src = None
+            for j in range(i - 1, -1, -1):
+                # A preheader assignment at a shallower depth still dominates
+                # the loop; one in a sibling block (depth dips below it in
+                # between) does not.
+                if depth[j] > dd or (j + 1 <= i and
+                                     min(depth[j + 1:i + 1]) < depth[j]):
+                    continue
+                ma = self._FE_ALIAS_RX.match(lines[j].strip())
+                if ma is not None and ma.group(1) == recv:
+                    src = ma.group(2)
+                    break
+            if src is None:
+                continue
+            cur_i = -1
+            cur_tok = None
+            cur_field = None
+            for j in range(i - 1, -1, -1):
+                if depth[j] > dd or (j + 1 <= i and
+                                     min(depth[j + 1:i + 1]) < depth[j]):
+                    continue
+                mc = self._FE_CUR_RX.match(lines[j].strip())
+                if mc is None or mc.group(2) != src:
+                    continue
+                cur_i, cur_tok, cur_field = j, mc.group(1), mc.group(3)
+                break
+            if cur_i < 0:
+                continue
+            # No intervening use of the element local: the read is genuinely
+            # the loop's snapshot and not a value consumed before iteration.
+            c_rx = re.compile(r'(?<![\w.])%s(?![\w])' % re.escape(cur_tok))
+            if any(c_rx.search(lines[j]) for j in range(cur_i + 1, i + 1)):
+                continue
+            close = _match_brace(lines, i + 1)
+            if close < 0:
+                continue
+            body = lines[i + 2:close]
+            redef_rx = re.compile(r'^%s\s*(?:=[^=]|\+\+|--)' % re.escape(cur_tok))
+            if any(redef_rx.match(x.strip()) for x in body):
+                continue           # the body already writes the element
+            if not any(c_rx.search(x) for x in body):
+                continue           # no use inside: no semantic read to move
+            # Respell onto the loop receiver: it is the proven copy of src.
+            indent = lines[i + 1][:len(lines[i + 1]) - len(lines[i + 1].lstrip())]
+            indent += '    '
+            moved = '%s%s = %s.%s;' % (indent, cur_tok, recv, cur_field)
+            out = lines[:cur_i] + lines[cur_i + 1:i + 2] + [moved] \
+                + lines[i + 2:]
+            return out
+        return lines
+
+    _FE_EXTRA_CALL_RX = re.compile(
+        r'^\s*(?:(?:[\w.<>\[\]]+\s+)?)([A-Za-z_@]\w*)\s*=\s*'
+        r'([A-Za-z_@]\w*)\.MoveNext\(\);\s*$')
+
+    def _foreach_extra_move_drop(self, lines: List[str]) -> List[str]:
+        """Drop a dead `local = e.MoveNext();` statement INSIDE a MoveNext loop.
+
+        This is a local textual safety heuristic, NOT a global uniqueness
+        proof: it does not check whether the same receiver has other
+        MoveNext calls elsewhere in the method. It only deletes an
+        assignment whose destination occurs nowhere else in the body and
+        whose receiver has a matching enclosing while-condition MoveNext,
+        so it cannot remove a value the body reads. Unlike a phi-level
+        liveness sweep it never rewrites a phi copy, so no live edge
+        definition can disappear (rev-b's counterexample: mi 133 / num3
+        must keep its definition). Counterexample declined: an assignment
+        whose destination is read anywhere else, or whose receiver has no
+        matching while-condition MoveNext, is left byte-identical.
+        """
+        if not lines:
+            return lines
+        depth = []
+        d = 0
+        for st in lines:
+            depth.append(d)
+            s = st.strip()
+            if s == '{':
+                d += 1
+            elif s == '}':
+                d -= 1
+        drop = set()
+        for i, st in enumerate(lines):
+            m = self._FE_EXTRA_CALL_RX.match(st)
+            if m is None:
+                continue
+            dst, recv = m.group(1), m.group(2)
+            tok = re.compile(r'(?<![\w.])%s(?![\w])' % re.escape(dst))
+            if sum(len(tok.findall(s)) for s in lines) != 1:
+                continue                      # result consumed somewhere
+            # Find an enclosing while whose condition calls the same receiver.
+            found = False
+            for j in range(i - 1, -1, -1):
+                mw = self._FE_WHILE_RX.match(lines[j])
+                if mw is None or recv + '.MoveNext()' not in mw.group(1):
+                    continue
+                if j + 1 >= len(lines) or lines[j + 1].strip() != '{':
+                    continue
+                end = _match_brace(lines, j + 1)
+                if end > i:
+                    found = True
+                break
+            if found:
+                drop.add(i)
+        if not drop:
+            return lines
+        return [s for i, s in enumerate(lines) if i not in drop]
+
     def _fresh_vtok(self, lines) -> str:
         """A vN token used nowhere in this method and carrying no stale type
         hint (lifter hints persist across methods and would mis-name it)."""

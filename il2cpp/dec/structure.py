@@ -115,6 +115,8 @@ class _StructureMixin:
         raw = [self._fold_consts(x) for x in raw]
         raw = self._for_sugar(raw)
         raw = self._foreach_sugar(raw)
+        raw = self._foreach_current_place(raw)
+        raw = self._foreach_extra_move_drop(raw)
         # fix 50: a for-head cond re-rendering a call a preceding
         # decl holds folds to the token (probe_b41_forhead.py proved
         # the native loop does not re-call); after _foreach_sugar so
