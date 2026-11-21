@@ -14,7 +14,19 @@ class _EmitMixin:
         return 'goto L_%x;' % b.insns[0].ip if b.insns else 'break;'
 
     def _leave_loop(self, blocks, tgt: int) -> str:
-        """Leaving a loop from inside a switch section can't use `break`."""
+        """Leaving a loop from inside a switch section can't use `break`.
+
+        When the loop's after-continuation is a real post-loop throw, a
+        sibling exit to a pure `ret` epilogue must render its `return` at the
+        branch instead of breaking into the throw (mi 20031 @ c7b78b7). The
+        target bid is installed only for the body walk of that exact loop.
+        """
+        if tgt == getattr(self, '_loop_throw_ret', None) \
+                and 0 <= tgt < len(blocks):
+            rb = blocks[tgt]
+            if rb.term and rb.term[0] == 'ret' and not rb.stmts:
+                rb.consumed = True
+                return 'return %s;' % rb.ret if rb.ret else 'return;'
         if self._sw_depth > 0 and tgt >= 0 and blocks[tgt].insns:
             return self._goto(blocks, tgt)
         return 'break;'
@@ -492,6 +504,47 @@ class _EmitMixin:
 
     def _emit_loop(self, blocks, hdr, out: List[str], outer_loop: Set[int],
                    depth: int) -> Optional[int]:
+        """Scope the post-loop-throw return-inline hint to one loop body."""
+        saved = getattr(self, '_loop_throw_ret', None)
+        try:
+            return self._emit_loop_inner(blocks, hdr, out, outer_loop, depth)
+        finally:
+            self._loop_throw_ret = saved
+
+    def _loop_throw_continuation(self, blocks, hdr, body_ids, exits):
+        """(mi 20031 @ c7b78b7) header `cmp/jge throw` + in-loop `jne return`.
+
+        A `for (i = 0; i < n; i++) { if (hit) return i; } throw new ...;`
+        leaves the natural loop by two edges: the header's loop-condition-
+        false arm reaches a real throw block, the body's match arm reaches a
+        pure `ret` epilogue. Picking the `ret` as the after-loop block drops
+        the throw entirely. Only when the header's out-of-loop successor is
+        an abort block that _prune_nonreturning kept as a managed throw AND
+        a sibling exit is a statement-free `ret` do we swap: the throw is the
+        after-loop continuation and the return is inlined at its branch.
+        A guard-stub abort (no managed .ctor) never qualifies.
+        """
+        term = (blocks[hdr].term or ('stop',))
+        if term[0] != 'jcc':
+            return None
+        for tx in (term[1], term[2]):
+            if tx in body_ids or not (0 <= tx < len(blocks)) or tx not in exits:
+                continue
+            tb = blocks[tx]
+            if not (tb.term and tb.term[0] == 'abort'):
+                continue
+            if not self._abort_carries_managed_throw(tb):
+                continue
+            for rx in exits:
+                if rx == tx or not (0 <= rx < len(blocks)):
+                    continue
+                rb = blocks[rx]
+                if rb.term and rb.term[0] == 'ret' and not rb.stmts:
+                    return tx, rx
+        return None
+
+    def _emit_loop_inner(self, blocks, hdr, out: List[str], outer_loop: Set[int],
+                         depth: int) -> Optional[int]:
         body_ids, latch = self.loop_of_hdr[hdr]
         h = blocks[hdr]
         exits = set()
@@ -499,6 +552,8 @@ class _EmitMixin:
             for s in blocks[bid].succs:
                 if s >= 0 and s not in body_ids:
                     exits.add(s)
+        throw_cont = self._loop_throw_continuation(blocks, hdr, body_ids, exits)
+        self._loop_throw_ret = throw_cont[1] if throw_cont is not None else None
         # back-edge source latch block jcc -> do-while style if header isn't the jcc
         h_term = h.term or ('stop',)
         cond_at_top = h_term[0] == 'jcc'
@@ -597,7 +652,11 @@ class _EmitMixin:
         self._brace_pop(blocks, out, depth)
         # continue after the loop
         e = None
-        if len(exits) == 1:
+        if throw_cont is not None:
+            # the header's throw arm is the post-loop block; the sibling ret
+            # was inlined at its own branch by _leave_loop
+            e = throw_cont[0]
+        elif len(exits) == 1:
             e = next(iter(exits))
         elif exits:
             # pick the RPO-first exit; others will surface as leftovers/labels

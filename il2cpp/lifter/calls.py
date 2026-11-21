@@ -3488,6 +3488,77 @@ task record (t61) for the measurement.
         except Exception:
             return None
 
+    # every spelling iced-x86 may report for the four Win64 GPR arguments
+    _ARG_GPR_IDS = tuple(
+        frozenset(int(getattr(IReg, r)) for r in names if hasattr(IReg, r))
+        for names in (('RCX', 'ECX', 'CX', 'CL', 'CH'),
+                      ('RDX', 'EDX', 'DX', 'DL', 'DH'),
+                      ('R8', 'R8D', 'R8W', 'R8B'),
+                      ('R9', 'R9D', 'R9W', 'R9B')))
+
+    def _native_written_argregs(self):
+        """Whole-method static set of written argument-register spellings.
+
+        A per-execution 'written since last call' flag is NOT usable here:
+        the decompiler walks blocks in CFG order and a sibling branch's call
+        can reset the flag ahead of a dominating write. Whole-method decoding
+        has no such order sensitivity -- it only answers the strong question
+        'does any native instruction in this method ever write R9?'.
+        """
+        m = getattr(self, '_current_method', None)
+        if m is None or not getattr(m, 'addr', 0):
+            return None
+        cache = getattr(self, '_argreg_written_cache', None)
+        if cache is not None and cache.get('m') is m:
+            return cache['set']
+        try:
+            from iced_x86 import InstructionInfoFactory, OpAccess
+            va = m.addr
+            end = (self.il.next_method_start(va)
+                   if hasattr(self.il, 'next_method_start') else va + 0x10000)
+            code = self.bin.read(va, min(end or va + 0x10000, va + 0x10000) - va)
+            if not code:
+                return None
+            dec = Decoder(64, code, DecoderOptions.NONE)
+            dec.ip = va
+            fac = InstructionInfoFactory()
+            written = set()
+            for ins in dec:
+                for u in fac.info(ins).used_registers():
+                    if u.access in (OpAccess.WRITE, OpAccess.READ_WRITE,
+                                    OpAccess.COND_WRITE):
+                        written.add(int(u.register))
+            res = frozenset(written)
+            self._argreg_written_cache = {'m': m, 'set': res}
+            return res
+        except Exception:
+            return None
+
+    def _trim_unproven_trailing_gpr(self, gargs):
+        """Drop a trailing GPR argument whose register native never writes.
+
+        The register file alone cannot tell: a `_bind` turns a clobber
+        unknown into a named `objN` that parses, so neither brace counting
+        nor the parse gate catches it. mi 20031 @ c7b78b7 printed
+        `sub_1800040f0(25, systemType, num1, obj11)` although no instruction
+        in the method writes R9 -- the fourth argument was a stale register
+        and `obj11` an undeclared local (CS0103). Declines (returns the
+        input) when the method cannot be decoded or a caller builds a Lifter
+        with __new__.
+        """
+        if not gargs:
+            return gargs
+        written = self._native_written_argregs()
+        if written is None:
+            return gargs
+        n = 0
+        for i, ids in enumerate(self._ARG_GPR_IDS):
+            if i >= len(gargs):
+                break
+            if written & ids:
+                n = i + 1
+        return gargs[:n]
+
     def _entry_live_call_args(self, target, gexprs, gtexts, xexprs):
         """Fix 132: positional argument texts for a plain `sub_` call,
         or None to keep the register spray.
@@ -5298,9 +5369,18 @@ task record (t61) for the measurement.
             # the four-GPR spray.
             proven = self._entry_live_call_args(target, gpr_exprs, gpr_texts, xmm_exprs)
             if proven is not None:
+                # the callee-side proof already fixed the positional list
+                # (including XMM slots); a caller-side GPR trim would mistake
+                # an XMM position for RCX and drop a real float argument
                 args = proven
-            elif len(args) > 4:
-                args = args[:4]
+            else:
+                if len(args) > 4:
+                    args = args[:4]
+                # t3 blocker: no callee proof, so the raw GPR spray is the
+                # only spelling. A trailing position whose register native
+                # never writes is a stale register, never an argument (and
+                # printing it mints an undeclared objN).
+                args = self._trim_unproven_trailing_gpr(args[:4]) + args[4:]
         elif getattr(self, 'ind_slot', None) is not None:
             # batch 38b: the indirect vtable-dispatch bound -- same
             # max-arity-across-all-types proof as VIRT_CALL's

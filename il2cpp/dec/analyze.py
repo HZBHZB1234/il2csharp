@@ -1304,6 +1304,34 @@ class _AnalyzeMixin:
             return False
         il = getattr(self, 'il', None) or getattr(
             getattr(self, 'L', None), 'il', None)
+        # A source-level `throw new Exception("...")` at the end of a loop is
+        # compiled as an exception-CONSTRUCTION block: build the message with
+        # managed calls, call a metadata-unique System.Exception..ctor, then
+        # raise through an unregistered runtime helper and end in int3. The
+        # last call therefore has no metadata owner and the narrowed rule
+        # below would prune the whole block (mi 20031 @ c7b78b7: the
+        # `cmp r8d,eax; jge 0x180f45219` arm vanished into a `do/while(true);
+        # return`, dropping both the length guard and the throw).
+        # IL2CPP's own null/bounds guard stubs are a SINGLE unregistered
+        # call + int3 and never construct a managed exception at the site, so
+        # a unique Exception..ctor plus a second call is a decidable, narrow
+        # proof. Counterexample that must stay pruned: a lone unregistered
+        # raise call followed by int3 (a compiler guard stub) has no managed
+        # .ctor at all and is not kept by this branch.
+        if len(calls) >= 2:
+            for ci in calls:
+                cc = (getattr(il, 'addr_candidates', None) or {}).get(
+                    ci.near_branch_target) or []
+                if len(cc) != 1 or cc[0][0] != 'method':
+                    continue
+                try:
+                    cm = il.meta.methods[cc[0][1]]
+                    ctd = il.meta.typedefs[cm.declaring]
+                except Exception:
+                    continue
+                if (cm.name == '.ctor' and ctd.name == 'Exception'
+                        and (getattr(ctd, 'namespace', '') or '') == 'System'):
+                    return True
         cands = (getattr(il, 'addr_candidates', None) or {}).get(
             calls[-1].near_branch_target) or []
         if len(cands) != 1 or cands[0][0] != 'method':
