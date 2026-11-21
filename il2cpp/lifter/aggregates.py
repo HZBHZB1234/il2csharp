@@ -741,7 +741,29 @@ class _AggregatesMixin:
                     return frag
             return None
         chain = self.il.instance_field_chain(td) or {}
-        if offset in chain:
+        # fix r10-a1: `chain` keys are METADATA object-relative field offsets
+        # (a value type's rows carry the 0x10 boxed header), while `offset`
+        # here is the NATIVE displacement from the struct base.  The two
+        # coordinates MUST be normalized before a field can claim a load, or
+        # a field's tail swallows the next field's home: the async state
+        # machine's `<>t__builder` at metadata 0x18 / native 0x8, size 0x18,
+        # claimed a load at native 0x20 that is actually `<loop>5__2` /
+        # `taskIndex` / `cts` at metadata 0x30 (main c7b78b7, unitask
+        # fixture mi 30471 / 30314 / 19858).  The proof is the field row's
+        # own `field_offsets` entry: subtract the 0x10 header for a value
+        # type to get its native displacement, then require the load to
+        # START at that row and fit inside that row's own size (or, for the
+        # enclosing branch, to lie inside exactly that row's byte range).
+        # A gap/padding load, a field of unknown size, or a row with no
+        # metadata name has no claim and keeps the raw `_field_expr` deref.
+        # Hypothetical counterexample this declines: a 4-byte load at native
+        # 0x24 (padding after the hoist row at native 0x20 / metadata 0x30,
+        # before `<>u__1` at native 0x28) -- normalized _nat = 0x34 lies in
+        # NO row's byte range, so the raw `_field_expr` deref survives; the
+        # old code named the builder's tail because its un-normalized 0x24
+        # still fell inside the builder's metadata range 0x18..0x30.
+        _nat = offset + 0x10 if self.meta.typedefs[td].is_valuetype else offset
+        if _nat in chain:
             # A load NARROWER than the field it sits at is a fragment of that
             # struct: `movss xmm0,[rbx+30h]` on a Vector3 field is its `.x`,
             # and returning None here made the caller print the whole field --
@@ -750,7 +772,9 @@ class _AggregatesMixin:
             # float.IsNaN (SetScaleStateNode.Validate). Slice the field when
             # metadata proves a first scalar component of that exact width;
             # a whole-field load and a non-valuetype keep today's spelling.
-            name, ti = chain[offset]
+            name, ti = chain[_nat]
+            if not name:
+                return None            # an unnamed row cannot be a field claim
             ft = self.il.types[ti] if 0 <= ti < len(self.il.types) else None
             ftd = self._td_of(ft) if ft is not None else None
             if ftd is not None and self.meta.typedefs[ftd].is_valuetype:
@@ -765,14 +789,17 @@ class _AggregatesMixin:
                         return frag
             return None
         for off, (name, ti) in chain.items():
+            if not name:
+                continue              # an unnamed row cannot be a field claim
             ft = self.il.types[ti]
             ftd = self._td_of(ft)
             if ftd is None or not self.meta.typedefs[ftd].is_valuetype:
                 continue
             size = self.il._sf_field_size(ft, 0)
-            if size is not None and off <= offset and offset + width <= off + size:
+            if size is not None and off <= _nat and _nat + width <= off + size:
                 container = Expr(base.text + '.' + name, ft, 'obj')
-                frag = self._fragment(container, offset - off, width)
+                frag = self._fragment(container, _nat - off, width)
                 if frag.text != container.text or frag.ty is not None:
                     return frag
         return None
+
