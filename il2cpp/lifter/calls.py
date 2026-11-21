@@ -3923,6 +3923,7 @@ task record (t61) for the measurement.
         if ins.op0_kind == OpKind.NEAR_BRANCH64:
             target = ins.near_branch_target
             name = self._call_name(target)
+            if __import__('il2cpp.dec.native_math', fromlist=['handle_call']).handle_call(self, ins, asm, target, name): return
         elif ins.op0_kind == OpKind.REGISTER:
             e = self.reg(reg_name(ins.op0_register))
             _ifm = getattr(e, '_ifm', None) if e is not None else None
