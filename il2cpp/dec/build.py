@@ -8,6 +8,7 @@ from il2cpp.initguard import metadata_init_guards, is_init_barrier
 from il2cpp.names import safe_ident
 from il2cpp.expr import unwrap_accessor_markers
 from il2cpp.rva import array_literal
+from il2cpp.dec.typedraw import respell_typed_raw_fields
 import collections
 
 # Inline `re.<fn>("literal", ...)` calls hoisted to compiled patterns:
@@ -44,6 +45,19 @@ class _BuildMixin:
         self.phi_pre = {}
         self._sw_depth = 0
         self._sw_join = -1
+
+    def _typed_raw_field_pass(self, lines, td_index, is_static=False):
+        """Single choke point for the r11-t1 late pass and its portable pins.
+
+        `L.il` is binary-local, `td_index` is the lifted method's own
+        declaring TypeDef, `self.eh` is the same EH table the Lifter saw,
+        and `is_static` comes from the same MethodDef.  Any of those missing
+        means the proof cannot be made, so the helper declines, never raises.
+        """
+        lifter = getattr(self, 'L', None)
+        return respell_typed_raw_fields(
+            lines, getattr(lifter, 'il', None), td_index,
+            eh=getattr(self, 'eh', None), is_static=is_static)
 
     @staticmethod
     def _memory_rhs_needs_loop_guard(insns):
@@ -411,6 +425,14 @@ class _BuildMixin:
         # declines and the card passes then decide, exactly as today).
         lines = drop_phantom_init_guards(lines)
         lines = drop_duplicate_raw_stores(lines)
+        # fix r11-t1: name the rare raw address whose base is provably typed
+        # (this / one declared struct local / one typed array local) and whose
+        # normalized native offset resolves to exactly one same-width field of
+        # that type.  Decline-by-default; the Lifter's honest raw spelling is
+        # kept for every site without that full proof.  Kept after the
+        # duplicate-store fold so that fold's exact adjacent twin still wins.
+        lines = self._typed_raw_field_pass(
+            lines, td.index, bool(getattr(m, 'is_static', False)))
         lines = drop_gc_cardmark_barriers(lines)
         lines = drop_dead_cardmark_fragments(lines)
         # fix 200b: the guard pass above runs BEFORE the two card-marker
