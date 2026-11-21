@@ -2306,6 +2306,143 @@ task record (t61) for the measurement.
                 hits.append(candidate)
         return hits[0] if len(hits) == 1 else None
 
+    # r11-t2: a shared struct getter's receiver is a TYPED ARRAY address,
+    # `(<base> + 0xN)`. The base is a live temp/field expression whose own
+    # Expr.ty (or _var_types row) is the SZARRAY; no source text or printed
+    # name is consulted.
+    _RX_TYPED_ARRAY_ADDR = re.compile(
+        r'^\(([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*) \+ (0x[0-9a-fA-F]+)\)$')
+
+    def _shared_getter_field_offset(self, target):
+        """Native field displacement of a one-load value-type getter, or None.
+
+        The callee body must be exactly `[nop] ; movss xmm0,[rcx+disp] ; ret`
+        (int3 padding after the ret is ignored). Any other instruction before
+        the ret -- a second load, an effect, a wider/narrower load, an index,
+        a different return register -- declines. This is a structural proof of
+        which field the getter reads; it never names an owner.
+        """
+        if not HAVE_ICED or not target or not self.bin.is_exec_va(target):
+            return None
+        code = self.bin.read(target, 24)
+        if not code:
+            return None
+        dec = Decoder(64, code, DecoderOptions.NONE)
+        dec.ip = target
+        load = None
+        saw_ret = False
+        for ins in dec:
+            if ins.mnemonic == Mnemonic.NOP and load is None:
+                continue
+            if ins.mnemonic == Mnemonic.RET:
+                saw_ret = True
+                break
+            if load is not None or ins.mnemonic in (Mnemonic.INT3, Mnemonic.UD2):
+                return None
+            load = ins
+        if not saw_ret or load is None or load.ip - target > 8:
+            return None
+        if load.mnemonic != Mnemonic.MOVSS \
+                or load.op0_kind != OpKind.REGISTER \
+                or load.op0_register != IReg.XMM0 \
+                or load.op1_kind != OpKind.MEMORY \
+                or load.memory_base != IReg.RCX \
+                or load.memory_index != IReg.NONE \
+                or load.memory_size != 29:   # iced FLOAT32 == 29 (4-byte load)
+            return None
+        disp = sdisp(load.memory_displacement)
+        if disp < 0 or disp > 0x7f:
+            return None
+        return disp
+
+    def _typed_szarray_element_td(self, base_text):
+        """One SZARRAY element TypeDef proven at this base expression.
+
+        Both channels are lift-time type evidence: the temp's declared type
+        (_var_types) and any live Expr still carrying the same text. Every
+        typed witness must be the same SZARRAY row, or the proof declines.
+        """
+        elems = set()
+        evidence = [getattr(self, '_var_types', {}).get(base_text)]
+        evidence.extend(e.ty for e in getattr(self, 'regs', {}).values()
+                        if getattr(e, 'text', None) == base_text)
+        for ty in evidence:
+            if not isinstance(ty, tuple):
+                continue
+            if (ty[1] >> 29) & 1 or self.il._type_enum(ty) != 0x1d:
+                return None
+            elem = self.il.type_from_ptr(ty[0])
+            if elem is None:
+                return None
+            td = self._td_of(elem)
+            if td is None:
+                return None
+            elems.add(td)
+        if len(elems) != 1:
+            return None
+        return next(iter(elems))
+
+    def _shared_typed_array_getter_target(self, cands, arg_exprs, target):
+        """Pick the one owner of a shared struct getter from typed evidence.
+
+        (a) the receiver base is a live SZARRAY expression -> its element
+        TypeDef; (b) the callee reads one field at native `disp`, which the
+        value-type +0x10 rule (r10 t1's `_nat`) maps to metadata `disp+0x10`;
+        the 0x3c array displacement must also land on an element boundary of
+        that exact element size; (c) exactly one candidate is a closed,
+        parameterless instance MethodDef whose declaring type IS that element
+        type and owns a float field at that metadata offset. Otherwise the
+        honest `sub_<va>/*shared body, N candidates*/` marker stays byte for
+        byte. Never reads source text, candidate order, printed type names,
+        or a pinned address/owner name.
+        """
+        if not cands or len(cands) < 2 or not arg_exprs:
+            return None
+        recv = arg_exprs[0]
+        if recv is None or recv._unk or recv.kind != 'ptr' or not recv.text:
+            return None
+        m = self._RX_TYPED_ARRAY_ADDR.fullmatch(recv.text)
+        if m is None:
+            return None
+        base, disp = m.group(1), int(m.group(2), 16)
+        elem_td = self._typed_szarray_element_td(base)
+        if elem_td is None:
+            return None
+        owner = self.meta.typedefs[elem_td]
+        if not owner.is_valuetype or owner.generic_container != -1:
+            return None
+        size = self.il.value_type_size(elem_td)
+        if size is None or size <= 0 or disp < 0x20 or (disp - 0x20) % size:
+            return None
+        ld = self._shared_getter_field_offset(target)
+        if ld is None:
+            return None
+        meta_off = ld + 0x10
+        chain = self.il.instance_field_chain(elem_td) or {}
+        field = chain.get(meta_off)
+        if field is None or not field[0]:
+            return None
+        ft = self.il.types[field[1]] if 0 <= field[1] < len(self.il.types) else None
+        if ft is None or self.il._type_enum(ft) != 0x0c:   # float field
+            return None
+        hits = []
+        for cand in cands:
+            if cand[0] != 'method' or not 0 <= cand[1] < len(self.meta.methods):
+                return None
+            method = self.meta.methods[cand[1]]
+            if method.is_static or method.param_count \
+                    or method.generic_container != -1 \
+                    or not 0 <= method.return_type < len(self.il.types):
+                return None
+            rty = self.il.types[method.return_type]
+            if self.il._type_enum(rty) != 0x0c or method.declaring != elem_td:
+                continue
+            own = (self.il.instance_field_chain(method.declaring) or {}).get(meta_off)
+            if own is None or own[1] != field[1]:
+                continue
+            hits.append(cand)
+        return hits[0] if len(hits) == 1 else None
+
     def _array_receiver_td(self, ty):
         """System.Array typedef for an SZARRAY/ARRAY receiver type.
 
@@ -4409,6 +4546,11 @@ task record (t61) for the measurement.
                     info = self._shared_static_signature_target(cands, arg_exprs)
                 if info is None:
                     info = self._shared_same_render_target(cands)
+                if info is None:
+                    # r11-t2: typed array element + getter's field displacement
+                    # + one owning candidate; otherwise the marker stays.
+                    info = self._shared_typed_array_getter_target(
+                        cands, arg_exprs, target)
                 if info is not None:
                     name = self._info_name(info)
         # Fully shared generic bodies: the address may carry one registered
