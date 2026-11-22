@@ -3702,8 +3702,12 @@ class _HighLevelMixin:
                         # temp, so the declaration printed `object` although
                         # the callee's return type is metadata. Resolve the
                         # call/member from the receiver's declaration spelling.
+                        # t28: pass the enclosing MethodDef (`method`), not the
+                        # decl_rx Match `m` -- _call_rhs_type/_member_rhs_type
+                        # read `method.declaring` for `this.`/bare receivers,
+                        # which a Match cannot supply (it always declined).
                         try:
-                            _ct = self._rhs_ref_type(rhs, decl, m)
+                            _ct = self._rhs_ref_type(rhs, decl, method)
                         except Exception:
                             _ct = None
                         if _ct:
