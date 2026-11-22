@@ -2441,7 +2441,15 @@ task record (t61) for the measurement.
             if own is None or own[1] != field[1]:
                 continue
             hits.append(cand)
-        return hits[0] if len(hits) == 1 else None
+        if len(hits) != 1:
+            return None
+        # Review r11-t5 F1: the proof located ONE array element, so spell that
+        # element as a C# index expression instead of leaving the raw
+        # `(array + disp)` pointer arithmetic as the member's receiver.  The
+        # receiver Expr is consumed by this call; no other use is rewritten.
+        index = (disp - 0x20) // size
+        recv.text = '%s[%d]' % (base, index)
+        return hits[0]
 
     def _array_receiver_td(self, ty):
         """System.Array typedef for an SZARRAY/ARRAY receiver type.

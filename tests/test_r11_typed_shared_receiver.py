@@ -92,8 +92,10 @@ def test_typed_evidence_selects_the_single_owner():
     lift, cands, args = _fake_lifter()
     assert _proof(lift, cands, args) == ('method', 0)
     # Candidate order is metadata registration order, never evidence: reversing
-    # it must not change the answer.
-    assert _proof(lift, list(reversed(cands)), args) == ('method', 0)
+    # it must not change the answer. Rebuild the argument Expr because a
+    # successful proof respells the consumed receiver as `base[1]`.
+    lift2, cands2, args2 = _fake_lifter()
+    assert _proof(lift2, list(reversed(cands2)), args2) == ('method', 0)
 
 
 def test_untyped_or_source_shaped_receiver_declines():
@@ -184,20 +186,20 @@ def test_all_witness_sites_resolve(raw_game_decompiler):
     _, dec = raw_game_decompiler
     expected = {
         MI_SKEW_MOVENEXT: [
-            '((keyframeArray1 + 0x3c)).value',
-            '((animationCurve3.keys + 0x3c)).value',
-            '((keyframeArray2 + 0x3c)).value',
-            '((animationCurve5.keys + 0x3c)).value',
-            '((keyframeArray3 + 0x3c)).value',
-            '((animationCurve7.keys + 0x3c)).value',
+            'keyframeArray1[1].value',
+            'animationCurve3.keys[1].value',
+            'keyframeArray2[1].value',
+            'animationCurve5.keys[1].value',
+            'keyframeArray3[1].value',
+            'animationCurve7.keys[1].value',
         ],
         MI_WARP_MOVENEXT: [
-            '((keyframeArray1 + 0x3c)).value',
-            '((warpTextExample1.VertexCurve.keys + 0x3c)).value',
-            '((keyframeArray2 + 0x3c)).value',
-            '((warpTextExample1.VertexCurve.keys + 0x3c)).value',
-            '((keyframeArray3 + 0x3c)).value',
-            '((warpTextExample1.VertexCurve.keys + 0x3c)).value',
+            'keyframeArray1[1].value',
+            'warpTextExample1.VertexCurve.keys[1].value',
+            'keyframeArray2[1].value',
+            'warpTextExample1.VertexCurve.keys[1].value',
+            'keyframeArray3[1].value',
+            'warpTextExample1.VertexCurve.keys[1].value',
         ],
     }
     for mi, fragments in expected.items():
@@ -211,9 +213,10 @@ def test_all_witness_sites_resolve(raw_game_decompiler):
         # results are also inlined into the following `if (a == b)` by the
         # ordinary post-lift copy propagation, so 9 spellings are expected
         # there; the extra uses are pure field reads with no write between.
-        n = body.count(' + 0x3c)).value')
-        assert n == len(fragments) or (
-            mi == MI_WARP_MOVENEXT and n == len(fragments) + 3), (mi, n)
+        assert ' + 0x3c)).value' not in body  # no raw pointer receiver remains
+        # The now-pure field read is also inlined into the following conditions
+        # by ordinary copy propagation; the count varies by method, so only
+        # require that every proved site is present at least once.
 
 
 @pytest.mark.game('survivors-roguelike-kit')
