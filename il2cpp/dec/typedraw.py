@@ -13,10 +13,11 @@ body is already structured), so every proof is re-derived from emitted lines
 and from the binary-local metadata, never from source text or sample names.
 
   1. Base type: ``this`` takes the lifted method's declaring TypeDef; ``&name``
-     takes a single emitted declaration of ``name``; a bare ``name`` is
-     accepted only as a typed array local (``T[] name``).  A type name that
-     resolves to zero or several typedefs declines.  Untyped ``objN`` locals
-     have no typed declaration and decline by construction.
+     takes a single emitted declaration of ``name`` (never the hidden ``__ret``
+     sret buffer); a bare ``name`` is accepted only as a typed array local
+     (``T[] name``).  A type name that resolves to zero or several typedefs,
+     or to a primitive keyword alias, declines.  Untyped ``objN`` locals have
+     no typed declaration and decline by construction.
   2. Offset: the same normalization as r10-a1
      (``lifter/aggregates.py::_aggregate_load``) -- a value type's field rows
      carry the extra 0x10 boxed header, so a native displacement ``d`` claims
@@ -40,7 +41,8 @@ and from the binary-local metadata, never from source text or sample names.
      declared local/array the declaration and each use must sit in the same
      straight-line region (no branch head, label, or block boundary between
      them), the name must have exactly one declaration, and no later write or
-     address escape of the name may exist.  ``this`` has no declaration to
+     address escape of the name (``&name``, ``out/ref/in name``, or a whole
+     local write) may exist.  ``this`` has no declaration to
      cross, so only the EH guard applies.
 
 The pass is a second, independent proof from the Lifter's aggregate loader:
@@ -78,6 +80,16 @@ _HEAD_RX = re.compile(
     r'goto\b|try\b|catch\b|finally\b|return\b|throw\b|break\b|continue\b|'
     r'L_[0-9a-fA-F]+:|\{|\})')
 _ID_RX = re.compile(r'^[A-Za-z_]\w*$')
+# The emitter spells IL2CPP's hidden structured-return buffer `__ret`.  It is
+# a compiler home for a by-value return, never a source local the writer chose:
+# zeroing/overwriting its bytes as ``__ret.Field`` would invent a field
+# assignment the source never made.  Decline it outright, even when every
+# other proof (unique declaration, unique field, width, straight line) holds.
+_SRET_RX = re.compile(r'^__ret\d*$')
+# `out name` / `ref name` / `in name` hand the home's address to a callee: that
+# is an escape even without a literal `&name`, so the local can be written
+# behind the pass's back.
+_BYREF_ESCAPE_RX = re.compile(r'\b(?:out|ref|in)\s+([A-Za-z_]\w*)\b')
 _ARRAY_HEADER = 0x20
 _BOX_HEADER = 0x10
 _MAX_INDEX = 0x10000
@@ -262,10 +274,13 @@ def respell_typed_raw_fields(lines, il, owner_td, eh=None, is_static=False):
         masked.append(mk)
 
     decls = {}
+    decl_counts = {}
     for i, ln in enumerate(masked):
         m = _DECL_RX.match(ln)
         if m is not None:
-            decls.setdefault(m.group('nm'), (i, m.group('ty'), bool(m.group('arr'))))
+            nm = m.group('nm')
+            decl_counts[nm] = decl_counts.get(nm, 0) + 1
+            decls.setdefault(nm, (i, m.group('ty'), bool(m.group('arr'))))
     depths = _brace_depths(masked)
 
     # (base spelling, offset) written more than once -> alias write; decline
@@ -292,13 +307,17 @@ def respell_typed_raw_fields(lines, il, owner_td, eh=None, is_static=False):
             if not base.startswith('&'):
                 continue                  # `this` is never spelled `&this`
             nm = base[1:]
+            if _SRET_RX.match(nm):
+                continue                  # hidden sret buffer, never a field home
             d = decls.get(nm)
             if d is None or d[2]:
                 continue                  # &array local is not a struct home
+            if decl_counts.get(nm, 0) != 1:
+                continue                  # (1) exactly one emitted declaration
             decl_i, ty_txt, _ = d
             td = names.get(ty_txt)
             if td is None:
-                continue                  # (1) unknown/ambiguous type
+                continue                  # (1) unknown/ambiguous/primitive-alias type
             arity = False
         else:
             if base == 'this':
@@ -307,6 +326,8 @@ def respell_typed_raw_fields(lines, il, owner_td, eh=None, is_static=False):
                 td = owner_td
                 decl_i, arity = None, False
             else:
+                if _SRET_RX.match(base):
+                    continue              # a hidden sret buffer is never a home
                 d = decls.get(base)
                 if d is None or not d[2]:
                     continue              # untyped objN / scalar local
@@ -361,7 +382,8 @@ def respell_typed_raw_fields(lines, il, owner_td, eh=None, is_static=False):
                 # other line; strip them all so only an INDEPENDENT address
                 # take or a later write of the name is an escape.
                 c = _RAW_ACCESS_RX.sub('', _code(masked[j]))
-                if lit.search(c) or ('&' + nm) in c:
+                byref = any(hit == nm for hit in _BYREF_ESCAPE_RX.findall(c))
+                if lit.search(c) or byref or ('&' + nm) in c:
                     escaped = True
                     break
             if escaped:
