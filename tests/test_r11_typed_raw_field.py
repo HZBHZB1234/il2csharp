@@ -216,6 +216,19 @@ def test_duplicate_alias_store_declines_all_sites():
     assert respell_typed_raw_fields(lines, il, 9) == lines
 
 
+def test_literals_and_comments_are_never_respelled():
+    """r11-t5 F4: the scanner must see code only, never literal/comment text."""
+    il = fake()
+    literal = 'string s = "literal ((long*)((byte*)this + 0x18))[0] inside";'
+    line_comment = '// ((long*)((byte*)this + 0x18))[0] = comment;'
+    block_comment = '/* ((long*)((byte*)this + 0x18))[0] = block; */'
+    real = '((long*)((byte*)this + 0x18))[0] = 0;'
+    out = respell_typed_raw_fields(
+        body(literal, line_comment, block_comment, real), il, 9)
+    assert out[:3] == [literal, line_comment, block_comment]
+    assert out[3] == 'this.Handle = 0;'
+
+
 def test_eh_and_cfg_crossing_decline():
     il = fake(value=True)
     lines = body('Demo.Payload p = default;',

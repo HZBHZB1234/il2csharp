@@ -48,6 +48,7 @@ it can only fire at sites the Lifter already chose to leave raw, and it never
 feeds back into lifting.
 """
 from il2cpp.prelude import *  # noqa: F401,F403
+from il2cpp.dec.textpass import _mask_line_spans
 from il2cpp.names import ident_name
 
 # Cast widths observed in emitted bodies.  Unknown casts decline.
@@ -250,18 +251,28 @@ def respell_typed_raw_fields(lines, il, owner_td, eh=None, is_static=False):
     except Exception:
         return list(lines)
 
+    # Review r11-t5 F4: scan CODE only.  `_mask_line_spans` NUL-blanks every
+    # string/char literal and both line and block comments while preserving
+    # offsets, so a raw-access-shaped spelling inside a literal or comment can
+    # neither create a false site nor be rewritten in the output.
+    masked = []
+    in_block = False
+    for ln in lines:
+        mk, in_block = _mask_line_spans(ln, in_block)
+        masked.append(mk)
+
     decls = {}
-    for i, ln in enumerate(lines):
+    for i, ln in enumerate(masked):
         m = _DECL_RX.match(ln)
         if m is not None:
             decls.setdefault(m.group('nm'), (i, m.group('ty'), bool(m.group('arr'))))
-    depths = _brace_depths(lines)
+    depths = _brace_depths(masked)
 
     # (base spelling, offset) written more than once -> alias write; decline
     # every access in that group rather than picking one of the stores.
     sites = []
     groups = {}
-    for i, ln in enumerate(lines):
+    for i, ln in enumerate(masked):
         for m in _RAW_ACCESS_RX.finditer(ln):
             addr = m.group('addr')
             base = addr if addr is not None else m.group('plain')
@@ -335,7 +346,7 @@ def respell_typed_raw_fields(lines, il, owner_td, eh=None, is_static=False):
             continue                      # (2)(3)(4): no unique sized owner
 
         if decl_i is not None:
-            if not _straight_line(lines, decl_i, i):
+            if not _straight_line(masked, decl_i, i):
                 continue                  # (6) branch/label/block crossed
             if depths[i] < depths[decl_i]:
                 continue
@@ -349,7 +360,7 @@ def respell_typed_raw_fields(lines, il, owner_td, eh=None, is_static=False):
                 # Raw accesses are the uses being proved, on this or any
                 # other line; strip them all so only an INDEPENDENT address
                 # take or a later write of the name is an escape.
-                c = _RAW_ACCESS_RX.sub('', _code(ln))
+                c = _RAW_ACCESS_RX.sub('', _code(masked[j]))
                 if lit.search(c) or ('&' + nm) in c:
                     escaped = True
                     break
