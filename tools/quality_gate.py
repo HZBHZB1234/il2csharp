@@ -185,60 +185,119 @@ def structural_section(tree):
     }
 
 
-def compile_section(tree, fixture=None):
-    """Roslyn syntax count for the tree's largest image (gated->0).
+def _count_cs(directory):
+    """Number of emitted .cs files under one directory (recursive)."""
+    n = 0
+    for _root, _dirs, names in os.walk(directory):
+        n += sum(1 for x in names if x.endswith('.cs'))
+    return n
 
-    Round 7: the count is only recorded when the compile ran against the
-    fixture's TRUE managed closure, with the image under test excluded.  An
-    unreferenced compile reports every external name as a binding error and its
-    CS1xxx band is documented as untrustworthy (`compile_gate.classify`); on
-    the round-7 unitask tree a no-closure run of the UIElements image produced
+
+def select_compile_target(tree):
+    """Identify the busiest emitted image and the directory Roslyn must see.
+
+    Round 14 (r13-t4/t33/t32): the old gate picked the deepest .cs-bearing
+    directory and then compiled *that namespace slice* while using only its
+    first path component for the reference closure. Image-root helpers
+    (`__SharedBodyStubs.cs`) and sibling namespaces were excluded, manufacturing
+    hundreds of false CS0246/CS0234/CS0115 errors.  The deepest slice is still
+    the honest identifier of the busiest image; the COMPILE ROOT is always the
+    image's top-level directory at the tree root.  Kept as a small pure helper
+    so the section-vs-image distinction is pin-able without Roslyn.
+
+    Ties are broken by relative path (casefolded) so a synthetic tree or a
+    re-ordered scan cannot silently change which image is measured.
+    """
+    best, best_n, best_rel, best_rank = None, -1, None, None
+    for root, _dirs, names in os.walk(tree):
+        n = sum(1 for x in names if x.endswith('.cs'))
+        if n <= 0:
+            continue
+        rel = os.path.relpath(root, tree).replace(os.sep, '/')
+        rank = (-n, rel.casefold(), rel)
+        if best_rank is None or rank < best_rank:
+            best, best_n, best_rel, best_rank = root, n, rel, rank
+    if best is None:
+        return None
+    image_dir = best_rel.split('/')[0]
+    compile_root = os.path.join(tree, image_dir)
+    return {'selected_dir': best_rel, 'selected_files': best_n,
+            'image': image_dir, 'compile_root': compile_root,
+            'image_files': _count_cs(compile_root)}
+
+
+def image_refs(fixture, image_dir):
+    """The fixture's managed closure for one emitted image, or None.
+
+    The original `<image>.dll` is EXCLUDED: the emitted source replaces that
+    image, and referencing the original could silently resolve a name the
+    decompiler failed to emit, lowering the binding floor for the wrong reason.
+    r14 A/B on both fixtures (whole image, same output name, DLL in vs out of
+    refs) measured byte-identical syntax/binding counts and ZERO
+    CS0101/CS0433/CS0436/CS1704, so exclusion is the conservative, honest
+    floor; inclusion is not needed for the r13 CS1069 family once the whole
+    image root is compiled.  A missing fixture/build folder is still reported
+    as "no closure" by `compile_section`, never as a silent zero-syntax pass.
+    No Roslyn invocation happens here.
+    """
+    try:
+        import compile_gate
+        from fixtures import resolve
+        build = resolve(fixture).game_dir
+        exclude = [image_dir + '.dll']
+        return compile_gate.merge_refs(
+            compile_gate.managed_refs(build, exclude),
+            compile_gate.unity_refs(None),
+            compile_gate.unity_framework_refs(None), [], exclude=exclude)
+    except Exception:
+        return None
+
+
+def compile_section(tree, fixture=None):
+    """Roslyn syntax count for the tree's busiest WHOLE image (gated->0).
+
+    The count is only recorded when the compile ran against the fixture's
+    TRUE managed closure (the emitted image's own DLL excluded).  An unreferenced
+    compile reports every external name as a binding error and its CS1xxx
+    band is documented as untrustworthy (`compile_gate.classify`); on the
+    round-7 unitask tree a no-closure run of the UIElements image produced
     49 "syntax" errors, ALL CS1110, and the same image WITH the closure
     produced 0 syntax / 253 binding.  Recording 49 would have replaced a real
     floor with an artefact, so the number is recorded as None when there is no
-    closure to measure against.
+    closure to measure against.  Since round 14 the compile covers the whole
+    image root, not the deepest namespace slice (see `select_compile_target`).
     """
     try:
         import compile_gate
     except Exception:
         return {'syntax': None, 'note': 'compile_gate import failed'}
-    # Pick the image with the most .cs files -- recursion, because a tree may
-    # nest assemblies (Assembly-CSharp/UnityEngine.X/...) and a shallow
-    # os.listdir pick can land on an empty directory and report a false 0.
-    best, best_n = None, -1
-    for root, _d, names in os.walk(tree):
-        n = sum(1 for x in names if x.endswith('.cs'))
-        if n > best_n:
-            best, best_n = root, n
-    if best is None or best_n <= 0:
+    target = select_compile_target(tree)
+    if target is None:
         return {'syntax': None, 'note': 'no .cs files'}
-    rel = os.path.relpath(best, tree)
-    image_dir = rel.split(os.sep)[0]
-    refs = None
-    if fixture:
-        try:
-            from fixtures import resolve
-            build = resolve(fixture).game_dir
-            exclude = [image_dir + '.dll']
-            refs = compile_gate.merge_refs(
-                compile_gate.managed_refs(build, exclude),
-                compile_gate.unity_refs(None),
-                compile_gate.unity_framework_refs(None), [], exclude=exclude)
-        except Exception:
-            refs = None
+    image_dir = target['image']
+    refs = image_refs(fixture, image_dir) if fixture else None
     if not refs:
-        return {'image': rel, 'syntax': None,
+        return {'image': image_dir, 'syntax': None,
                 'note': ('no managed reference closure for this fixture/tree: '
                          'an unreferenced compile\'s CS1xxx band is not a '
                          'syntax gate, so no syntax number is recorded')}
+    own_dll = image_dir + '.dll'
+    own_present = any(os.path.basename(p).casefold() == own_dll.casefold()
+                      for p in refs)
     try:
         rep = compile_gate.run_gate(
-            best, refs=refs,
+            target['compile_root'], refs=refs,
             assembly_name=compile_gate.assembly_simple_name(image_dir))
     except Exception as e:
-        return {'syntax': None, 'note': f'compile failed: {e}', 'image': rel}
-    note = ('syntax gate WITH the fixture managed closure (%d refs); '
-            'binding advisory' % len(refs))
+        return {'syntax': None, 'note': f'compile failed: {e}',
+                'image': image_dir}
+    note = ('syntax gate WITH the fixture managed closure (%d refs) over the '
+            'whole emitted image %s (%d files); busiest slice %s had %d files; '
+            'original %s EXCLUDED from refs so a name the decompiler failed '
+            'to emit cannot resolve against the original image; binding '
+            'advisory'
+            % (len(refs), image_dir, target['image_files'],
+               target['selected_dir'], target['selected_files'], own_dll))
     syntax = rep.get('syntax')
     if syntax:
         # `CS1069` ("type name could not be found in the specified assembly,
@@ -255,8 +314,12 @@ def compile_section(tree, fixture=None):
             syntax = max(0, syntax - artifact)
             note += ('; %d CS1069 (type in an unreferenced assembly) '
                      'excluded as a closure artifact' % artifact)
-    return {'image': rel, 'syntax': syntax,
-            'binding': rep.get('binding'), 'refs': len(refs), 'note': note}
+    return {'image': image_dir, 'syntax': syntax,
+            'binding': rep.get('binding'), 'refs': len(refs), 'note': note,
+            'compiled_files': target['image_files'],
+            'selected_dir': target['selected_dir'],
+            'selected_files': target['selected_files'],
+            'original_dll_in_refs': own_present}
 
 
 def glob_cs(d):
