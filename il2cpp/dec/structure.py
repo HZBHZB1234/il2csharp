@@ -235,6 +235,11 @@ class _StructureMixin:
         # valid C# in code position -- respell it from the call's receiver
         # declaration or drop it to the unknown marker.
         rendered = self._arity_suffix_respell(rendered)
+        # r15-t1: complete a state-machine `new T()` with the state constant
+        # IL2CPP wrote for the inlined ctor (metadata-proven, narrow). Runs
+        # last, on final spellings, so the allocation and its `<>1__state`
+        # store are both present with matching temp names.
+        rendered = self._state_machine_ctor_arg(rendered, m)
         return self._null_zero_rewrite(
             self._boxed_bool_null_fold(
                 self._semantic_local_names(rendered, m)), m)

@@ -15,6 +15,22 @@ from il2cpp.text import mask_spans as _mask_spans
 # caller's string (unbounded in principle, one entry in practice).
 _SUB_STR_RX_CACHE = {}
 
+# r15-t1: inlined state-machine constructor completion. Raw (pre-file-emit)
+# bodies still carry metadata's `<>` spellings, so a state machine prints
+# `new Namespace.<Method>d__N()` and writes `<tok>.<>1__state = <lit>;`.
+_SM_NEW_RX = re.compile(
+    r'^(?P<indent>\s*)(?:(?P<decl>[\w.<>,\[\]?]+)\s+)?'
+    r'(?P<tok>[A-Za-z_]\w*)\s*=\s*new\s+(?P<ty>[\w.<>:]+)\(\)\s*;\s*$')
+_SM_STATE_RX = re.compile(
+    r'^\s*(?P<tok>[A-Za-z_]\w*)\.<>1__state\s*=\s*'
+    r'(?P<val>-?(?:0[xX][0-9a-fA-F]+|\d+))\s*;\s*$')
+_SM_TD_NAME_RX = re.compile(r'^<[^>]+>d__\d+$')
+# A control-flow / label / brace token ends the straight-line inlined-ctor run.
+_SM_FLOW_RX = re.compile(
+    r'\bgoto\b|\bif\b|\belse\b|\bwhile\b|\bfor\b|\bforeach\b|\bswitch\b|'
+    r'\bcase\b|\btry\b|\bcatch\b|\bfinally\b|\breturn\b|\bthrow\b|'
+    r'^L_[0-9a-f]+:|\{|\}')
+
 # Optional Rust veto kernel (`native/vetokernel`). The whole Python decision
 # below stays reachable: a fresh clone has no crate, IL2CSHARP_NO_NATIVE=1
 # forces the Python path, and the kernel returns -1 for the one branch that
@@ -4912,6 +4928,119 @@ class _HighLevelMixin:
             return {'op': op, 'pairs': pairs}
         except Exception:
             return None
+
+    def _state_machine_ctor_arg(self, lines, m=None):
+        """Complete a state-machine `new T()` with the state constant IL2CPP
+        wrote for the inlined constructor. (r15-t1)
+
+        The compiler-generated iterator/async state machine `<Method>d__N`
+        declares exactly one constructor, `.ctor(int <>1__state)`, whose single
+        parameter is named after the `<>1__state` field it initializes. IL2CPP
+        inlines that constructor into the kickoff method: `il2cpp_object_new(T)`,
+        the parameterless base ctor, then a direct store of the state constant
+        into `<>1__state`. The lifter faithfully emits the allocation as
+        `new T()` and the field write as `<tok>.<>1__state = <lit>;` -- but with
+        no ctor argument the bare `new T()` is CS7036. The constant is the very
+        value IL2CPP handed the inlined ctor, so `new T(<lit>)` restores the
+        constructor call the native code actually made.
+
+        Why the remaining explicit store is faithful and cannot contradict:
+        the argument we insert is READ FROM that same store's literal, and the
+        ctor's parameter is metadata-named `<>1__state` (verified below), so the
+        ctor body's `this.<>1__state = <>1__state` writes the identical value.
+        `new T(<lit>); tok.<>1__state = <lit>;` is one native fact expressed
+        twice - a redundant but value-identical second write, never a
+        different state. No second store with another value is admitted.
+
+        Proof is metadata + native only, decline-by-default: `T`'s printed
+        spelling must name exactly one TypeDef (`_eq_typedef_map`); the typedef
+        must match the generated state-machine name pattern AND own `MoveNext`
+        (the emitter's own state-machine proof); it must declare exactly one
+        `.ctor` whose single `int` parameter is named `<>1__state` and whose
+        field list contains `<>1__state`. The state store must be the FIRST
+        `<>1__state` write reached in the straight-line run after the
+        allocation, with every intervening statement a field store to the SAME
+        temp and no control-flow token, temp reassignment or new allocation
+        in between -- exactly the inlined-ctor shape, with no numeric window.
+        No VA, source text, candidate order or majority is consulted.
+        """
+        try:
+            L = getattr(self, 'L', None)
+            il = getattr(L, 'il', None)
+            meta = getattr(L, 'meta', None)
+            if il is None or meta is None:
+                return lines
+            tdmap = self._eq_typedef_map()
+            if not tdmap:
+                return lines
+            out = list(lines)
+            for i, st in enumerate(lines):
+                dm = _SM_NEW_RX.match(st)
+                if dm is None:
+                    continue
+                ty, tok = dm.group('ty'), dm.group('tok')
+                tdi = tdmap.get(ty)
+                if tdi is None or not 0 <= tdi < len(meta.typedefs):
+                    continue
+                td = meta.typedefs[tdi]
+                if not td.name or _SM_TD_NAME_RX.match(td.name) is None:
+                    continue
+                mids = list(meta.type_methods(td))
+                if not any(0 <= mi < len(meta.methods)
+                           and meta.methods[mi].name == 'MoveNext' for mi in mids):
+                    continue
+                ctors = [meta.methods[mi] for mi in mids
+                         if 0 <= mi < len(meta.methods)
+                         and meta.methods[mi].name == '.ctor']
+                if len(ctors) != 1 or ctors[0].param_count != 1:
+                    continue
+                ps = meta.method_params(ctors[0])
+                if len(ps) != 1 or not 0 <= ps[0].type < len(il.types):
+                    continue
+                if il.type_name(il.types[ps[0].type]) != 'int':
+                    continue
+                # The ctor parameter is metadata-named after the state field,
+                # so the value we pass writes that field -- the explicit store
+                # below can only repeat it, never contradict it.
+                if ps[0].name != '<>1__state':
+                    continue
+                if not any(0 <= f < len(meta.fields)
+                           and meta.fields[f].name == '<>1__state'
+                           for f in range(td.field_start, td.field_start + td.field_count)):
+                    continue
+                # Walk the straight-line inlined-ctor run after the allocation.
+                # Every statement before the state store must be a field store
+                # to this same temp; a control-flow token, a reassignment of the
+                # temp, another allocation, a non-literal state write, or any
+                # unrelated statement ends the run and declines. The value is
+                # derived structurally, never from a fixed statement count.
+                val = None
+                tok_re = re.escape(tok)
+                for j in range(i + 1, len(lines)):
+                    cur = lines[j]
+                    sm = _SM_STATE_RX.match(cur)
+                    if sm is not None and sm.group('tok') == tok:
+                        raw = sm.group('val')
+                        try:
+                            val = int(raw, 16) if raw[:2].lower() == '0x' else int(raw, 10)
+                        except ValueError:
+                            val = None
+                        break
+                    if _SM_FLOW_RX.search(cur):
+                        break
+                    if re.match(r'^\s*' + tok_re + r'\s*=', cur) or _SM_NEW_RX.match(cur):
+                        break
+                    if re.match(r'^\s*' + tok_re + r'\.<>1__state\s*=', cur):
+                        break                      # non-literal state write
+                    if tok + '.' not in cur:
+                        break                      # not a field store to this temp
+                if val is None:
+                    continue
+                end = dm.end('ty')
+                out[i] = st[:end] + '(' + str(val) + ')' + st[end + 2:]
+            return out
+        except Exception:
+            return lines
 
     def _eq_typedef_map(self):
         """Printed-type-name -> TypeDef index (short names if unique)."""
