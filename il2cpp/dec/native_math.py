@@ -235,6 +235,34 @@ def name_for_target(lift, target):
     return name
 
 
+# Review r11-t6 F1: a native float register can hold a slot whose LATER
+# declaration turns out to be `object`/`Vector2`; by final render the call
+# then reads `Math.Atan2(obj9, vector22)` (CS1503).  Slot names have no type
+# at the call instruction, so they are not evidence.  Neither is a concrete
+# reference/aggregate/generic type on the Expr or its declaration.
+_SLOT_RX = re.compile(r'^s_[0-9a-fA-F]+$')
+_NON_SCALAR_ENUMS = frozenset((17, 18, 20, 21, 28, 29))  # VALUETYPE..SZARRAY
+
+
+def _numeric_arg(lift, e):
+    if e is None or getattr(e, '_unk', False) or not getattr(e, 'text', None):
+        return False
+    text = e.text.strip()
+    if text in ('?', '_') or _SLOT_RX.fullmatch(text):
+        return False
+    types = [getattr(e, 'ty', None),
+             getattr(lift, '_var_types', {}).get(text)]
+    for ty in types:
+        if ty is None or not isinstance(ty, tuple):
+            continue
+        try:
+            if lift.il._type_enum(ty) in _NON_SCALAR_ENUMS:
+                return False
+        except Exception:
+            return False
+    return True
+
+
 def handle_call(lift, ins, asm, target, name):
     """Emit a proved math intrinsic call at the native call instruction.
 
@@ -256,8 +284,7 @@ def handle_call(lift, ins, asm, target, name):
         args = []
         for reg in regs:
             e = lift.reg(reg)
-            if e is None or getattr(e, '_unk', False) or not e.text \
-                    or e.text.strip() in ('?', '_'):
+            if not _numeric_arg(lift, e):
                 return False
             args.append(e.text)
         text = '(float)global::System.Math.%s(%s)' % (op, ', '.join(args))

@@ -151,6 +151,49 @@ def test_named_call_uses_one_xmm_argument_and_no_gpr_spray():
     assert not handle_call(bad, NS(ip=0x4000), None, 0x4000, 'sub_4000')
 
 
+def test_non_numeric_slot_or_declined_arg_declines():
+    """Review r11-t6 F1: a slot later bound to object/Vector2 is not evidence."""
+    lift = _lifter(ATAN2)
+    lift.regs = {
+        'XMM0': NS(text='s_14', ty=None, kind='float', _unk=False),
+        'XMM1': NS(text='s_10', ty=None, kind='float', _unk=False),
+    }
+    lift.var_n = 0
+    lift.out = NS(block=NS(stmts=[], cond='', ret='', switch_idx=''),
+                  insert=lambda *a: None)
+    lift._gp_blocked = set()
+    lift._cur_ip = 0x4000
+    lift.asm_comments = False
+    lift.dry = False
+    assert not handle_call(lift, NS(ip=0x4000), None, 0x4000, 'sub_4000')
+
+    decl = _lifter(ATAN2)
+    decl.il._type_enum = lambda ty: 18           # IL2CPP_TYPE_CLASS
+    decl._var_types = {'obj9': (1, 0)}
+    decl.regs = {
+        'XMM0': NS(text='obj9', ty=None, kind='float', _unk=False),
+        'XMM1': NS(text='vector22', ty=None, kind='float', _unk=False),
+    }
+    decl.out = lift.out
+    decl.var_n = 0
+    decl._gp_blocked = set()
+    decl._cur_ip = 0x4000
+    decl.asm_comments = False
+    decl.dry = False
+    assert not handle_call(decl, NS(ip=0x4000), None, 0x4000, 'sub_4000')
+
+
+@pytest.mark.game('survivors-roguelike-kit')
+def test_blocker_witness_keeps_honest_atan2_marker(raw_game_decompiler):
+    """REVERT DETECTOR for r11-t6 F1 (mi 70195, MeleeEnemy.TeleportToPlayer)."""
+    _, dec = raw_game_decompiler
+    m = dec.L.il.meta.methods[70195]
+    body = '\n'.join(dec.lift_method(m, dec.L.il.meta.typedefs[m.declaring]))
+    assert 'Math.Atan2(obj9' not in body
+    assert 'Math.Atan2(vector22' not in body
+    assert 'sub_180378624' in body
+
+
 def test_hook_lives_at_the_call_site_not_in_call_name():
     src = (ROOT / 'il2cpp' / 'lifter' / 'calls.py').read_text(encoding='utf-8')
     assert src.count('.handle_call(self,') == 1
