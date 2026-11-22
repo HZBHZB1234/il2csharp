@@ -3750,8 +3750,12 @@ class _HighLevelMixin:
                         # fix 180: same recovery as the `var` branch above --
                         # a textually-named dispatch call / member access
                         # carries no type on its temp.
+                        # r13-t1: this is the BARE declaration branch; the
+                        # enclosing `m` is a decl_rx Match (None here), not a
+                        # MethodDef, so the `this`/no-receiver proof paths in
+                        # _rhs_ref_type could never fire. Pass the real method.
                         try:
-                            _ct = self._rhs_ref_type(rhs, decl, m)
+                            _ct = self._rhs_ref_type(rhs, decl, method)
                         except Exception:
                             _ct = None
                         if _ct:
