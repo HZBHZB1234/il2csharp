@@ -904,8 +904,9 @@ class _CallsMixin:
         cache[target] = False
         b = getattr(self, 'bin', None)
         il = getattr(self, 'il', None)
+        is_exec = getattr(b, 'is_exec_va', None)
         if not HAVE_ICED or b is None or il is None or not target \
-                or not b.is_exec_va(target):
+                or not callable(is_exec) or not is_exec(target):
             return False
         if (il.addr_candidates.get(target)
                 or target in (getattr(b, 'exports', None) or {})):
