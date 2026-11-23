@@ -715,3 +715,113 @@ def recover_reference_zero_return(lift, text, return_ty, rv=None):
         return 'null'
     except (AttributeError, IndexError, KeyError, TypeError, ValueError, OverflowError, StopIteration):
         return None
+
+
+def _char_return_type(il, ty):
+    """G1/G4: ELEMENT_TYPE_CHAR (0x03), closed and register-returned.
+
+    Char is a CLI primitive returned in AX/EAX on Win64, never through a
+    hidden sret buffer. Byref (bit 29), pointer, generic-parameter, void and
+    every other element type decline here, as do unreadable tuples.
+    """
+    if not isinstance(ty, tuple) or len(ty) != 2:
+        return False
+    if (ty[1] >> 29) & 1 or il._type_enum(ty) != 0x03:
+        return False
+    if il._closed_type_key(ty) is None:
+        return False
+    if il.returns_sret(ty):
+        return False
+    return True
+
+
+def recover_char_zero_return(lift, text, return_ty, rv=None):
+    """Name an exact native RAX zero from a char-return leaf as `'\\0'`.
+
+    Four decline-by-default gates, all decided from THIS MethodDef's own
+    metadata and its own decoded native extent:
+
+      1. its own return signature is ELEMENT_TYPE_CHAR (0x03) primitive --
+         int, bool, enum, valuetype, reference, byref, pointer, generic and
+         unreadable rows all decline;
+      2. the decoded extent of this MethodDef is exactly two instructions,
+         `xor al,al` / `xor ax,ax` / `xor eax,eax` then `ret` -- byte-for-byte
+         identical to the raw binary bytes, with no call, memory operand,
+         prefix, extra instruction, second exit or EH boundary;
+      3. the returned expression IS the literal zero that instruction wrote
+         into RAX (object identity in the register file, not the printed
+         text), and the body has exactly one return;
+      4. the return tuple is closed and legal as a C# char expression -- no
+         byref, pointer, open generic, sret or unreadable type.
+
+    No VA, source text, sample constant, majority, candidate order or owner
+    identity is consulted. This is disjoint from the struct and reference
+    recoveries above: they reject every char return at their first gate, so
+    their pins stay byte-identical. Every decline path leaves today's
+    spelling intact. IL2CPP returns a 16-bit char in AX/EAX, so RAX=0 is
+    U+0000 and `return '\\0';` is both the exact value and compile-safe.
+    """
+    if not HAVE_ICED or text != '0':
+        return None
+    try:
+        il = lift.il
+        m = getattr(lift, '_current_method', None)
+        if m is None or not 0 <= m.return_type < len(il.types):
+            return None
+        # gates 1 and 4 -- THIS method's own signature, structurally closed.
+        rty = il.types[m.return_type]
+        if not _char_return_type(il, rty):
+            return None
+        if not isinstance(return_ty, tuple) or len(return_ty) != 2 \
+                or il._closed_type_key(return_ty) is None \
+                or il._closed_type_key(return_ty) != il._closed_type_key(rty):
+            return None
+        # gate 2 -- one exact two-instruction decoded extent, no second exit.
+        blocks = getattr(lift, '_blocks', None)
+        if blocks is None or len(blocks) != 1:
+            return None
+        block = getattr(getattr(lift, 'out', None), 'block', None)
+        if block is None or block is not blocks[0] \
+                or len(block.insns) != 2 or block.bid != 0 or block.preds:
+            return None
+        n_returns = sum(1 for b in blocks for ins in b.insns
+                        if getattr(ins, 'flow_control', None) == FlowControl.RETURN)
+        if n_returns != 1:
+            return None
+        zero, ret = block.insns
+        if zero.ip != m.addr or zero.next_ip != ret.ip or ret.ip != lift._cur_ip:
+            return None
+        if zero.mnemonic != Mnemonic.XOR or zero.op_count != 2 \
+                or zero.op0_kind != OpKind.REGISTER or zero.op1_kind != OpKind.REGISTER \
+                or zero.op0_register != zero.op1_register \
+                or zero.op0_register not in (IReg.AL, IReg.AX, IReg.EAX) \
+                or zero.segment_prefix != IReg.NONE \
+                or zero.has_rep_prefix or zero.has_repne_prefix:
+            return None
+        if ret.mnemonic != Mnemonic.RET or ret.op_count != 0 or ret.len != 1 \
+                or ret.segment_prefix != IReg.NONE \
+                or ret.has_rep_prefix or ret.has_repne_prefix:
+            return None
+        offset = il.bin.va2off(m.addr)
+        if offset is None or not 0 <= offset < len(il.bin.d):
+            return None
+        native = Decoder(64, il.bin.d[offset:offset + 16], ip=m.addr)
+        decoded = (next(native), next(native))
+        if any(a != b for a, b in zip(block.insns, decoded)):
+            return None
+        eh = getattr(il, 'eh_regions', None)
+        if eh is not None and eh(m.addr):
+            return None
+        # gate 3 -- provenance: RAX still holds the Expr the xor wrote. A
+        # same-spelling copy, a different return register, an unknown seed or
+        # any other return path declines; the printed text is never the proof.
+        if getattr(lift, '_return_reg', 'RAX') != 'RAX':
+            return None
+        value = rv if rv is not None else dict.get(lift.regs, 'RAX')
+        if value is None or value is not dict.get(lift.regs, 'RAX') \
+                or getattr(value, '_unk', False) or getattr(value, '_no_bind', False) \
+                or value.text != text or value.text != '0' or value.kind != 'int':
+            return None
+        return "'\\0'"
+    except (AttributeError, IndexError, KeyError, TypeError, ValueError, OverflowError, StopIteration):
+        return None
