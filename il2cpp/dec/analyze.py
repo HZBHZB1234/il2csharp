@@ -1332,6 +1332,30 @@ class _AnalyzeMixin:
                 if (cm.name == '.ctor' and ctd.name == 'Exception'
                         and (getattr(ctd, 'namespace', '') or '') == 'System'):
                     return True
+                # r17-new: `throw new DerivedException(...)` builds a DERIVED
+                # System exception (ObjectDisposedException,
+                # InvalidOperationException, ...) and raises through an
+                # unregistered codegen helper, so the arm's LAST call has no
+                # metadata owner and the narrow System.Exception..ctor spelling
+                # above misses the whole guard -- `_prune_nonreturning` drops it
+                # and the source-level `if (...) throw ...;` disappears.  A
+                # metadata-unique derived System.*Exception..ctor in the SAME
+                # abort block is the same positive evidence as the base spelling:
+                # the block constructs a managed exception at the site. BCL
+                # ThrowHelper noise is a METHOD call (never `.ctor`) on a type
+                # that does not derive from Exception, so it stays pruned.
+                if (cm.name == '.ctor' and not getattr(ctd, 'is_valuetype', False)
+                        and (getattr(ctd, 'namespace', '') or '') == 'System'
+                        and ctd.name.endswith('Exception')):
+                    try:
+                        _exc_tds = [i for i, t in enumerate(il.meta.typedefs)
+                                    if (getattr(t, 'namespace', '') or '') == 'System'
+                                    and t.name == 'Exception']
+                        if (len(_exc_tds) == 1
+                                and _exc_tds[0] in il.base_chain_tds(cm.declaring)):
+                            return True
+                    except Exception:
+                        pass
         cands = (getattr(il, 'addr_candidates', None) or {}).get(
             calls[-1].near_branch_target) or []
         if len(cands) != 1 or cands[0][0] != 'method':
