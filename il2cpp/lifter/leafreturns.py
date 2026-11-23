@@ -9,6 +9,7 @@ leaf rule names an RAX zero as `null`; it never touches the struct recoveries.
 from il2cpp.prelude import *  # noqa: F401,F403
 
 from il2cpp.csharp import FA_LITERAL, FA_STATIC, field_attrs
+from il2cpp.common import csharp_type_name
 from il2cpp.lifter.abi import is_win64_pe
 from il2cpp.names import safe_ident
 from il2cpp.text import reg_name
@@ -947,5 +948,127 @@ def recover_mov_imm_signed_return(lift, text, return_ty, rv=None):
         if signed >= 0:
             return None
         return '%d' % signed
+    except (AttributeError, IndexError, KeyError, TypeError, ValueError, OverflowError, StopIteration):
+        return None
+
+
+def recover_unnamed_enum_return(lift, text, return_ty, rv=None):
+    """Cast an unnamed non-zero enum-return literal as `(E)N`.
+
+    A method whose OWN metadata return type is an enum and whose decoded
+    native extent is exactly `mov <AL/AX/EAX>, imm ; ret` prints `return N;`
+    today. C# implicitly converts only the literal 0 to an enum; every other
+    integer literal needs an explicit enumeration conversion, so an unnamed
+    [Flags] combination is a hard CS0266. Four decline-by-default gates, all
+    decided from THIS MethodDef's own metadata, its own decoded native bytes
+    and its own lifted body:
+
+      1. its own return signature is ELEMENT_TYPE_VALUETYPE (0x11), closed and
+         not byref, resolving to a TypeDef with `is_enum` whose short name is
+         a spellable C# identifier; primitives, non-enum structs, classes,
+         generic instantiations, byrefs, pointers and open rows decline;
+      2. the decoded extent of this MethodDef is exactly two instructions,
+         `mov AL/AX/EAX, imm ; ret` -- byte-for-byte identical to the raw
+         binary bytes, with no call, memory operand, prefix, extra instruction,
+         second exit or EH boundary;
+      3. the printed literal IS the raw zero-extended immediate decoded from
+         THAT mov, and RAX still holds the very Expr the mov wrote (object
+         identity in the register file, not the printed text);
+      4. N != 0 (C# implicit zero-to-enum rule) and N is NOT a key of this
+         enum's OWN metadata member table (a named member already renders as
+         `E.Member` in `_return_literal_text`).
+
+    This is value-preserving for any enum underlying type, so the underlying
+    width is deliberately not an input (it is absent in one fixture for the
+    same enum). It is disjoint from the signed-narrow recovery above: that
+    gate requires ELEMENT_TYPE_I1/I2/I4 and rejects every enum. No VA, owner
+    identity, method name, game source text, sample constant, majority,
+    candidate order or owner identity is consulted. Every decline path leaves
+    today's spelling byte-identical.
+    """
+    if not HAVE_ICED or not text or not text.isdigit():
+        return None
+    try:
+        il = lift.il
+        m = getattr(lift, '_current_method', None)
+        if m is None or not 0 <= m.return_type < len(il.types):
+            return None
+        # gate 1 -- THIS method's own return signature, structurally closed.
+        rty = il.types[m.return_type]
+        if not isinstance(rty, tuple) or len(rty) != 2 \
+                or not isinstance(return_ty, tuple) or len(return_ty) != 2 \
+                or (rty[1] >> 29) & 1 or (return_ty[1] >> 29) & 1 \
+                or il._type_enum(rty) != il._type_enum(return_ty) \
+                or il._type_enum(rty) != 0x11 \
+                or m.generic_container != -1 \
+                or il._closed_type_key(rty) is None \
+                or il._closed_type_key(rty) != il._closed_type_key(return_ty) \
+                or not 0 <= rty[0] < len(il.meta.typedefs):
+            return None
+        td = il.meta.typedefs[rty[0]]
+        if not td.is_enum or not td.is_valuetype:
+            return None
+        name = csharp_type_name(td.name, strip_arity=True)
+        if not name or not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*', name) \
+                or name != safe_ident(name):
+            return None
+        # gate 2 -- one exact two-instruction decoded extent, no second exit.
+        blocks = getattr(lift, '_blocks', None)
+        if blocks is None or len(blocks) != 1:
+            return None
+        block = getattr(getattr(lift, 'out', None), 'block', None)
+        if block is None or block is not blocks[0] \
+                or len(block.insns) != 2 or block.bid != 0 or block.preds:
+            return None
+        n_returns = sum(1 for b in blocks for ins in b.insns
+                        if getattr(ins, 'flow_control', None) == FlowControl.RETURN)
+        if n_returns != 1:
+            return None
+        mov, ret = block.insns
+        if mov.ip != m.addr or mov.next_ip != ret.ip or ret.ip != lift._cur_ip:
+            return None
+        if mov.mnemonic != Mnemonic.MOV or mov.op_count != 2 \
+                or mov.op0_kind != OpKind.REGISTER \
+                or mov.op1_kind not in (OpKind.IMMEDIATE8, OpKind.IMMEDIATE16,
+                                        OpKind.IMMEDIATE32) \
+                or mov.segment_prefix != IReg.NONE \
+                or mov.has_rep_prefix or mov.has_repne_prefix:
+            return None
+        if ret.mnemonic != Mnemonic.RET or ret.op_count != 0 or ret.len != 1 \
+                or ret.segment_prefix != IReg.NONE \
+                or ret.has_rep_prefix or ret.has_repne_prefix:
+            return None
+        if mov.op0_register not in (IReg.AL, IReg.AX, IReg.EAX):
+            return None
+        offset = il.bin.va2off(m.addr)
+        if offset is None or not 0 <= offset < len(il.bin.d):
+            return None
+        native = Decoder(64, il.bin.d[offset:offset + 16], ip=m.addr)
+        decoded = (next(native), next(native))
+        if any(a != b for a, b in zip(block.insns, decoded)):
+            return None
+        eh = getattr(il, 'eh_regions', None)
+        if eh is not None and eh(m.addr):
+            return None
+        # gate 3 -- provenance: the printed literal IS the raw immediate the
+        # mov wrote, and RAX still holds that one tracked integer Expr.
+        imm = int(mov.immediate(1))
+        if imm < 0 or int(text) != imm:
+            return None
+        if getattr(lift, '_return_reg', 'RAX') != 'RAX':
+            return None
+        value = rv if rv is not None else dict.get(lift.regs, 'RAX')
+        if value is None or value is not dict.get(lift.regs, 'RAX') \
+                or getattr(value, '_unk', False) or getattr(value, '_no_bind', False) \
+                or value.text != text or value.kind != 'int':
+            return None
+        # gate 4 -- nonzero and unnamed in this enum's OWN member table.
+        if imm == 0:
+            return None
+        em = il.enum_members(rty[0])
+        members = tuple(em) if em else ()
+        if imm in members:
+            return None
+        return '(%s)%d' % (name, imm)
     except (AttributeError, IndexError, KeyError, TypeError, ValueError, OverflowError, StopIteration):
         return None

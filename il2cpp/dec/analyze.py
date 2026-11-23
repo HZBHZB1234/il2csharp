@@ -10,7 +10,7 @@ from il2cpp.lifter.leafreturns import (
     recover_leaf_struct_return, recover_leaf_struct_zero_return,
     recover_forwarding_struct_return, recover_zero_field_return,
     recover_reference_zero_return, recover_char_zero_return,
-    recover_mov_imm_signed_return,
+    recover_mov_imm_signed_return, recover_unnamed_enum_return,
 )
 
 # Inline `re.<fn>("literal", ...)` calls hoisted to compiled patterns:
@@ -1772,6 +1772,13 @@ class _AnalyzeMixin:
                 return '%s.%s' % (
                     csharp_type_name(L.meta.typedefs[etd].name,
                                      strip_arity=True), em[val])
+        # r24: an UNNAMED non-zero enum literal needs an explicit conversion;
+        # C# only implicitly converts the literal 0 to an enum. Reached only
+        # after the named-member fold above missed; this additive recovery
+        # declines every shape the earlier recoveries and the controls use.
+        enum_cast = recover_unnamed_enum_return(L, text, rty, rv)
+        if enum_cast is not None:
+            return enum_cast
         return text
 
     # ------------------------------------------------------------------
