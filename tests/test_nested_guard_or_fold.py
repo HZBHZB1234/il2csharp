@@ -9,6 +9,8 @@ declines byte-identically.  Reverting `_nested_guard_or_fold` in highlevel.py
 makes every `test_fire_*` fail; the game pins additionally exercise the wiring
 in `_structure`.
 """
+import pytest
+
 from il2cpp import Decompiler
 
 
@@ -142,3 +144,72 @@ def test_declines_empty_and_bad_shapes_without_raising():
     for body in ([], ['if (gA)', '}'], ['if (gA)', '{', '}', 'return false;'],
                  ['Foo.Call();', 'return false;']):
         assert _fold(body) == body
+
+
+# r18-t88 F1/F2. The fold emits an unparenthesised `negA || negB`, so a guard
+# whose top level binds looser than `||` must decline byte-identically; a
+# shift-assignment is impure and must decline too. Tight/nested spellings keep
+# folding with no added parentheses (the 6 native witnesses need that shape).
+
+def test_declines_loose_binding_guards():
+    negate = Decompiler.__new__(Decompiler)._or_fold_negate
+    for guard in ('!(c ? a : b)', '!(x ?? true)'):
+        body = _shape_body(cond_a=guard)
+        assert _fold(body) == body
+        assert negate(guard) is None
+    for guard in ('c ? a : b != 0', 'x ?? y == 0'):
+        body = _shape_body(cond_b=guard)
+        assert _fold(body) == body
+        assert negate(guard) is None
+
+
+def test_tight_guards_still_fold_without_adding_parentheses():
+    for guard, expected in (
+            ('!(x?.Flag)', 'if (x?.Flag || gB == 0)'),
+            ('!(a && b)', 'if (a && b || gB == 0)'),
+            ('!((c ? a : b))', 'if ((c ? a : b) || gB == 0)')):
+        assert _fold(_shape_body(cond_a=guard))[0] == expected
+
+
+def test_loose_guard_soundness_counterexample_is_not_folded():
+    """c=true, a=false, gB=0 used to flip the answer (r18-t88 F1).
+
+    Original: `if (!(c ? a : b)) { if (gB != 0) return true; } return false;`
+    enters the outer arm, fails the inner one, so it returns false. The naive
+    head `c ? a : b || gB == 0` parses as `c ? a : (b || gB == 0)`, so the same
+    assignment skips the guard and returns true. The shipped rule declines.
+    """
+    c, a, b, gB = True, False, False, 0
+    enters_outer = not (a if c else b)
+    enters_inner = gB != 0
+    assert enters_outer and not enters_inner       # original -> return false
+    naive_folded_condition = a if c else (b or gB == 0)
+    assert naive_folded_condition is False         # folded -> return true
+    body = _shape_body(cond_a='!(c ? a : b)')
+    assert _fold(body) == body                     # decline preserves answer
+
+    ts = pytest.importorskip('tree_sitter')
+    tsc = pytest.importorskip('tree_sitter_c_sharp')
+    parser = ts.Parser(ts.Language(tsc.language()))
+    tree = parser.parse(
+        b'class C{bool F(){if (c ? a : b || gB == 0) return false; return true;}}')
+    stack, cond = [tree.root_node], None
+    while stack:
+        node = stack.pop()
+        if node.type == 'if_statement':
+            cond = node.child_by_field_name('condition')
+            break
+        stack.extend(node.children)
+    assert cond is not None and cond.type == 'conditional_expression'
+    assert cond.child_by_field_name('alternative').type == 'binary_expression'
+
+
+def test_declines_impure_shift_assignment_guards():
+    for guard in ('(gC <<= 1) != 0', '(gC >>= 1) != 0',
+                  '!(gC <<= 1)', '!(gC >>= 1)'):
+        body = (_shape_body(cond_a=guard) if guard.startswith('!(')
+                else _shape_body(cond_b=guard))
+        assert _fold(body) == body
+    # Pure shifts/comparisons are still invertible; the decline is narrow.
+    assert _fold(_shape_body(cond_b='(gC << 1) != 0'))[0] == \
+        'if (gA || (gC << 1) == 0)'

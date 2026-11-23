@@ -4956,20 +4956,67 @@ class _HighLevelMixin:
     _OR_FOLD_HEAD_RX = re.compile(r'^(\s*)if \((.*)\)\s*$')
     _OR_FOLD_RET_RX = re.compile(r'^return\s+[^;]+;$')
     _OR_FOLD_CALL_RX = re.compile(r'\b[A-Za-z_]\w*\s*\(')
-    _OR_FOLD_MUTATE_RX = re.compile(r'[^=!<>]=(?!=)|\+\+|--')
+    # A shift-assignment also ends in '=', but its '=' is preceded by '<'/'>',
+    # which the comparison-excluding class below skips. Decline those
+    # explicitly (r18-t88 F2); '==', '!=', '<=', '>=' stay pure comparisons.
+    _OR_FOLD_MUTATE_RX = re.compile(r'<<=|>>=|[^=!<>]=(?!=)|\+\+|--')
+
+    @staticmethod
+    def _or_fold_loose_binding(text):
+        """True when `text` has a top-level operator looser than `||`.
+
+        The fold emits `negA || negB` without parentheses, so a top-level `??`
+        or conditional `?` in either inverted guard would capture the second
+        term (`c ? a : b || negB` parses as `c ? a : (b || negB)`), silently
+        dropping the second guard (r18-t88 F1). Nesting, null-conditionals
+        (`?.`, `?[`), strings and character literals are not loose operators.
+        """
+        depth = 0
+        i = 0
+        n = len(text)
+        while i < n:
+            ch = text[i]
+            if ch in '([{':
+                depth += 1
+            elif ch in ')]}':
+                depth = max(0, depth - 1)
+            elif ch in ('"', "'"):
+                quote = ch
+                i += 1
+                while i < n:
+                    if text[i] == '\\':
+                        i += 2
+                        continue
+                    if text[i] == quote:
+                        break
+                    i += 1
+            elif depth == 0 and ch == '?':
+                nxt = text[i + 1] if i + 1 < n else ''
+                if nxt != '.' and nxt != '[':   # not ?. / ?[
+                    return True
+            i += 1
+        return False
 
     @staticmethod
     def _or_fold_negate(cond):
-        """The three polarity-invertible guard spellings of the proven family."""
+        """The three polarity-invertible guard spellings of the proven family.
+
+        A guard whose top level binds looser than `||` is declined rather than
+        spelled without parentheses; no proven witness needs those parentheses.
+        """
+        loose = _HighLevelMixin._or_fold_loose_binding
         m = re.fullmatch(r'!\((.*)\)', cond)
         if m is not None:
-            return m.group(1)
+            inner = m.group(1)
+            return None if loose(inner) else inner
         m = re.fullmatch(r'(.*?)\s*!=\s*0', cond)
         if m is not None:
-            return m.group(1) + ' == 0'
+            lhs = m.group(1)
+            return None if loose(lhs) else lhs + ' == 0'
         m = re.fullmatch(r'(.*?)\s*==\s*0', cond)
         if m is not None:
-            return m.group(1) + ' != 0'
+            lhs = m.group(1)
+            return None if loose(lhs) else lhs + ' != 0'
         return None
 
     def _nested_guard_or_fold(self, lines):
