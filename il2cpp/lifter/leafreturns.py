@@ -396,3 +396,121 @@ def recover_forwarding_struct_return(lift, text, return_ty):
         return 'new ' + il.type_name(rty) + '(' + text + ')'
     except (AttributeError, IndexError, KeyError, TypeError, ValueError, OverflowError, StopIteration):
         return None
+
+
+def recover_zero_field_return(lift, text, return_ty, rv=None):
+    """Name a native zero returned from an empty-struct stub as `new R()`.
+
+    r19's three recoveries all require exactly ONE instance field; this one
+    is deliberately orthogonal: it fires on a ZERO-field, zero-instance-ctor
+    value type returned by a two-instruction `xor al,al; ret` (or
+    `xor eax,eax; ret`) stub.  Six decline-by-default gates, all decided from
+    THIS MethodDef's own metadata and its own decoded native extent:
+
+      1. the method's own return signature is a closed, non-enum value-type
+         TypeDef (never a primitive, generic instantiation, array, pointer,
+         byref or open type);
+      2. that TypeDef declares exactly zero instance fields and zero instance
+         .ctors (static fields / .cctor are ignored);
+      3. the decoded extent of this MethodDef is exactly two instructions,
+         `xor al,al` / `xor eax,eax` then `ret` -- byte-for-byte identical to
+         the raw binary bytes, no call, memory operand, prefix, extra insn,
+         second exit or EH boundary;
+      4. the method declares no parameters and has no hidden sret buffer;
+      5. the returned expression IS the tracked literal zero that instruction
+         wrote into RAX (object identity in the register file, not the printed
+         text), and the body has exactly one return;
+      6. R's name is closed and spellable, so `new R()` is legal C#.
+
+    No VA, source text, sample constant, majority, candidate order or owner
+    identity is consulted.  Every decline path leaves today's spelling intact.
+    """
+    if not HAVE_ICED or text != '0':
+        return None
+    try:
+        il = lift.il
+        m = getattr(lift, '_current_method', None)
+        if m is None or not 0 <= m.return_type < len(il.types):
+            return None
+        # gate 1 -- this method's own return signature, structurally closed.
+        rty = il.types[m.return_type]
+        if il._type_enum(rty) != 0x11 or rty[1] & (1 << 29) \
+                or not isinstance(return_ty, tuple) or len(return_ty) != 2 \
+                or il._closed_type_key(rty) is None \
+                or il._closed_type_key(rty) != il._closed_type_key(return_ty) \
+                or not 0 <= rty[0] < len(il.meta.typedefs) \
+                or m.generic_container != -1:
+            return None
+        td = il.meta.typedefs[rty[0]]
+        if not td.is_valuetype or td.is_enum or il.returns_sret(rty) \
+                or not _closed_owner(il, rty[0]):
+            return None
+        # gate 2 -- no instance fields and no instance ctors (statics ignored).
+        fields = []
+        for fi in il.meta.type_fields(td):
+            if not 0 <= fi < len(il.meta.fields):
+                return None
+            f = il.meta.fields[fi]
+            if not field_attrs(il, f) & (FA_STATIC | FA_LITERAL):
+                fields.append(f)
+        if fields:
+            return None
+        ctors = []
+        for cmi in il.meta.type_methods(td):
+            if not 0 <= cmi < len(il.meta.methods):
+                return None
+            cm = il.meta.methods[cmi]
+            if cm.name == '.ctor' and not cm.is_static:
+                ctors.append(cm)
+        if ctors:
+            return None
+        # gate 4 -- no declared params and no hidden sret (sret gated above).
+        if m.param_count != 0 or il.meta.method_params(m):
+            return None
+        # gate 6 -- a closed, spellable C# type name.
+        name = il.type_name(rty)
+        if not name or any(c in name for c in '<>?*&[]'):
+            return None
+        # gate 3 -- the exact two-instruction decoded extent of THIS MethodDef.
+        block = getattr(getattr(lift, 'out', None), 'block', None)
+        if block is None or len(getattr(lift, '_blocks', ())) != 1 \
+                or len(block.insns) != 2 or block.bid != 0 or block.preds:
+            return None
+        zero, ret = block.insns
+        if zero.ip != m.addr or zero.next_ip != ret.ip or ret.ip != lift._cur_ip:
+            return None
+        if zero.mnemonic != Mnemonic.XOR or zero.op_count != 2 \
+                or zero.op0_kind != OpKind.REGISTER or zero.op1_kind != OpKind.REGISTER \
+                or zero.op0_register != zero.op1_register \
+                or zero.op0_register not in (IReg.AL, IReg.EAX) \
+                or zero.segment_prefix != IReg.NONE \
+                or zero.has_rep_prefix or zero.has_repne_prefix:
+            return None
+        if ret.mnemonic != Mnemonic.RET or ret.op_count != 0 or ret.len != 1 \
+                or ret.segment_prefix != IReg.NONE \
+                or ret.has_rep_prefix or ret.has_repne_prefix:
+            return None
+        offset = il.bin.va2off(m.addr)
+        if offset is None or not 0 <= offset < len(il.bin.d):
+            return None
+        native = Decoder(64, il.bin.d[offset:offset + 16], ip=m.addr)
+        decoded = (next(native), next(native))
+        if any(a != b for a, b in zip(block.insns, decoded)):
+            return None
+        eh = getattr(il, 'eh_regions', None)
+        if eh is not None and eh(m.addr):
+            return None
+        # gate 5 -- provenance: RAX still holds the ONE Expr the xor wrote;
+        # a same-spelling copy, a different return register or a second exit
+        # declines.  The single two-instruction block is the proof that this
+        # zero came from that xor and nowhere else.
+        if getattr(lift, '_return_reg', 'RAX') != 'RAX':
+            return None
+        value = rv if rv is not None else dict.get(lift.regs, 'RAX')
+        if value is None or value is not dict.get(lift.regs, 'RAX') \
+                or getattr(value, '_unk', False) or getattr(value, '_no_bind', False) \
+                or value.text != text or value.text != '0' or value.kind != 'int':
+            return None
+        return 'new ' + name + '()'
+    except (AttributeError, IndexError, KeyError, TypeError, ValueError, OverflowError, StopIteration):
+        return None

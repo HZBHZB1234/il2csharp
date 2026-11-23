@@ -8,7 +8,7 @@ from il2cpp.x64 import ARG_REGS, GPRS, flag_cond, narrow_unsigned_cmp
 from il2cpp.dec.stackframe import prove_block_entry_rsp
 from il2cpp.lifter.leafreturns import (
     recover_leaf_struct_return, recover_leaf_struct_zero_return,
-    recover_forwarding_struct_return,
+    recover_forwarding_struct_return, recover_zero_field_return,
 )
 
 # Inline `re.<fn>("literal", ...)` calls hoisted to compiled patterns:
@@ -167,7 +167,7 @@ class _AnalyzeMixin:
                         rty = L.il.types[rti] if 0 <= rti < len(L.il.types) else None
                         if rty is not None and _BARE_TOKEN_RX.match(rv.text):
                             L._type_hints.setdefault(rv.text, rty)
-                        ret_text = self._return_literal_text(L, rv.text, rty)
+                        ret_text = self._return_literal_text(L, rv.text, rty, rv)
                         if ret_text == '&__ret':
                             # the echoed hidden buffer: return the value
                             b.ret = '__ret'
@@ -1715,7 +1715,7 @@ class _AnalyzeMixin:
         except Exception:
             return True
 
-    def _return_literal_text(self, L, text, rty):
+    def _return_literal_text(self, L, text, rty, rv=None):
         """Name a literal returned through the method's own return type.
 
         `return 1;` from a `UniTaskStatus` getter is `Succeeded`, and from a
@@ -1723,7 +1723,8 @@ class _AnalyzeMixin:
         (`_fimm`) and argument path (fix 85): unnamed [Flags] combinations
         keep their literal. A separate exact native leaf/copy-ctor proof may
         restore a missing small-struct wrapper. An independent native zero
-        leaf proof names default(T); every other shape keeps its spelling.
+        leaf proof names default(T); the orthogonal zero-field proof names
+        an empty struct as new R(); every other shape keeps its spelling.
         """
         forward = recover_forwarding_struct_return(L, text, rty)
         if forward is not None:
@@ -1734,6 +1735,9 @@ class _AnalyzeMixin:
         wrapped = recover_leaf_struct_return(L, text, rty)
         if wrapped is not None:
             return wrapped
+        empty = recover_zero_field_return(L, text, rty, rv)
+        if empty is not None:
+            return empty
         if rty is None or not isinstance(rty, tuple) \
                 or not _RX_3.fullmatch(text):
             return text
