@@ -7054,7 +7054,7 @@ class _HighLevelMixin:
 
         (r16-t1) The narrow family: `T0 tok = new T(...);` where `T` resolves to
         exactly one metadata TypeDef that is a concrete reference type, `tok`
-        has a single dominating write (the declaration), no by-ref / address
+        has exactly one write to the temp (its declaration), no by-ref / address
         escape of the temp itself, every other use is a member access or
         `return tok;`, and every accessed member is declared on `T` or one of
         its ancestors. Repointing the declaration to `T` then lets each member
