@@ -840,6 +840,202 @@ class _CallsMixin:
             return None
         return exc
 
+    # r18-t2: the unregistered IL2CPP raise helper.  Unity compiles
+    # `il2cpp_codegen_raise_exception(exc, method)` into a small noreturn
+    # forwarder that clears two exception fields, then hands the SAME two
+    # arguments to a private Runtime::Raise sink and traps.  It has no
+    # MethodDef and no export, so the only honest way to name it is a proof
+    # over its bounded native bytes plus a per-call argument proof.  Nothing
+    # here is keyed by address or by a source/method name.
+    _RAISE_SAVED_REGS = frozenset(('RBX', 'RDI', 'RSI', 'R12', 'R13',
+                                   'R14', 'R15'))
+
+    def _system_exception_td(self):
+        """The unique System.Exception TypeDef, or None (per Lifter)."""
+        if '_system_exception_td_index' in self.__dict__:
+            return self._system_exception_td_index
+        hits = [i for i, td in enumerate(getattr(self.meta, 'typedefs', ()) or ())
+                if (getattr(td, 'namespace', '') or '') == 'System'
+                and getattr(td, 'name', '') == 'Exception'
+                and not getattr(td, 'is_valuetype', False)]
+        self._system_exception_td_index = hits[0] if len(hits) == 1 else None
+        return self._system_exception_td_index
+
+    def _stamp_exception_allocation(self, e, ty):
+        """Mark an exact `new T()` Expr when metadata proves T : Exception.
+
+        The stamp rides on the exact allocation Expr (like `_alloc`), through
+        ctor completion, copies and temp binding.  A type with no unique
+        System.Exception ancestor, an open/generic shape, or an unreadable
+        chain is left unmarked: the raise site then keeps its `sub_`.
+        """
+        if e is None or ty is None:
+            return e
+        ex = self._system_exception_td()
+        if ex is None:
+            return e
+        try:
+            if (ty[1] >> 29) & 1:
+                return e
+            td = self._td_of(ty) if hasattr(self, '_td_of') else None
+            if td is None or not 0 <= td < len(self.meta.typedefs):
+                return e
+            if getattr(self.meta.typedefs[td], 'is_valuetype', False):
+                return e
+            if ex in self.il.base_chain_tds(td):
+                e._exc_alloc = td
+        except Exception:
+            pass
+        return e
+
+    def _is_clr_raise_helper(self, target):
+        """True only for the bounded, structurally-proved raise forwarder.
+
+        Decline-by-default: unregistered native code, a bounded function
+        extent, exactly three CALLs, two field clears on offsets of the saved
+        first argument, both original arguments re-loaded for the last CALL,
+        and an INT3/UD2 trap after it.  The last CALL's target must itself be
+        unregistered native code that traps.  No address, member name, or
+        source text takes part in the decision.
+        """
+        cache = self.__dict__.setdefault('_clr_raise_proof', {})
+        if target in cache:
+            return cache[target]
+        cache[target] = False
+        b = getattr(self, 'bin', None)
+        il = getattr(self, 'il', None)
+        if not HAVE_ICED or b is None or il is None or not target \
+                or not b.is_exec_va(target):
+            return False
+        if (il.addr_candidates.get(target) or target in (b.exports or {})):
+            return False
+        try:
+            start, finish = il.function_extent(target)
+        except Exception:
+            return False
+        if start != target or finish is None \
+                or not 0x20 <= finish - target <= 0x100:
+            return False
+        code = b.read(target, finish - target)
+        if not code:
+            return False
+        try:
+            dec = Decoder(64, code, DecoderOptions.NONE)
+            dec.ip = target
+            insns = list(dec)
+        except Exception:
+            return False
+        if len(insns) < 8 or insns[-1].mnemonic not in (Mnemonic.INT3,
+                                                        Mnemonic.UD2):
+            return False
+        calls = [(n, i) for n, i in enumerate(insns)
+                 if i.mnemonic == Mnemonic.CALL
+                 and i.op0_kind == OpKind.NEAR_BRANCH64]
+        if len(calls) != 3:
+            return False
+        (i0, c0), (i1, c1), (i2, c2) = calls
+        clear_va = c0.near_branch_target
+        sink = c2.near_branch_target
+        if clear_va != c1.near_branch_target or sink == clear_va:
+            return False
+        if il.addr_candidates.get(sink) or sink in (b.exports or {}):
+            return False
+        # the two saves of the caller's arguments, before any call
+        saved_exc = saved_owner = None
+        for i in insns[:i0]:
+            if i.mnemonic == Mnemonic.MOV and i.op0_kind == OpKind.REGISTER \
+                    and i.op1_kind == OpKind.REGISTER:
+                dst = reg_name(i.op0_register)
+                src = reg_name(i.op1_register)
+                if dst in self._RAISE_SAVED_REGS:
+                    if src == 'RCX':
+                        saved_exc = dst
+                    elif src == 'RDX':
+                        saved_owner = dst
+        if saved_exc is None or saved_owner is None \
+                or saved_exc == saved_owner:
+            return False
+        def _imm(i):
+            k = i.op1_kind
+            if k in (OpKind.IMMEDIATE8, OpKind.IMMEDIATE8TO16,
+                     OpKind.IMMEDIATE8TO32, OpKind.IMMEDIATE8TO64):
+                return i.immediate8
+            if k == OpKind.IMMEDIATE16:
+                return i.immediate16
+            if k in (OpKind.IMMEDIATE32, OpKind.IMMEDIATE32TO64):
+                return i.immediate32
+            if k == OpKind.IMMEDIATE64:
+                return i.immediate64
+            return None
+
+        offsets = []
+        for ci in (i0, i1):
+            field = None
+            for i in insns[max(0, ci - 4):ci]:
+                imm = _imm(i)
+                if i.mnemonic == Mnemonic.ADD and i.op0_kind == OpKind.REGISTER \
+                        and reg_name(i.op0_register) == 'RCX' \
+                        and imm is not None and 0 < imm < 0x100:
+                    field = imm
+                elif i.mnemonic == Mnemonic.LEA \
+                        and i.op0_kind == OpKind.REGISTER \
+                        and reg_name(i.op0_register) == 'RCX' \
+                        and i.op1_kind == OpKind.MEMORY \
+                        and reg_name(i.memory_base) == saved_exc \
+                        and 0 < i.memory_displacement < 0x100:
+                    field = i.memory_displacement
+            if field is None:
+                return False
+            offsets.append(field)
+        if offsets[0] == offsets[1]:
+            return False
+        # the final CALL must receive the two saved arguments untouched
+        rdx_ok = rcx_ok = False
+        for i in insns[i1 + 1:i2]:
+            if i.mnemonic == Mnemonic.MOV and i.op0_kind == OpKind.REGISTER \
+                    and i.op1_kind == OpKind.REGISTER:
+                dst, src = reg_name(i.op0_register), reg_name(i.op1_register)
+                if dst == 'RDX' and src == saved_owner:
+                    rdx_ok = True
+                elif dst == 'RCX' and src == saved_exc:
+                    rcx_ok = True
+                elif dst in ('RCX', 'RDX'):
+                    return False
+        if not (rdx_ok and rcx_ok):
+            return False
+        # the sink is a private noreturn trap routine, not a managed method
+        try:
+            sc, sf = il.function_extent(sink)
+            scode = b.read(sink, min(sf - sc, 0x80) if sf and sf > sc else 0x40)
+            sdec = Decoder(64, scode, DecoderOptions.NONE)
+            sdec.ip = sink
+            s_ins = list(sdec)
+            if not any(x.mnemonic in (Mnemonic.INT3, Mnemonic.UD2)
+                       for x in s_ins):
+                return False
+        except Exception:
+            return False
+        cache[target] = True
+        return True
+
+    def _clr_raise_arg(self, e):
+        """The metadata-proven exception expression of a raise call, else None."""
+        if e is None or getattr(e, '_unk', False) or e.kind != 'obj' \
+                or not e.text or e.text.strip() in ('?', '_'):
+            return None
+        td = getattr(e, '_exc_alloc', None)
+        if not isinstance(td, int):
+            return None
+        ex = self._system_exception_td()
+        if ex is None:
+            return None
+        try:
+            if ex not in self.il.base_chain_tds(td):
+                return None
+        except Exception:
+            return None
+        return e.text
+
     def _system_type_ty(self):
         """Type tuple for System.Type, cached; None when unresolvable.
 
@@ -4160,6 +4356,20 @@ task record (t61) for the measurement.
                 self._fresh_unknowns()
                 return
 
+        if target is not None and self._is_clr_raise_helper(target):
+            # r18-t2: the helper is proved from its own bounded bytes and the
+            # first argument is proved to be a metadata-derived Exception
+            # allocation; the second (MethodBase for the stack trace) is
+            # native plumbing, so the honest source operation is the throw.
+            # Anything else keeps the unverified `sub_X(...)` spelling.
+            exc_text = self._clr_raise_arg(self.regs.get('RCX'))
+            if exc_text is not None:
+                self.emit(ins.ip, 'throw %s;' % exc_text, asm)
+                for r in VOLATILE:
+                    self.regs.pop(r, None)
+                self._fresh_unknowns()
+                return
+
         if target is not None and target == self.rt_init_meta:
             # slot init: side effect only
             if self.asm_comments and asm:
@@ -5045,6 +5255,7 @@ task record (t61) for the measurement.
             tn = self.il.type_name(recv.ty)
             allocation = Expr('new %s()' % tn, recv.ty, 'obj')
             allocation._alloc = allocation.text
+            self._stamp_exception_allocation(allocation, recv.ty)
             self.regs['RAX'] = allocation
             if self.asm_comments and asm:
                 self.emit(ins.ip, '', asm)
@@ -5605,6 +5816,15 @@ task record (t61) for the measurement.
             if m0:
                 allocation = Expr('new %s()' % m0.group(1), None, 'obj')
                 allocation._alloc = allocation.text
+                # r18-t2: the `typeof(...)` argument Expr carries the exact
+                # Il2CppType (and therefore the typedef) that was loaded at
+                # this instruction. Prove the derived-Exception ancestor from
+                # that metadata, never from the printed type name; an absent
+                # or ambiguous chain leaves the allocation unstamped.
+                a0 = arg_exprs[0] if arg_exprs and arg_exprs[0] is not None \
+                    else None
+                if a0 is not None and a0.text == args[0]:
+                    self._stamp_exception_allocation(allocation, a0.ty)
                 self.regs['RAX'] = allocation
                 if self.asm_comments and asm:
                     self.emit(ins.ip, '', asm)

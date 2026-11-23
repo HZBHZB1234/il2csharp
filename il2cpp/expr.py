@@ -42,7 +42,7 @@ class Expr:
                  # allocation Expr. It survives temp binding so the following
                  # .ctor can complete that allocation instead of creating T
                  # for a second time.
-                 '_alloc', '_slice', '_stack_offset', '_bytes', '_parts',
+                 '_alloc', '_exc_alloc', '_slice', '_stack_offset', '_bytes', '_parts',
                  # element-class fold: `_newarr` proves a same-method
                  # newarr (exact runtime klass); `_arr_klass` carries an
                  # array's (type, exactness) on its klass-pointer load.
@@ -111,6 +111,8 @@ class Expr:
         if name == '_no_bind':
             return False
         if name == '_alloc':
+            return None
+        if name == '_exc_alloc':
             return None
         if name == '_newarr':
             return False
