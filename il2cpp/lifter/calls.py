@@ -2317,12 +2317,14 @@ task record (t61) for the measurement.
     def _shared_primitive_equals_target(self, cands, arg_exprs, target):
         """Name a folded primitive `T.Equals(T)` from the call's typed argument.
 
-        Every candidate of the address must be a non-generic instance
-        `Equals` on a primitive value type (bool/i1/u1/i4/u4) whose OWN type
-        row (TypeDef.byval) is that primitive and whose one declared parameter
-        is the same type. A non-primitive owner or a self-mismatched parameter
-        rejects the whole address; no out-of-scope owner may be skipped. RCX
-        must carry a native stack slot (`&s_<hex>`), and RDX an lvalue-shaped
+        Only a candidate whose declared parameter is the argument's primitive
+        type (bool/i1/u1/i4/u4) is considered; other overloads sharing the body
+        are skipped, including a non-primitive owner whose parameter type does
+        not match. A candidate that reaches the owner checks must be a
+        non-generic instance `Equals` whose OWN type row (TypeDef.byval) is
+        that primitive; any such non-primitive or self-mismatched owner rejects
+        the whole address. RCX must carry a native stack slot (`&s_<hex>`),
+        and RDX an lvalue-shaped
         expression -- a bare local/parameter, a dotted field chain or one
         index -- whose il2cpp type was proved by metadata; literal constants
         and computed expressions decline. The callee's own bounded native
