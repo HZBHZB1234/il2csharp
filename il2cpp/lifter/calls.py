@@ -2318,15 +2318,19 @@ task record (t61) for the measurement.
         """Name a folded primitive `T.Equals(T)` from the call's typed argument.
 
         Every candidate of the address must be a non-generic instance
-        `Equals` on a primitive value type with the same declaring type as its
-        one declared parameter (bool/i1/u1 or i4/u4). The call must hand RCX a
-        stack home and RDX an expression whose il2cpp type was proved by
-        metadata (a parameter/field load, never a literal). The callee's own
-        bounded native body must be exactly `cmp [rcx], r/m ; sete al ; ret`
-        with the width of that type: the receiver is therefore a pointer to
-        the same scalar T the argument names. The argument's type picks one
-        owner; no candidate order, source text, sample constant, majority or
-        same-owner VA identity is consulted. Anything else keeps `sub_`.
+        `Equals` on a primitive value type (bool/i1/u1/i4/u4) whose OWN type
+        row (TypeDef.byval) is that primitive and whose one declared parameter
+        is the same type. A non-primitive owner or a self-mismatched parameter
+        rejects the whole address; no out-of-scope owner may be skipped. RCX
+        must carry a native stack slot (`&s_<hex>`), and RDX an lvalue-shaped
+        expression -- a bare local/parameter, a dotted field chain or one
+        index -- whose il2cpp type was proved by metadata; literal constants
+        and computed expressions decline. The callee's own bounded native
+        body must be exactly `cmp [rcx], r/m ; sete al ; ret` with the width
+        of that type, so the slot holds the same scalar T the argument names.
+        The argument's type picks one owner; no candidate order, source text,
+        sample constant, majority or same-owner VA identity is consulted.
+        Anything else keeps `sub_`.
         """
         if not cands or len(cands) < 2 or target is None \
                 or not arg_exprs or len(arg_exprs) < 2:
@@ -2334,9 +2338,12 @@ task record (t61) for the measurement.
         recv, arg = arg_exprs[0], arg_exprs[1]
         if recv is None or recv._unk or recv.kind != 'ptr' \
                 or not (recv.text or '').startswith('&') \
-                or not _REFARG_RX.fullmatch(recv.text[1:]):
+                or not _RX_16.fullmatch(recv.text[1:]):
             return None
-        if arg is None or arg._unk or not arg.ty or len(arg.ty) != 2:
+        if arg is None or arg._unk or not arg.ty or len(arg.ty) != 2 \
+                or not arg.text or not _REFARG_RX.fullmatch(arg.text) \
+                or arg.text in ('true', 'false', 'null') \
+                or _int_lit(arg.text) is not None:
             return None
         data, bits = arg.ty
         if (bits >> 29) & 1:
@@ -2349,7 +2356,7 @@ task record (t61) for the measurement.
             code = self.bin.read(target, 6)
         except Exception:
             return None
-        if not code or code[0] != opcode or code[1:3] != b'\x11\x0f' \
+        if len(code or b'') != 6 or code[0] != opcode or code[1:3] != b'\x11\x0f' \
                 or code[3:5] != b'\x94\xc0' or code[5] != 0xC3:
             return None
         hits = []
@@ -2369,10 +2376,24 @@ task record (t61) for the measurement.
             if len(ps) != 1 or not 0 <= ps[0].type < len(self.il.types):
                 return None
             pt = self.il.types[ps[0].type]
-            if (pt[0], (pt[1] >> 16) & 0xFF, (pt[1] >> 29) & 1) != (data, enum, 0):
+            if pt is None or (pt[0], (pt[1] >> 16) & 0xFF,
+                              (pt[1] >> 29) & 1) != (data, enum, 0):
+                # A different primitive overload of the same shared body is
+                # an ordinary co-candidate: the argument type selects among
+                # them. Only a candidate that claims THIS argument but is not
+                # a primitive T.Equals(T) rejects the address below.
                 continue
+            if not 0 <= m.declaring < len(self.meta.typedefs):
+                return None
             td = self.meta.typedefs[m.declaring]
             if not getattr(td, 'is_valuetype', False) or td.generic_container != -1:
+                return None
+            byval = getattr(td, 'byval', -1)
+            if not 0 <= byval < len(self.il.types):
+                return None
+            oty = self.il.types[byval]
+            if oty is None or (oty[0], (oty[1] >> 16) & 0xFF,
+                               (oty[1] >> 29) & 1) != (data, enum, 0):
                 return None
             hits.append((kind, mi))
         return hits[0] if len(hits) == 1 else None
