@@ -61,6 +61,14 @@ _RX_25 = re.compile(r'^[A-Za-z_][\w.]*(?:\[[^\[\]]*\])+$')
 _RX_26 = re.compile(r'^[A-Za-z_]\w*$')
 _RX_27 = re.compile(r'\+ (0x[0-9a-f]+)\)(?:\[0\])?$')
 
+# r16-t3: the first byte of `cmp [rcx], r/m` in a folded primitive
+# `T.Equals(T)` body. Only the 1-byte and 4-byte scalar encodings are in
+# scope: `38 11 0f 94 c0 c3` (bool/i1/u1) and `39 11 0f 94 c0 c3`
+# (i4/u4). Wider/narrower shapes are left to the honest marker.
+_PRIM_EQUALS_CMP = {0x02: 0x38, 0x04: 0x38, 0x05: 0x38,
+                   0x08: 0x39, 0x09: 0x39}
+
+
 def _fp32_arg_ok(text):
     """True when an argument text is spellable enough to print.
 
@@ -2306,6 +2314,69 @@ task record (t61) for the measurement.
                 hits.append(candidate)
         return hits[0] if len(hits) == 1 else None
 
+    def _shared_primitive_equals_target(self, cands, arg_exprs, target):
+        """Name a folded primitive `T.Equals(T)` from the call's typed argument.
+
+        Every candidate of the address must be a non-generic instance
+        `Equals` on a primitive value type with the same declaring type as its
+        one declared parameter (bool/i1/u1 or i4/u4). The call must hand RCX a
+        stack home and RDX an expression whose il2cpp type was proved by
+        metadata (a parameter/field load, never a literal). The callee's own
+        bounded native body must be exactly `cmp [rcx], r/m ; sete al ; ret`
+        with the width of that type: the receiver is therefore a pointer to
+        the same scalar T the argument names. The argument's type picks one
+        owner; no candidate order, source text, sample constant, majority or
+        same-owner VA identity is consulted. Anything else keeps `sub_`.
+        """
+        if not cands or len(cands) < 2 or target is None \
+                or not arg_exprs or len(arg_exprs) < 2:
+            return None
+        recv, arg = arg_exprs[0], arg_exprs[1]
+        if recv is None or recv._unk or recv.kind != 'ptr' \
+                or not (recv.text or '').startswith('&') \
+                or not _REFARG_RX.fullmatch(recv.text[1:]):
+            return None
+        if arg is None or arg._unk or not arg.ty or len(arg.ty) != 2:
+            return None
+        data, bits = arg.ty
+        if (bits >> 29) & 1:
+            return None
+        enum = (bits >> 16) & 0xFF
+        opcode = _PRIM_EQUALS_CMP.get(enum)
+        if opcode is None:
+            return None
+        try:
+            code = self.bin.read(target, 6)
+        except Exception:
+            return None
+        if not code or code[0] != opcode or code[1:3] != b'\x11\x0f' \
+                or code[3:5] != b'\x94\xc0' or code[5] != 0xC3:
+            return None
+        hits = []
+        for kind, mi in cands:
+            if kind != 'method':
+                return None
+            m = self.meta.methods[mi]
+            if m.is_static or m.name != 'Equals' or m.param_count != 1 \
+                    or m.generic_container != -1:
+                return None
+            if not 0 <= m.return_type < len(self.il.types):
+                return None
+            rt = self.il.types[m.return_type]
+            if rt is None or (rt[1] >> 16) & 0xFF != 0x02:
+                return None
+            ps = self.meta.method_params(m)
+            if len(ps) != 1 or not 0 <= ps[0].type < len(self.il.types):
+                return None
+            pt = self.il.types[ps[0].type]
+            if (pt[0], (pt[1] >> 16) & 0xFF, (pt[1] >> 29) & 1) != (data, enum, 0):
+                continue
+            td = self.meta.typedefs[m.declaring]
+            if not getattr(td, 'is_valuetype', False) or td.generic_container != -1:
+                return None
+            hits.append((kind, mi))
+        return hits[0] if len(hits) == 1 else None
+
     # r11-t2: a shared struct getter's receiver is a TYPED ARRAY address,
     # `(<base> + 0xN)`. The base is a live temp/field expression whose own
     # Expr.ty (or _var_types row) is the SZARRAY; no source text or printed
@@ -4549,6 +4620,9 @@ task record (t61) for the measurement.
                 info = self._shared_object_receiver_target(cands, recv)
                 if info is None:
                     info = self._shared_value_receiver_target(cands, recv)
+                if info is None:
+                    info = self._shared_primitive_equals_target(
+                        cands, arg_exprs, target)
                 if info is None:
                     info = self._shared_static_arg_target(cands, arg_exprs)
                 if info is None:
