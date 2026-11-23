@@ -3,7 +3,8 @@
 A scalar-looking field load is not a value of a different struct type. Nor
 may an object initializer write private/readonly fields or invent constructor
 side effects. Only a native-proved, accessible, single-field copy ctor can
-supply the missing managed wrapper here.
+supply the missing managed wrapper here. A separate, strictly reference-typed
+leaf rule names an RAX zero as `null`; it never touches the struct recoveries.
 """
 from il2cpp.prelude import *  # noqa: F401,F403
 
@@ -30,6 +31,114 @@ def _closed_owner(il, index):
             return False
         index = outer[0]
     return False
+
+
+# CLI element types whose managed value is always a reference.  OBJECT (0x1c)
+# is included as the CLI's reference root; GENERICINST is still gated on its
+# own definition below, so a closed struct instantiation does not sneak in.
+_REF_RETURN_TE = frozenset((0x0e, 0x12, 0x14, 0x15, 0x1c, 0x1d))
+_REF_CLOSED_LEAF_TE = frozenset((0x02, 0x03, 0x04, 0x05, 0x06, 0x07,
+                                 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d,
+                                 0x0e, 0x18, 0x19, 0x1c))
+
+
+def _closed_null_parts(il, ty, seen=None, depth=0):
+    """Structural proof that `ty` can legally receive `null`.
+
+    Byref, pointer, generic-parameter, void, typed-byref and unreadable
+    components decline at ANY nesting depth: an array or generic instantiation
+    is a reference only when its payload is itself closed and nameable.
+    """
+    if not isinstance(ty, tuple) or len(ty) != 2 or depth > 12:
+        return False
+    data, bits = ty
+    te = (bits >> 16) & 0xFF
+    if (bits >> 29) & 1 or te in (0x00, 0x01, 0x0f, 0x10, 0x13, 0x16, 0x1e):
+        return False
+    seen = set() if seen is None else seen
+    marker = (data, bits)
+    if marker in seen:
+        return False
+    seen = seen | {marker}
+    if te in (0x11, 0x12):
+        return 0 <= data < len(il.meta.typedefs)
+    if te in _REF_CLOSED_LEAF_TE:
+        return True
+    reader = getattr(il, 'type_from_ptr', None)
+    if te == 0x1d:                                   # SZARRAY
+        inner = reader(data) if callable(reader) and data else None
+        return inner is not None and _closed_null_parts(il, inner, seen, depth + 1)
+    if te == 0x14:                                   # ARRAY (Il2CppArrayType)
+        off = il.bin.va2off(data)
+        if off is None or off + 8 > len(il.bin.d):
+            return False
+        ep = int.from_bytes(il.bin.d[off:off + 8], 'little')
+        inner = reader(ep) if callable(reader) and ep else None
+        return inner is not None and _closed_null_parts(il, inner, seen, depth + 1)
+    if te == 0x15:                                   # GENERICINST
+        args_fn = getattr(il, '_generic_inst_args', None)
+        args = args_fn(ty) if callable(args_fn) else None
+        if not args:
+            return False
+        synth = getattr(il, '__dict__', {}).get('_synthetic_insts', {}).get(data)
+        if synth is not None:
+            base = synth[0]
+        else:
+            off = il.bin.va2off(data)
+            if off is None or off + 8 > len(il.bin.d):
+                return False
+            bp = int.from_bytes(il.bin.d[off:off + 8], 'little')
+            base = reader(bp) if callable(reader) and bp else None
+        if not _closed_null_parts(il, base, seen, depth + 1):
+            return False
+        return all(_closed_null_parts(il, a, seen, depth + 1) for a in args)
+    return False
+
+
+def _generic_def_owners_closed(il, td):
+    """A closed instantiation may sit in a generic definition, but not under
+    an open generic owner: every ENCLOSING TypeDef must itself be closed."""
+    index, seen = td.declaring, set()
+    while index != -1:
+        if index in seen or not 0 <= index < len(il.types):
+            return False
+        seen.add(index)
+        outer = il.types[index]
+        if il._type_enum(outer) not in (0x11, 0x12) or (outer[1] >> 29) & 1:
+            return False
+        if not 0 <= outer[0] < len(il.meta.typedefs):
+            return False
+        owner = il.meta.typedefs[outer[0]]
+        if owner.generic_container != -1:
+            return False
+        index = owner.declaring
+    return True
+
+
+def _reference_return_type(il, ty):
+    """G1/G4: this type tuple is a closed, readable managed reference."""
+    if not isinstance(ty, tuple) or len(ty) != 2 or (ty[1] >> 29) & 1:
+        return False
+    te = il._type_enum(ty)
+    if te not in _REF_RETURN_TE or il._closed_type_key(ty) is None:
+        return False
+    if not _closed_null_parts(il, ty):
+        return False
+    if te == 0x12:                                   # CLASS (incl. interface)
+        if not 0 <= ty[0] < len(il.meta.typedefs):
+            return False
+        td = il.meta.typedefs[ty[0]]
+        return not td.is_valuetype and not td.is_enum and _closed_owner(il, ty[0])
+    if te == 0x15:                                   # GENERICINST
+        td_of = getattr(il, 'td_of_ty', None)
+        tdi = td_of(ty) if callable(td_of) else None
+        if tdi is None or not 0 <= tdi < len(il.meta.typedefs):
+            return False
+        td = il.meta.typedefs[tdi]
+        if td.is_valuetype or td.is_enum:
+            return False
+        return _generic_def_owners_closed(il, td)
+    return True
 
 
 def _methods(il, td):
@@ -512,5 +621,97 @@ def recover_zero_field_return(lift, text, return_ty, rv=None):
                 or value.text != text or value.text != '0' or value.kind != 'int':
             return None
         return 'new ' + name + '()'
+    except (AttributeError, IndexError, KeyError, TypeError, ValueError, OverflowError, StopIteration):
+        return None
+
+
+def recover_reference_zero_return(lift, text, return_ty, rv=None):
+    """Name an exact native RAX zero from a reference-return leaf as `null`.
+
+    Four decline-by-default gates, all decided from THIS MethodDef's own
+    metadata and its own decoded native extent:
+
+      1. its own return signature is a closed, readable reference type --
+         CLASS/STRING/SZARRAY/ARRAY/OBJECT or a GENERICINST of a reference
+         definition; primitives, structs, enums, byref, pointer, generic
+         parameters and unreadable rows all decline;
+      2. the decoded extent of this MethodDef is exactly two instructions,
+         `xor al,al` / `xor ax,ax` / `xor eax,eax` then `ret` -- byte-for-byte
+         identical to the raw binary bytes, with no call, memory operand,
+         prefix, extra instruction, second exit or EH boundary;
+      3. the returned expression IS the literal zero that instruction wrote
+         into RAX (object identity in the register file, not the printed
+         text), and the body has exactly one return;
+      4. the return tuple is closed and legal as a `null` expression -- no
+         byref, pointer, open generic or unreadable nested component.
+
+    No VA, source text, sample constant, majority, candidate order or owner
+    identity is consulted. This is disjoint from the struct recoveries above:
+    they reject every reference return at their first gate. Every decline path
+    leaves today's spelling intact.
+    """
+    if not HAVE_ICED or text != '0':
+        return None
+    try:
+        il = lift.il
+        m = getattr(lift, '_current_method', None)
+        if m is None or not 0 <= m.return_type < len(il.types):
+            return None
+        # gates 1 and 4 -- THIS method's own signature, structurally closed.
+        rty = il.types[m.return_type]
+        if not _reference_return_type(il, rty):
+            return None
+        if not isinstance(return_ty, tuple) or len(return_ty) != 2 \
+                or il._closed_type_key(return_ty) is None \
+                or il._closed_type_key(return_ty) != il._closed_type_key(rty) \
+                or not _closed_null_parts(il, return_ty):
+            return None
+        # gate 2 -- one exact two-instruction decoded extent, no second exit.
+        blocks = getattr(lift, '_blocks', None)
+        if blocks is None or len(blocks) != 1:
+            return None
+        block = getattr(getattr(lift, 'out', None), 'block', None)
+        if block is None or block is not blocks[0] \
+                or len(block.insns) != 2 or block.bid != 0 or block.preds:
+            return None
+        n_returns = sum(1 for b in blocks for ins in b.insns
+                        if getattr(ins, 'flow_control', None) == FlowControl.RETURN)
+        if n_returns != 1:
+            return None
+        zero, ret = block.insns
+        if zero.ip != m.addr or zero.next_ip != ret.ip or ret.ip != lift._cur_ip:
+            return None
+        if zero.mnemonic != Mnemonic.XOR or zero.op_count != 2 \
+                or zero.op0_kind != OpKind.REGISTER or zero.op1_kind != OpKind.REGISTER \
+                or zero.op0_register != zero.op1_register \
+                or zero.op0_register not in (IReg.AL, IReg.AX, IReg.EAX) \
+                or zero.segment_prefix != IReg.NONE \
+                or zero.has_rep_prefix or zero.has_repne_prefix:
+            return None
+        if ret.mnemonic != Mnemonic.RET or ret.op_count != 0 or ret.len != 1 \
+                or ret.segment_prefix != IReg.NONE \
+                or ret.has_rep_prefix or ret.has_repne_prefix:
+            return None
+        offset = il.bin.va2off(m.addr)
+        if offset is None or not 0 <= offset < len(il.bin.d):
+            return None
+        native = Decoder(64, il.bin.d[offset:offset + 16], ip=m.addr)
+        decoded = (next(native), next(native))
+        if any(a != b for a, b in zip(block.insns, decoded)):
+            return None
+        eh = getattr(il, 'eh_regions', None)
+        if eh is not None and eh(m.addr):
+            return None
+        # gate 3 -- provenance: RAX still holds the Expr the xor wrote.  A
+        # same-spelling copy, a different return register, an unknown seed or
+        # any other return path declines.
+        if getattr(lift, '_return_reg', 'RAX') != 'RAX':
+            return None
+        value = rv if rv is not None else dict.get(lift.regs, 'RAX')
+        if value is None or value is not dict.get(lift.regs, 'RAX') \
+                or getattr(value, '_unk', False) or getattr(value, '_no_bind', False) \
+                or value.text != text or value.text != '0' or value.kind != 'int':
+            return None
+        return 'null'
     except (AttributeError, IndexError, KeyError, TypeError, ValueError, OverflowError, StopIteration):
         return None

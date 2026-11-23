@@ -9,6 +9,7 @@ from il2cpp.dec.stackframe import prove_block_entry_rsp
 from il2cpp.lifter.leafreturns import (
     recover_leaf_struct_return, recover_leaf_struct_zero_return,
     recover_forwarding_struct_return, recover_zero_field_return,
+    recover_reference_zero_return,
 )
 
 # Inline `re.<fn>("literal", ...)` calls hoisted to compiled patterns:
@@ -1724,7 +1725,9 @@ class _AnalyzeMixin:
         keep their literal. A separate exact native leaf/copy-ctor proof may
         restore a missing small-struct wrapper. An independent native zero
         leaf proof names default(T); the orthogonal zero-field proof names
-        an empty struct as new R(); every other shape keeps its spelling.
+        an empty struct as new R(). Last, a reference-typed native zero leaf
+        names `null`; the struct recoveries reject that signature first, so
+        their pins stay byte-identical. Every other shape keeps its spelling.
         """
         forward = recover_forwarding_struct_return(L, text, rty)
         if forward is not None:
@@ -1738,6 +1741,9 @@ class _AnalyzeMixin:
         empty = recover_zero_field_return(L, text, rty, rv)
         if empty is not None:
             return empty
+        reference_null = recover_reference_zero_return(L, text, rty, rv)
+        if reference_null is not None:
+            return reference_null
         if rty is None or not isinstance(rty, tuple) \
                 or not _RX_3.fullmatch(text):
             return text
