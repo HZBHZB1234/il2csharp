@@ -9,6 +9,9 @@ from il2cpp.prelude import *  # noqa: F401,F403
 
 from il2cpp.csharp import FA_LITERAL, FA_STATIC, field_attrs
 from il2cpp.lifter.abi import is_win64_pe
+from il2cpp.names import safe_ident
+from il2cpp.text import reg_name
+from il2cpp.x64 import _reg_size
 
 
 def _closed_owner(il, index):
@@ -264,5 +267,132 @@ def recover_leaf_struct_zero_return(lift, text, return_ty):
         if any(a != b for a, b in zip(block.insns, decoded)):
             return None
         return 'default(' + il.type_name(return_ty) + ')'
+    except (AttributeError, IndexError, KeyError, TypeError, ValueError, OverflowError, StopIteration):
+        return None
+
+
+def recover_forwarding_struct_return(lift, text, return_ty):
+    """Name `return param;` as `return new R(param);` for an exact leaf stub.
+
+    Six decline-by-default gates, all decided from the CURRENT method's own
+    metadata and its own decoded native extent:
+
+      1. its return type is this method's own closed, non-enum value-type
+         TypeDef (never a primitive, generic instantiation or byref);
+      2. R has exactly one instance field E (statics/literals skipped);
+      3. R has exactly one instance, public, closed, void .ctor whose single
+         parameter is exactly E;
+      4. this method declares exactly one parameter, of type E;
+      5. the decoded extent of this MethodDef is exactly
+         `mov <GPR return>,<GPR arg0>; ret` -- two instructions, register to
+         register, no memory operand, call, prefix, EH pad or second exit;
+      6. the lifted return value IS the tracked entry value of param0 (object
+         identity through the one register move), not a same-spelling copy.
+
+    No VA, source text, sample constant, majority, candidate order or owner
+    identity is consulted. Every decline path leaves today's spelling intact.
+    """
+    if not HAVE_ICED or not text:
+        return None
+    try:
+        il = lift.il
+        m = getattr(lift, '_current_method', None)
+        if m is None or not 0 <= m.return_type < len(il.types):
+            return None
+        # gate 1 -- this method's own return signature, structurally closed.
+        rty = il.types[m.return_type]
+        if il._type_enum(rty) != 0x11 or rty[1] & (1 << 29) \
+                or not isinstance(return_ty, tuple) or len(return_ty) != 2 \
+                or il._closed_type_key(rty) is None \
+                or il._closed_type_key(rty) != il._closed_type_key(return_ty) \
+                or not 0 <= rty[0] < len(il.meta.typedefs):
+            return None
+        td = il.meta.typedefs[rty[0]]
+        if not td.is_valuetype or td.is_enum or il.returns_sret(rty) \
+                or not _closed_owner(il, rty[0]):
+            return None
+        # gate 2 -- one non-static field; its exact closed type is E.
+        fields = [f for f in (il.meta.fields[i] for i in il.meta.type_fields(td))
+                  if not field_attrs(il, f) & (FA_STATIC | FA_LITERAL)]
+        if len(fields) != 1 or not 0 <= fields[0].type < len(il.types):
+            return None
+        ety = il.types[fields[0].type]
+        ekey = il._closed_type_key(ety)
+        if ekey is None or ety[1] & (1 << 29):
+            return None
+        # gate 3 -- exactly one accessible, closed, single-E-parameter ctor.
+        ctors = []
+        for cmi in il.meta.type_methods(td):
+            if not 0 <= cmi < len(il.meta.methods):
+                return None
+            cm = il.meta.methods[cmi]
+            if cm.name != '.ctor':
+                continue
+            if cm.is_static or cm.declaring != rty[0] \
+                    or cm.generic_container != -1 or cm.param_count != 1:
+                return None
+            cps = il.meta.method_params(cm)
+            if len(cps) != 1 or not 0 <= cps[0].type < len(il.types) \
+                    or il._closed_type_key(il.types[cps[0].type]) != ekey:
+                return None
+            if cm.flags & 7 != 6 or cm.flags & 0x1800 != 0x1800 \
+                    or cm.flags & (0x40 | 0x400 | 0x2000 | 0xc000) \
+                    or cm.iflags & 0x1037:
+                return None
+            crt = il.types[cm.return_type] \
+                if 0 <= cm.return_type < len(il.types) else None
+            if crt is None or il._type_enum(crt) != 0x01:
+                return None
+            ctors.append(cm)
+        if len(ctors) != 1:
+            return None
+        # gate 4 -- this method's own declared parameter list is exactly [E].
+        if not m.is_static or m.generic_container != -1 or m.param_count != 1:
+            return None
+        args = il.meta.method_params(m)
+        if len(args) != 1 or not 0 <= args[0].type < len(il.types) \
+                or il._closed_type_key(il.types[args[0].type]) != ekey:
+            return None
+        # gate 5 -- the exact two-instruction decoded extent of THIS MethodDef.
+        block = getattr(getattr(lift, 'out', None), 'block', None)
+        if block is None or len(getattr(lift, '_blocks', ())) != 1 \
+                or len(block.insns) != 2 or block.bid != 0 or block.preds:
+            return None
+        load, ret = block.insns
+        if load.ip != m.addr or load.next_ip != ret.ip or ret.ip != lift._cur_ip:
+            return None
+        if load.mnemonic != Mnemonic.MOV or load.op_count != 2 \
+                or load.op0_kind != OpKind.REGISTER \
+                or load.op1_kind != OpKind.REGISTER \
+                or reg_name(load.op0_register) != 'RAX' \
+                or reg_name(load.op1_register) != 'RCX' \
+                or _reg_size(load.op0_register) not in (4, 8) \
+                or _reg_size(load.op0_register) != _reg_size(load.op1_register) \
+                or load.segment_prefix != IReg.NONE \
+                or load.has_rep_prefix or load.has_repne_prefix:
+            return None
+        if ret.mnemonic != Mnemonic.RET or ret.op_count != 0 or ret.len != 1 \
+                or ret.segment_prefix != IReg.NONE \
+                or ret.has_rep_prefix or ret.has_repne_prefix:
+            return None
+        offset = il.bin.va2off(m.addr)
+        if offset is None or not 0 <= offset < len(il.bin.d):
+            return None
+        native = Decoder(64, il.bin.d[offset:offset + 16], ip=m.addr)
+        decoded = (next(native), next(native))
+        if any(a != b for a, b in zip(block.insns, decoded)):
+            return None
+        # gate 6 -- provenance: RAX and RCX still hold the ONE Expr seeded
+        # for param0 at entry; a same-spelling copy or a later write declines.
+        value = dict.get(lift.regs, 'RAX')
+        source = dict.get(lift.regs, 'RCX')
+        if value is None or source is None or value is not source \
+                or getattr(value, '_unk', False) \
+                or getattr(value, '_no_bind', False) \
+                or not value.text or value.text != text \
+                or value.text != safe_ident(args[0].name) \
+                or il._closed_type_key(value.ty) != ekey:
+            return None
+        return 'new ' + il.type_name(rty) + '(' + text + ')'
     except (AttributeError, IndexError, KeyError, TypeError, ValueError, OverflowError, StopIteration):
         return None

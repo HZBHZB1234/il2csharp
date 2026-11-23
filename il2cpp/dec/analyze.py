@@ -8,6 +8,7 @@ from il2cpp.x64 import ARG_REGS, GPRS, flag_cond, narrow_unsigned_cmp
 from il2cpp.dec.stackframe import prove_block_entry_rsp
 from il2cpp.lifter.leafreturns import (
     recover_leaf_struct_return, recover_leaf_struct_zero_return,
+    recover_forwarding_struct_return,
 )
 
 # Inline `re.<fn>("literal", ...)` calls hoisted to compiled patterns:
@@ -1724,6 +1725,9 @@ class _AnalyzeMixin:
         restore a missing small-struct wrapper. An independent native zero
         leaf proof names default(T); every other shape keeps its spelling.
         """
+        forward = recover_forwarding_struct_return(L, text, rty)
+        if forward is not None:
+            return forward
         zero = recover_leaf_struct_zero_return(L, text, rty)
         if zero is not None:
             return zero
