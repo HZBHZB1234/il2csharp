@@ -10,6 +10,7 @@ from il2cpp.lifter.leafreturns import (
     recover_leaf_struct_return, recover_leaf_struct_zero_return,
     recover_forwarding_struct_return, recover_zero_field_return,
     recover_reference_zero_return, recover_char_zero_return,
+    recover_mov_imm_signed_return,
 )
 
 # Inline `re.<fn>("literal", ...)` calls hoisted to compiled patterns:
@@ -1750,6 +1751,13 @@ class _AnalyzeMixin:
         char_zero = recover_char_zero_return(L, text, rty, rv)
         if char_zero is not None:
             return char_zero
+        # r23: the return-side twin of the store-side `_fimm` signed-width
+        # proof -- a signed narrow integer returned by an exact mov-imm leaf
+        # prints its immediate's two's-complement value. Declines on every
+        # other shape, so all earlier recoveries stay byte-identical.
+        signed_narrow = recover_mov_imm_signed_return(L, text, rty, rv)
+        if signed_narrow is not None:
+            return signed_narrow
         if rty is None or not isinstance(rty, tuple) \
                 or not _RX_3.fullmatch(text):
             return text
