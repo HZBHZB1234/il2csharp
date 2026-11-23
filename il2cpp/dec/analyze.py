@@ -11,6 +11,7 @@ from il2cpp.lifter.leafreturns import (
     recover_forwarding_struct_return, recover_zero_field_return,
     recover_reference_zero_return, recover_char_zero_return,
     recover_mov_imm_signed_return, recover_unnamed_enum_return,
+    recover_nan_payload_return,
 )
 
 # Inline `re.<fn>("literal", ...)` calls hoisted to compiled patterns:
@@ -1751,6 +1752,13 @@ class _AnalyzeMixin:
         char_zero = recover_char_zero_return(L, text, rty, rv)
         if char_zero is not None:
             return char_zero
+        # r25: an all-bits-set R4/R8 return from an exact stack-imm -> XMM0
+        # leaf.  Additive and checked BEFORE r23: r23's bare mov-imm-ret gate
+        # rejects this three-instruction shape, but the order is explicit so a
+        # future widening of r23 cannot silently take over these witnesses.
+        nan_payload = recover_nan_payload_return(L, text, rty, rv)
+        if nan_payload is not None:
+            return nan_payload
         # r23: the return-side twin of the store-side `_fimm` signed-width
         # proof -- a signed narrow integer returned by an exact mov-imm leaf
         # prints its immediate's two's-complement value. Declines on every

@@ -1072,3 +1072,193 @@ def recover_unnamed_enum_return(lift, text, return_ty, rv=None):
         return '(%s)%d' % (name, imm)
     except (AttributeError, IndexError, KeyError, TypeError, ValueError, OverflowError, StopIteration):
         return None
+
+
+# r25: an R4/R8 all-bits-set bit-pattern return.  This is an ADDITIVE family,
+# placed before r23's signed-narrow recovery at the call site even though the
+# two native shapes are disjoint (r23 needs a bare two-instruction mov-imm-ret
+# into AL/AX/EAX; this one needs a three-instruction stack store + XMM0 load).
+# Keeping the order explicit guards against a future widening of r23's shape.
+#
+# The decision below is the executable twin of validation_reports/r25_scout/
+# rule.py.  Its ONLY inputs are this MethodDef's own return metadata, its own
+# decoded three-instruction extent and its own printed return literal:
+#
+#     {ret_te, is_byref, ret_closed, native_shape, imm_bits, body_literal}
+#
+# No VA, owner identity, method name, source text, sample constant, majority,
+# candidate order or owner/fixture identity is consulted.  Every decline path
+# returns None, i.e. today's byte-identical spelling.
+_NAN_F32_TE, _NAN_F64_TE = 0x0C, 0x0D
+_NAN_SHAPE_F32 = 'r4_stack_imm_xmm0_ret'
+_NAN_SHAPE_F64 = 'r8_stack_imm_xmm0_ret'
+_NAN_ALLOWED_KEYS = frozenset(("ret_te", "is_byref", "ret_closed",
+                               "native_shape", "imm_bits", "body_literal"))
+_NAN_IMM_KINDS = (OpKind.IMMEDIATE8, OpKind.IMMEDIATE16, OpKind.IMMEDIATE32,
+                  OpKind.IMMEDIATE64, OpKind.IMMEDIATE32TO64, OpKind.IMMEDIATE8TO64) \
+    if HAVE_ICED else ()
+
+
+def _nan_signed(bits, width):
+    half = 1 << (width - 1)
+    return ((bits + half) & ((1 << width) - 1)) - half
+
+
+def _nan_payload_decision(facts):
+    """Mirror of the scout rule: (fires, corrected return line) or decline."""
+    if set(facts) != _NAN_ALLOWED_KEYS:
+        raise ValueError("rule input dict has forbidden/missing keys")
+    te = facts["ret_te"]
+    g1 = (te in (_NAN_F32_TE, _NAN_F64_TE)
+          and not facts["is_byref"] and facts["ret_closed"])
+    want = (_NAN_SHAPE_F32 if te == _NAN_F32_TE else
+            _NAN_SHAPE_F64 if te == _NAN_F64_TE else None)
+    g2 = facts["native_shape"] == want
+    width = 32 if te == _NAN_F32_TE else 64 if te == _NAN_F64_TE else None
+    imm = facts["imm_bits"]
+    g3 = (width is not None and imm is not None and imm == (1 << width) - 1)
+    # The lifter prints a 32-bit immediate as unsigned (4294967295) and a
+    # 64-bit one as signed (-1).  Require exactly that literal: no text
+    # heuristic, no sample constant and no source spelling.
+    expected = None
+    if width == 32 and imm is not None and 0 <= imm < (1 << 32):
+        expected = imm
+    elif width == 64 and imm is not None and 0 <= imm < (1 << 64):
+        expected = _nan_signed(imm, 64)
+    g4 = expected is not None and facts["body_literal"] == expected
+    if not (g1 and g2 and g3 and g4):
+        return False, None
+    v = _nan_signed(imm, width)
+    literal = str(v) + ('L' if width == 64 else '')
+    conv = 'Int32BitsToSingle' if width == 32 else 'Int64BitsToDouble'
+    return True, 'return System.BitConverter.%s(%s);' % (conv, literal)
+
+
+def recover_nan_payload_return(lift, text, return_ty, rv=None):
+    """Reinterpret an all-ones R4/R8 return as its exact IEEE-754 bits.
+
+    Four gates, all decided from THIS MethodDef's own metadata return type,
+    its own decoded three-instruction native extent and its own lifted body:
+
+      1. the return signature is closed R4/R8, not byref, and agrees with the
+         return tuple handed to the return emitter;
+      2. the decoded extent of THIS MethodDef is exactly
+         `mov dword|qword ptr [rsp+disp], imm ; movss|movsd xmm0,[rsp+disp] ;
+         ret` -- same slot and width, byte-for-byte identical to the raw binary
+         bytes, one block, one exit, no index/segment/REP prefix, no EH pad;
+      3. imm is all-ones at the declared width (2^32-1 or 2^64-1);
+      4. the body is exactly one `return N;` and N is that immediate's
+         width-correct integer spelling.
+
+    Provenance: XMM0 and the stack tile still hold the very `bits` Expr the
+    immediate store wrote, not a same-spelling integer or an unknown seed.
+
+    `float.NaN` / `double.NaN` compile but carry DIFFERENT payload bits and are
+    explicitly rejected.  The only spelling emitted is a fully qualified
+    `System.BitConverter` bit reinterpretation (no `using System;` is assumed),
+    proved bit-exact by Roslyn in the scout report.  Disjoint from r19-r24:
+    those recoveries either need a different return signature or a different
+    native shape.  Every decline path leaves today's spelling byte-identical.
+    """
+    if not HAVE_ICED or not text or not re.fullmatch(r'-?\d+', str(text)):
+        return None
+    try:
+        il = lift.il
+        m = getattr(lift, '_current_method', None)
+        if m is None or not 0 <= m.return_type < len(il.types):
+            return None
+        # gate 1 -- THIS method's own return signature, structurally closed.
+        rty = il.types[m.return_type]
+        if not isinstance(rty, tuple) or len(rty) != 2 \
+                or not isinstance(return_ty, tuple) or len(return_ty) != 2 \
+                or (rty[1] >> 29) & 1 or (return_ty[1] >> 29) & 1 \
+                or m.generic_container != -1:
+            return None
+        te = il._type_enum(rty)
+        if te not in (_NAN_F32_TE, _NAN_F64_TE) \
+                or il._type_enum(return_ty) != te:
+            return None
+        key = il._closed_type_key(rty)
+        if key is None or key != il._closed_type_key(return_ty):
+            return None
+        width = 4 if te == _NAN_F32_TE else 8
+        bits = width * 8
+        # gate 2 -- one exact three-instruction decoded extent, no second exit.
+        blocks = getattr(lift, '_blocks', None)
+        if blocks is None or len(blocks) != 1:
+            return None
+        block = getattr(getattr(lift, 'out', None), 'block', None)
+        if block is None or block is not blocks[0] \
+                or len(block.insns) != 3 or block.bid != 0 or block.preds:
+            return None
+        n_returns = sum(1 for b in blocks for ins in b.insns
+                        if getattr(ins, 'flow_control', None) == FlowControl.RETURN)
+        if n_returns != 1:
+            return None
+        store, load, ret = block.insns
+        if store.ip != m.addr or store.next_ip != load.ip \
+                or load.next_ip != ret.ip or ret.ip != lift._cur_ip:
+            return None
+        if store.mnemonic != Mnemonic.MOV or store.op_count != 2 \
+                or store.op0_kind != OpKind.MEMORY \
+                or store.op1_kind not in _NAN_IMM_KINDS \
+                or store.memory_base != IReg.RSP or store.memory_index != IReg.NONE \
+                or store.segment_prefix != IReg.NONE \
+                or store.has_rep_prefix or store.has_repne_prefix \
+                or MemorySizeExt.size(store.memory_size) != width:
+            return None
+        if load.mnemonic != (Mnemonic.MOVSS if width == 4 else Mnemonic.MOVSD) \
+                or load.op_count != 2 \
+                or load.op0_kind != OpKind.REGISTER or load.op0_register != IReg.XMM0 \
+                or load.op1_kind != OpKind.MEMORY or load.memory_base != IReg.RSP \
+                or load.memory_index != IReg.NONE \
+                or MemorySizeExt.size(load.memory_size) != width \
+                or load.memory_displacement != store.memory_displacement \
+                or load.segment_prefix != IReg.NONE \
+                or load.has_rep_prefix or load.has_repne_prefix:
+            return None
+        if ret.mnemonic != Mnemonic.RET or ret.op_count != 0 or ret.len != 1 \
+                or ret.segment_prefix != IReg.NONE \
+                or ret.has_rep_prefix or ret.has_repne_prefix:
+            return None
+        offset = il.bin.va2off(m.addr)
+        if offset is None or not 0 <= offset < len(il.bin.d):
+            return None
+        span = store.len + load.len + ret.len
+        raw = bytes(il.bin.d[offset:offset + span])
+        fresh = list(Decoder(64, raw, ip=m.addr))
+        if len(fresh) != 3 or any(a != b for a, b in zip(block.insns, fresh)):
+            return None
+        eh = getattr(il, 'eh_regions', None)
+        if eh is not None and eh(m.addr):
+            return None
+        # gate 3 -- all-ones immediate at the declared width.
+        imm = int(store.immediate(1)) & ((1 << bits) - 1)
+        if imm != (1 << bits) - 1:
+            return None
+        # gate 4 -- the printed body literal IS that immediate's spelling.
+        literal = imm if width == 4 else _nan_signed(imm, bits)
+        if int(text) != literal:
+            return None
+        # provenance -- the returned value is the stored bit pattern itself.
+        if getattr(lift, '_return_reg', 'RAX') != 'XMM0':
+            return None
+        value = rv if rv is not None else dict.get(lift.regs, 'XMM0')
+        if value is None or value is not dict.get(lift.regs, 'XMM0') \
+                or getattr(value, '_unk', False) or getattr(value, '_no_bind', False) \
+                or value.text != text or value.kind != 'bits':
+            return None
+        tile = dict.get(lift.regs, '!mem:%d:%d' % (store.memory_displacement, width))
+        if tile is None or getattr(tile, '_unk', False) \
+                or tile.text != text or tile.kind != 'bits':
+            return None
+        shape = _NAN_SHAPE_F32 if width == 4 else _NAN_SHAPE_F64
+        facts = dict(ret_te=te, is_byref=bool((rty[1] >> 29) & 1),
+                     ret_closed=bool(key is not None), native_shape=shape,
+                     imm_bits=imm, body_literal=int(text))
+        fired, corrected = _nan_payload_decision(facts)
+        # `_return_literal_text` returns an EXPRESSION; its caller supplies the
+        # `return ` and `;`.  The scout rule spells the whole C# line.
+        return corrected[7:-1] if fired else None
+    except (AttributeError, IndexError, KeyError, TypeError, ValueError, OverflowError, StopIteration):
+        return None
