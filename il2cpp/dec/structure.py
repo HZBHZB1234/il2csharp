@@ -213,7 +213,9 @@ class _StructureMixin:
         # r16-t2: a method-final bare `return;` is redundant with falling off
         # the end of a void body (native `ret` or tail `jmp` both return
         # there). Runs on the final layout so "no statement follows it" is
-        # literally true; guarded returns and EH/loop/label shapes decline.
+        # literally true: the backward scan skips closing braces, so a final
+        # return nested in a trailing if/else is removed too; a guarded return
+        # with following code, and EH/loop/switch/label shapes, decline.
         rendered = self._drop_terminal_void_return(rendered, m)
         # fix 99: `_render` drops empty pure-cond `if`s (e.g. an emptied
         # class-init guard `if (!(k.initialized != 0)) { }`), orphaning the

@@ -4939,11 +4939,13 @@ class _HighLevelMixin:
         except Exception:
             return None
 
-    # Terminal-return decline shapes. A bare `return;` is only redundant at
-    # the very end of a straight-line void body: an EH clause or a loop can
-    # give the same lexical "last statement" a different exit meaning, and a
-    # rendered label is a jump target whose following statement is load-
-    # bearing. All three are structural facts of the emitted body, never
+    # Terminal-return scope. A bare `return;` is redundant whenever NO
+    # statement follows it in the final rendered body: the backward scan
+    # walks past blank lines and closing braces, so a final return nested in
+    # a trailing `if`/`else` arm is removed too (both arms then end at the
+    # method's closing brace). A guarded return with following code is never
+    # touched; EH clauses, loops/switch and rendered labels (jump targets)
+    # decline as well. All are structural facts of the emitted body, never
     # facts read from the original C# source.
     _TERMINAL_RET_DECLINE_RX = re.compile(
         r'\b(?:catch|finally)\b|\b(?:while|for|foreach|switch)\s*\('
@@ -4964,13 +4966,18 @@ class _HighLevelMixin:
         In both cases the C# method returns at its closing brace with the
         same observable control flow: there is no statement after the final
         return in the FINAL rendered layout, so nothing can fall through to
-        a different exit. Removing that one redundant statement changes the
-        emitted return-token shape (r14 measured 201 unitask `return+1`
-        methods) but no native path, call or value.
+        a different exit. The backward scan skips blank lines and closing
+        braces, so "final" also covers a bare (or inline tail-call) `return;`
+        nested in a trailing `if`/`else` arm: both arms reach the method's
+        closing brace with no statement following the return. A GUARDED
+        return with following code (`if (x) { return; } Do();`) is never
+        touched. Removing the final statement changes only the emitted
+        return-token shape (r14 measured 201 unitask `return+1` methods),
+        never a native path, call or value.
 
         Decline-by-default: non-void callers, a body with an EH clause, a
-        loop/switch, a rendered label (jump target), or a final statement
-        that is not a bare return. Declines keep the line list byte-identical.
+        loop/switch, a rendered label (jump target), or a last statement that
+        is not a bare return. Declines keep the line list byte-identical.
         Never inspects source text, VAs, constants or method names.
         """
         try:
@@ -5118,29 +5125,41 @@ class _HighLevelMixin:
             return lines
 
     def _eq_typedef_map(self):
-        """Printed-type-name -> TypeDef index (short names if unique)."""
+        """Printed-type-name -> TypeDef index (short names if unique).
+
+        All-candidates decline (t63 F2): a printed name that belongs to more
+        than one TypeDef is AMBIGUOUS and is absent from the map, never
+        silently overwritten by the last row. The short-name layer applies
+        the same rule: a short that is produced by two full names, or by a
+        full name that was itself declined, is absent as well.
+        """
         try:
             if '_eq_tdmap' in self.__dict__:
                 return self.__dict__['_eq_tdmap']
             il = self.L.il
-            full = {}
+            seen = {}
+            dup_full = set()
             for td in self.L.meta.typedefs:
                 try:
                     nm = il.type_name((td.index, 0x12 << 16))
                 except Exception:
                     continue
                 if nm and nm != 'object':
-                    full[nm] = td.index
+                    if nm in seen:
+                        dup_full.add(nm)
+                    else:
+                        seen[nm] = td.index
+            full = {nm: ti for nm, ti in seen.items() if nm not in dup_full}
+            bad_short = {nm.split('.')[-1] for nm in dup_full}
+            counts = {}
+            for nm in full:
+                sh = nm.split('.')[-1]
+                counts[sh] = counts.get(sh, 0) + 1
+            bad_short.update(sh for sh, n in counts.items() if n > 1)
             short = {}
-            bad = set()
             for nm, ti in full.items():
                 sh = nm.split('.')[-1]
-                if sh in bad:
-                    continue
-                if sh in short:
-                    del short[sh]
-                    bad.add(sh)
-                else:
+                if sh not in bad_short:
                     short[sh] = ti
             mp = dict(full)
             for sh, ti in short.items():
