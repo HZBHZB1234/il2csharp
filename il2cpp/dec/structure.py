@@ -217,6 +217,11 @@ class _StructureMixin:
         # return nested in a trailing if/else is removed too; a guarded return
         # with following code, and EH/loop/switch/label shapes, decline.
         rendered = self._drop_terminal_void_return(rendered, m)
+        # r18-t1: the shared-native-false-target nested guard becomes one
+        # short-circuit `||` guard on the final layout, where the trailing
+        # `return false;` and the terminal body are literal. Declines on every
+        # other shape (see `_nested_guard_or_fold`), so no other method moves.
+        rendered = self._nested_guard_or_fold(rendered)
         # fix 99: `_render` drops empty pure-cond `if`s (e.g. an emptied
         # class-init guard `if (!(k.initialized != 0)) { }`), orphaning the
         # pure loads they alone read (`System.Type objN = typeof(X)`).

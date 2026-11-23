@@ -4939,6 +4939,120 @@ class _HighLevelMixin:
         except Exception:
             return None
 
+    # r18-t1 B2 structural fold. The machine proof lives in
+    # validation_reports/r17_if_shape/b2_fold.json: two native guard jccs that
+    # branch to ONE return-false block are rendered as a trailing nested guard
+    # with a single `return false;` tail. The structural mirror of that shared
+    # false target is exactly: outer `if(A)` has the inner `if(B)` as its ONLY
+    # statement, the terminal TAIL follows at the outer indent, and BODY ends
+    # in return/throw. Inverting both guards and joining them with `||` renders
+    # the same decision in the native order (A then B), with one fewer `if`.
+    # Every check below is a fact of the emitted line list; no source text, VA,
+    # sample constant, candidate order or majority is consulted.
+    _OR_FOLD_DECLINE_RX = re.compile(
+        r'\b(?:try|catch|finally)\b|\b(?:while|for|foreach|switch)\s*\(|\bdo\b'
+        r'|\belse\b')
+    _OR_FOLD_LABEL_RX = re.compile(r'^\s*L_[0-9a-fA-F]+\s*:', re.M)
+    _OR_FOLD_HEAD_RX = re.compile(r'^(\s*)if \((.*)\)\s*$')
+    _OR_FOLD_RET_RX = re.compile(r'^return\s+[^;]+;$')
+    _OR_FOLD_CALL_RX = re.compile(r'\b[A-Za-z_]\w*\s*\(')
+    _OR_FOLD_MUTATE_RX = re.compile(r'[^=!<>]=(?!=)|\+\+|--')
+
+    @staticmethod
+    def _or_fold_negate(cond):
+        """The three polarity-invertible guard spellings of the proven family."""
+        m = re.fullmatch(r'!\((.*)\)', cond)
+        if m is not None:
+            return m.group(1)
+        m = re.fullmatch(r'(.*?)\s*!=\s*0', cond)
+        if m is not None:
+            return m.group(1) + ' == 0'
+        m = re.fullmatch(r'(.*?)\s*==\s*0', cond)
+        if m is not None:
+            return m.group(1) + ' != 0'
+        return None
+
+    def _nested_guard_or_fold(self, lines):
+        """Fold `if(A){ if(B){ BODY(terminal) } } TAIL(return)` to
+        `if(neg(A) || neg(B)){ TAIL } BODY` -- decline-by-default. (r18-t1)
+
+        Native ground truth (two unitask MoveNext witnesses, r17 evidence):
+        the completed guard and the asyncOperation-null guard both branch to
+        the SAME `xor al,al; ret` block. With no else, with the inner guard the
+        only statement of the outer arm and with a terminal body, both false
+        paths reach the one tail; that is the short-circuit OR the native
+        actually evaluates. The fold is pure control-flow restructuring: no
+        call, store, order or value changes, and A is still tested before B.
+
+        Declines (line list returned byte-identical): any else, EH clause,
+        loop/switch, rendered label, a non-`if` or non-braced first construct,
+        an inner guard that is not the sole statement, a tail that is not a
+        return at the outer indent, a non-final tail, an impure or
+        non-invertible guard, or a body that can fall through.
+        """
+        try:
+            text = '\n'.join(lines)
+            if (self._OR_FOLD_DECLINE_RX.search(text)
+                    or self._OR_FOLD_LABEL_RX.search(text)):
+                return lines
+            i = next((k for k, l in enumerate(lines)
+                      if self._OR_FOLD_HEAD_RX.match(l)), None)
+            if i is None or i + 1 >= len(lines) or lines[i + 1].strip() != '{':
+                return lines
+            ha = self._OR_FOLD_HEAD_RX.match(lines[i])
+            pad, a = ha.group(1), ha.group(2)
+            ao = self._match_brace(lines, i + 1)
+            if ao is None:
+                return lines
+            arm = [k for k in range(i + 2, ao) if lines[k].strip()]
+            if not arm:
+                return lines
+            j = arm[0]
+            hb = self._OR_FOLD_HEAD_RX.match(lines[j])
+            if hb is None or j + 1 >= ao or lines[j + 1].strip() != '{':
+                return lines
+            b = hb.group(2)
+            bo = self._match_brace(lines, j + 1)
+            if bo is None or bo != arm[-1]:
+                return lines          # inner guard is not the only statement
+            nxt = next((k for k in range(ao + 1, len(lines))
+                        if lines[k].strip()), None)
+            if nxt is None:
+                return lines
+            tail = lines[nxt].strip()
+            if not (self._OR_FOLD_RET_RX.fullmatch(tail) or tail == 'return;'):
+                return lines
+            if len(lines[nxt]) - len(lines[nxt].lstrip()) != len(pad):
+                return lines          # tail is not at the outer indent
+            # "final": only blank lines / closing braces may follow the tail.
+            if any(lines[k].strip() not in ('', '}')
+                   for k in range(nxt + 1, len(lines))):
+                return lines
+            # pure + invertible guards
+            if (self._OR_FOLD_CALL_RX.search(a) or self._OR_FOLD_CALL_RX.search(b)
+                    or self._OR_FOLD_MUTATE_RX.search(a + ' ' + b)):
+                return lines
+            na, nb = self._or_fold_negate(a), self._or_fold_negate(b)
+            if na is None or nb is None:
+                return lines
+            body_lines = lines[j + 2:bo]
+            bi = [k for k, l in enumerate(body_lines) if l.strip()]
+            if not bi:
+                return lines
+            last = body_lines[bi[-1]].strip()
+            if not (last.startswith('return ') or last.startswith('throw ')
+                    or last == 'return;'):
+                return lines          # BODY may fall through to TAIL
+            out = list(lines[:i])
+            out += [pad + 'if (%s || %s)' % (na, nb), pad + '{',
+                    pad + '    ' + tail, pad + '}']
+            out += [pad + l[len(pad) + 4:] if l.startswith(pad + '    ')
+                    else pad + l.strip() for l in body_lines]
+            out += lines[nxt + 1:]
+            return out
+        except Exception:
+            return lines
+
     # Terminal-return scope. A bare `return;` is redundant whenever NO
     # statement follows it in the final rendered body: the backward scan
     # walks past blank lines and closing braces, so a final return nested in
