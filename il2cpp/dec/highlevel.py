@@ -7117,7 +7117,9 @@ class _HighLevelMixin:
                         ok = False
                         break
                     members.update(mem.findall(ln))
-                if not ok:
+                if not ok or not members:
+                    # No member access means no cross-owner binding to repair;
+                    # retyping a return-only temp would be pure churn.
                     continue
                 # (d) every accessed member is metadata-declared on T / bases
                 if not all(self._rt_td_has_member(il, ti, name)
