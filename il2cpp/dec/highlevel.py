@@ -31,6 +31,16 @@ _SM_FLOW_RX = re.compile(
     r'\bcase\b|\btry\b|\bcatch\b|\bfinally\b|\breturn\b|\bthrow\b|'
     r'^L_[0-9a-f]+:|\{|\}')
 
+# r16-t1: flow-sensitive receiver retyping from a single metadata-proven
+# allocation. Raw (pre-file-emit) bodies carry metadata's `<>` spellings, so a
+# generated type prints `new Namespace.<Method>d__N(...)`; `_eq_typedef_map`
+# resolves that spelling to exactly one TypeDef. The declaration's own type is
+# captured loosely (no spaces / '=' / '(' in emitted type spellings).
+_RT_DECL_RX = re.compile(
+    r'^(?P<ind>\s*)(?P<ty>[^\s=;]+)\s+(?P<tok>[A-Za-z_@]\w*)\s*=\s*'
+    r'new\s+(?P<nty>[^\s(;]+)\s*\(')
+_RT_MEMBER_RX = re.compile(r'(?<![\w.])%s\s*\.\s*([A-Za-z_@<][\w<>]*)')
+
 # Optional Rust veto kernel (`native/vetokernel`). The whole Python decision
 # below stays reachable: a fresh clone has no crate, IL2CSHARP_NO_NATIVE=1
 # forces the Python path, and the kernel returns -1 for the one branch that
@@ -4929,6 +4939,71 @@ class _HighLevelMixin:
         except Exception:
             return None
 
+    # Terminal-return decline shapes. A bare `return;` is only redundant at
+    # the very end of a straight-line void body: an EH clause or a loop can
+    # give the same lexical "last statement" a different exit meaning, and a
+    # rendered label is a jump target whose following statement is load-
+    # bearing. All three are structural facts of the emitted body, never
+    # facts read from the original C# source.
+    _TERMINAL_RET_DECLINE_RX = re.compile(
+        r'\b(?:catch|finally)\b|\b(?:while|for|foreach|switch)\s*\('
+        r'|\bdo\b')
+    _TERMINAL_RET_LABEL_RX = re.compile(r'^\s*L_[0-9a-fA-F]+\s*:', re.M)
+    _TERMINAL_RET_INLINE_RX = re.compile(r'^(.*\S)\s*;\s*return\s*;\s*$')
+
+    def _drop_terminal_void_return(self, lines, m=None):
+        """Drop a method-final bare `return;` in a void method. (r16-t2)
+
+        Native proof. The final exit of a lifted void body is one of exactly
+        two shapes, both read from the native terminal instruction:
+
+          * an MSVC `ret` is rendered as a final standalone `return;`;
+          * a tail `jmp` outside the method is rendered by ``_emit_tail`` as
+            ``<call>; return;`` -- the callee's `ret` IS the caller's return.
+
+        In both cases the C# method returns at its closing brace with the
+        same observable control flow: there is no statement after the final
+        return in the FINAL rendered layout, so nothing can fall through to
+        a different exit. Removing that one redundant statement changes the
+        emitted return-token shape (r14 measured 201 unitask `return+1`
+        methods) but no native path, call or value.
+
+        Decline-by-default: non-void callers, a body with an EH clause, a
+        loop/switch, a rendered label (jump target), or a final statement
+        that is not a bare return. Declines keep the line list byte-identical.
+        Never inspects source text, VAs, constants or method names.
+        """
+        try:
+            if not self._fence_caller_is_void(m):
+                return lines
+            text = '\n'.join(lines)
+            if (self._TERMINAL_RET_DECLINE_RX.search(text)
+                    or self._TERMINAL_RET_LABEL_RX.search(text)):
+                return lines
+            i = len(lines) - 1
+            while i >= 0 and not lines[i].strip():
+                i -= 1
+            if i < 0 or lines[i].strip() != '}':
+                return lines
+            i -= 1
+            while i >= 0 and lines[i].strip() in ('', '}'):
+                i -= 1
+            if i < 0:
+                return lines
+            s = lines[i]
+            t = s.strip()
+            if t == 'return;':
+                return lines[:i] + lines[i + 1:]
+            hit = self._TERMINAL_RET_INLINE_RX.fullmatch(t)
+            if hit is not None:
+                out = list(lines)
+                indent = s[:len(s) - len(s.lstrip())]
+                out[i] = indent + hit.group(1) + ';'
+                return out
+            return lines
+        except Exception:
+            return lines
+
     def _state_machine_ctor_arg(self, lines, m=None):
         """Complete a state-machine `new T()` with the state constant IL2CPP
         wrote for the inlined constructor. (r15-t1)
@@ -6929,6 +7004,137 @@ class _HighLevelMixin:
                 return base + rank + tail.replace(' ', '')
         return None
 
+    @staticmethod
+    def _rt_td_has_member(il, td_index, name):
+        """True iff `name` is a field or method on `td_index` or its base chain.
+
+        Pure metadata lookup (TypeDef rows + base_chain_tds); no printed text,
+        candidate order, majority or source. Any failure declines.
+        """
+        try:
+            chain = il.base_chain_tds(td_index)
+            for ti in chain:
+                if not 0 <= ti < len(il.meta.typedefs):
+                    continue
+                td = il.meta.typedefs[ti]
+                for fi in range(td.field_start, td.field_start + td.field_count):
+                    if (0 <= fi < len(il.meta.fields)
+                            and il.meta.fields[fi].name == name):
+                        return True
+                for mi in il.meta.type_methods(td):
+                    if (0 <= mi < len(il.meta.methods)
+                            and il.meta.methods[mi].name == name):
+                        return True
+            return False
+        except Exception:
+            return False
+
+    def _receiver_alloc_retype(self, lines: List[str],
+                               method: Optional[MethodDef] = None) -> List[str]:
+        """Refine a local's declared type from one metadata-proven allocation.
+
+        (r16-t1) The narrow family: `T0 tok = new T(...);` where `T` resolves to
+        exactly one metadata TypeDef that is a concrete reference type, `tok`
+        has a single dominating write (the declaration), no by-ref / address
+        escape of the temp itself, every other use is a member access or
+        `return tok;`, and every accessed member is declared on `T` or one of
+        its ancestors. Repointing the declaration to `T` then lets each member
+        bind to the owner metadata already proves. Decline-by-default: an
+        ambiguous TypeDef, a value type (boxing identity), a second write, an
+        escape, an unrecognised use shape, an unproven member, or no native
+        re-lift context keeps the honest `object`/interface spelling.
+
+        No source text, candidate order, majority, synonym table or VA is used;
+        the proof is the emitted allocation spelling resolved through
+        `_eq_typedef_map` plus metadata field/method rows.
+        """
+        try:
+            L = getattr(self, 'L', None)
+            il = getattr(L, 'il', None)
+            meta = getattr(L, 'meta', None)
+            if il is None or meta is None or not lines:
+                return lines
+            tdmap = self._eq_typedef_map()
+            if not tdmap:
+                return lines
+
+            # One candidate allocation definition per token.
+            cands = {}
+            for idx, st in enumerate(lines):
+                mm = _RT_DECL_RX.match(st)
+                if mm is None:
+                    continue
+                spelled = mm.group('nty')
+                ti = tdmap.get(spelled)
+                if ti is None or not 0 <= ti < len(meta.typedefs):
+                    continue
+                td = meta.typedefs[ti]
+                if getattr(td, 'is_valuetype', False) or getattr(td, 'is_enum', False):
+                    continue
+                # A `new T()` is a concrete class; metadata class flag (0x20)
+                # must be set and interface flag (0x20 with abstract) excluded
+                # by the allocation itself. Decline an abstract declaration.
+                if getattr(td, 'flags', 0) & 0x80:  # TYPE_ATTRIBUTE_ABSTRACT
+                    continue
+                if mm.group('ty') == spelled:
+                    continue                      # already concrete
+                cands.setdefault(mm.group('tok'), []).append((idx, mm, spelled, ti))
+            if not cands:
+                return lines
+
+            approved = {}
+            for tok, defs in cands.items():
+                if len(defs) != 1:
+                    continue
+                idx, mm, spelled, ti = defs[0]
+                # (a) exactly one write to the temp (its declaration)
+                wr = re.compile(
+                    r'(?<![\w.])' + re.escape(tok) +
+                    r'\s*(?:=(?!=)|[-+*/%&|^]=|<<=|>>=|\+\+|--)')
+                if sum(len(wr.findall(ln)) for ln in lines) != 1:
+                    continue
+                # (b) no by-ref / address escape of the temp itself. A member
+                # address `&tok.member` is a beneficiary of retyping, not an
+                # escape, and is excluded by the trailing-dot lookahead.
+                esc = re.compile(
+                    r'(?:&\s*|\b(?:ref|out|in)\s+)' + re.escape(tok) + r'\b(?!\s*\.)')
+                if any(esc.search(ln) for ln in lines):
+                    continue
+                # (c) every other use is `tok.<member>` or `return tok;`
+                use = re.compile(r'(?<![\w.])' + re.escape(tok) + r'(?![\w])')
+                mem = re.compile(r'(?<![\w.])' + re.escape(tok) +
+                                 r'\s*\.\s*([A-Za-z_@<][\w<>]*)')
+                ret = re.compile(r'^\s*return\s+' + re.escape(tok) + r'\s*;\s*$')
+                members = set()
+                ok = True
+                for j, ln in enumerate(lines):
+                    if j == idx or not use.search(ln):
+                        continue
+                    if ret.match(ln):
+                        continue
+                    residual = mem.sub('', ln)
+                    if use.search(residual):
+                        ok = False
+                        break
+                    members.update(mem.findall(ln))
+                if not ok:
+                    continue
+                # (d) every accessed member is metadata-declared on T / bases
+                if not all(self._rt_td_has_member(il, ti, name)
+                           for name in members):
+                    continue
+                approved[tok] = (idx, mm, spelled)
+
+            if not approved:
+                return lines
+            out = list(lines)
+            for _tok, (idx, mm, spelled) in approved.items():
+                st = lines[idx]
+                out[idx] = st[:mm.start('ty')] + spelled + st[mm.end('ty'):]
+            return out
+        except Exception:
+            return lines
+
     def _refine_explicit_object_locals(self, lines: List[str]) -> List[str]:
         """Refine single-definition object locals with literal RHS proof.
 
@@ -6983,6 +7189,12 @@ class _HighLevelMixin:
         those analyses and changes identifiers only after the emitted type is
         visible.  Conflicting or `object` declarations stay unchanged.
         """
+        # r16-t1: a single metadata-proven allocation pins a receiver temp's
+        # concrete type before member accesses are finalised. Runs here, at the
+        # final render boundary, so every earlier pass keeps its compact
+        # obj/enum/interface vocabulary and the mangled `<>` spellings are still
+        # the raw metadata names `_eq_typedef_map` resolves.
+        lines = self._receiver_alloc_retype(lines, method)
         lines = self._refine_explicit_object_locals(lines)
         prefixes: Dict[str, Set[str]] = {}
         order = []
