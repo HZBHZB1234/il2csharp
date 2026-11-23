@@ -907,7 +907,8 @@ class _CallsMixin:
         if not HAVE_ICED or b is None or il is None or not target \
                 or not b.is_exec_va(target):
             return False
-        if (il.addr_candidates.get(target) or target in (b.exports or {})):
+        if (il.addr_candidates.get(target)
+                or target in (getattr(b, 'exports', None) or {})):
             return False
         try:
             start, finish = il.function_extent(target)
@@ -938,7 +939,7 @@ class _CallsMixin:
         sink = c2.near_branch_target
         if clear_va != c1.near_branch_target or sink == clear_va:
             return False
-        if il.addr_candidates.get(sink) or sink in (b.exports or {}):
+        if il.addr_candidates.get(sink) or sink in (getattr(b, 'exports', None) or {}):
             return False
         # the two saves of the caller's arguments, before any call
         saved_exc = saved_owner = None

@@ -8,8 +8,10 @@ first argument, the reloaded RCX/RDX pair, and the trapping sink. Every
 mutation below is a byte flip inside that same window.
 
 On a source revert `_CallsMixin._is_clr_raise_helper` and
-`_clr_raise_arg` do not exist, so all three tests fail at attribute lookup --
-there is no way for these pins to pass on the old product source.
+`_clr_raise_arg` do not exist, so all four tests fail at attribute lookup --
+there is no way for these pins to pass on the old product source.  The last
+pin also fails on the first unguarded `b.exports` implementation when the
+binary stub has no exports attribute (portable tests use SimpleNamespace).
 """
 import os
 import sys
@@ -106,6 +108,12 @@ def test_helper_structure_is_proved_and_byte_mutations_decline():
     # a registered method at the helper address must keep its honest name
     assert _lif(candidates={HELPER_VA: [('method', 12)]})._is_clr_raise_helper(
         HELPER_VA) is False
+
+
+def test_helper_proof_tolerates_a_binary_without_exports_attribute():
+    l = _lif()
+    l.bin = NS(is_exec_va=l.bin.is_exec_va, read=l.bin.read)
+    assert l._is_clr_raise_helper(HELPER_VA) is True
 
 
 def test_stamp_needs_metadata_chain_not_a_printed_type_name():
