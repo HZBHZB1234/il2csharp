@@ -210,6 +210,11 @@ class _StructureMixin:
         raw = self._escape_keywords(raw)
         raw = self._fresh_array_brackets(raw)
         rendered = self._name_interface_dispatch(self._render(raw))
+        # r16-t2: a method-final bare `return;` is redundant with falling off
+        # the end of a void body (native `ret` or tail `jmp` both return
+        # there). Runs on the final layout so "no statement follows it" is
+        # literally true; guarded returns and EH/loop/label shapes decline.
+        rendered = self._drop_terminal_void_return(rendered, m)
         # fix 99: `_render` drops empty pure-cond `if`s (e.g. an emptied
         # class-init guard `if (!(k.initialized != 0)) { }`), orphaning the
         # pure loads they alone read (`System.Type objN = typeof(X)`).
