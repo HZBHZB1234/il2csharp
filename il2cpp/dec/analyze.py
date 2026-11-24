@@ -11,7 +11,7 @@ from il2cpp.lifter.leafreturns import (
     recover_forwarding_struct_return, recover_zero_field_return,
     recover_reference_zero_return, recover_char_zero_return,
     recover_mov_imm_signed_return, recover_unnamed_enum_return,
-    recover_nan_payload_return,
+    recover_nan_payload_return, recover_mov_imm_struct_return,
 )
 
 # Inline `re.<fn>("literal", ...)` calls hoisted to compiled patterns:
@@ -1752,6 +1752,15 @@ class _AnalyzeMixin:
         char_zero = recover_char_zero_return(L, text, rty, rv)
         if char_zero is not None:
             return char_zero
+        # r26: a closed one-field value type returned from an exact
+        # `mov EAX,imm32 ; ret` leaf is the struct wrapper of that immediate.
+        # Additive and checked BEFORE r23/r24/r25: r23 needs a signed-integer
+        # return, r24 an enum return and r25 the stack/store + XMM0 shape, so
+        # each declines this signature -- the explicit order also stops a
+        # future widening of a mov-imm reader taking over these witnesses.
+        mov_imm_struct = recover_mov_imm_struct_return(L, text, rty, rv)
+        if mov_imm_struct is not None:
+            return mov_imm_struct
         # r25: an all-bits-set R4/R8 return from an exact stack-imm -> XMM0
         # leaf.  Additive and checked BEFORE r23: r23's bare mov-imm-ret gate
         # rejects this three-instruction shape, but the order is explicit so a

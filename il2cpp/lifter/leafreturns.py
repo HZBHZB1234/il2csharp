@@ -1262,3 +1262,250 @@ def recover_nan_payload_return(lift, text, return_ty, rv=None):
         return corrected[7:-1] if fired else None
     except (AttributeError, IndexError, KeyError, TypeError, ValueError, OverflowError, StopIteration):
         return None
+
+
+# ---------------------------------------------------------------------------
+# r26: one-field value type returned from an exact `mov EAX, imm32 ; ret`.
+#
+# The decision boundary is the scout's ALLOWED_KEYS (validation_reports/
+# r26_scout/rule.py): ONLY this MethodDef's own return metadata, the closed
+# metadata reachable from it, its own decoded bytes and its own printed
+# literal are inputs.  No VA, owner, fixture, method name, sample constant,
+# majority, candidate order or owner identity is consulted.  `_decision`
+# below is a verbatim mirror of the scout rule; every decline path returns
+# None here, i.e. today's byte-identical spelling.
+_MOV_IMM_STRUCT_SHAPE = "mov_eax_imm_ret"
+_MOV_IMM_STRUCT_ALLOWED_KEYS = frozenset((
+    "ret_te", "ret_closed", "ret_is_vt", "ret_is_enum",
+    "ret_generic", "ret_sret", "ret_sf_size", "ret_name",
+    "field_count", "field_te", "field_size", "field_closed",
+    "field_is_enum", "field_name",
+    "ctor_count", "ctor_public_single", "ctor_param_matches_field",
+    "implicit_from_imm",
+    "native_shape", "imm", "imm_width", "byte_exact",
+    "one_block", "one_exit", "no_prefix", "no_eh",
+    "body_literal",
+))
+# CLI scalar element types whose numeric immediate is the field value.  An
+# enum field is admitted by the closed+nameable+size gates instead.
+_MOV_IMM_STRUCT_SCALAR_TE = frozenset((0x02, 0x03, 0x04, 0x05, 0x06, 0x07,
+                                       0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d,
+                                       0x12, 0x1c))
+
+
+def _mov_imm_struct_decision(facts):
+    """Exact mirror of the proven scout rule: (fires, expression) or decline."""
+    if set(facts) != _MOV_IMM_STRUCT_ALLOWED_KEYS:
+        raise ValueError("rule facts have forbidden or missing keys: %r" %
+                         (set(facts) ^ _MOV_IMM_STRUCT_ALLOWED_KEYS,))
+
+    # G1 -- own return: closed non-enum VALUETYPE, 4 bytes, not sret/generic.
+    g1 = (facts["ret_te"] == 0x11
+          and facts["ret_is_vt"] and not facts["ret_is_enum"]
+          and facts["ret_closed"] and not facts["ret_generic"]
+          and not facts["ret_sret"] and facts["ret_sf_size"] == 4)
+    if not g1:
+        return False, None
+
+    # G2 -- one byte-exact `mov EAX,imm32 ; ret`, one block/exit, no prefix/EH.
+    g2 = (facts["native_shape"] == _MOV_IMM_STRUCT_SHAPE
+          and facts["imm_width"] == 4 and facts["byte_exact"]
+          and facts["one_block"] and facts["one_exit"]
+          and facts["no_prefix"] and facts["no_eh"])
+    if not g2:
+        return False, None
+
+    # G3 -- exactly one 4-byte closed field, a primitive scalar or enum.
+    g3 = (facts["field_count"] == 1 and facts["field_size"] == 4
+          and facts["field_closed"]
+          and (facts["field_te"] in _MOV_IMM_STRUCT_SCALAR_TE
+               or facts["field_is_enum"]))
+    if not g3:
+        return False, None
+
+    # G4 -- exactly one public closed 1-arg ctor whose parameter is that field.
+    g4 = (facts["ctor_count"] == 1 and facts["ctor_public_single"]
+          and facts["ctor_param_matches_field"])
+    if not g4:
+        return False, None
+
+    # G5 -- no user implicit conversion from the immediate's type: otherwise
+    # `return N;` already compiles and is value-correct (e.g. FourCC).
+    if facts["implicit_from_imm"]:
+        return False, None
+
+    # G6 -- the printed literal IS the immediate's 32-bit unsigned spelling.
+    imm = facts["imm"]
+    if not isinstance(imm, int) or isinstance(imm, bool):
+        return False, None
+    if not (0 <= imm < (1 << 32)) or facts["body_literal"] != imm:
+        return False, None
+
+    arg = ("(%s)%d" % (facts["field_name"], imm)) if facts["field_is_enum"] \
+          else ("%d" % imm)
+    return True, "new %s(%s)" % (facts["ret_name"], arg)
+
+
+def recover_mov_imm_struct_return(lift, text, return_ty, rv=None):
+    """Wrap a mov-immediate scalar as its one-field struct: `new R(imm)`.
+
+    Today a closed single-field value type returned from an exact
+    `mov EAX,imm32 ; ret` leaf prints the bare integer (`return 8;`), a hard
+    CS0029/CS0266 because no implicit int -> R conversion exists.  The exact
+    same metadata/native proof as the scout family permits the fully qualified
+    `new R((Enum)imm)` for an enum field and `new R(imm)` for an integer field.
+
+    All gates are decided from THIS MethodDef's own return metadata (plus the
+    closed metadata reachable from it), its own decoded native extent and its
+    own printed literal.  Disjoint from r19-r25: r19 needs a memory operand,
+    r20-r22 need a zero leaf, r23 needs a signed-integer return, r24 needs an
+    enum return and r25 needs the stack/store + XMM0 shape.  Every decline path
+    leaves today's spelling byte-identical.
+    """
+    if not HAVE_ICED or not text or not re.fullmatch(r'-?\d+', str(text)):
+        return None
+    try:
+        il = lift.il
+        m = getattr(lift, '_current_method', None)
+        if m is None or not 0 <= m.return_type < len(il.types):
+            return None
+        rty = il.types[m.return_type]
+        if not isinstance(rty, tuple) or len(rty) != 2 \
+                or not isinstance(return_ty, tuple) or len(return_ty) != 2 \
+                or (rty[1] >> 29) & 1 or (return_ty[1] >> 29) & 1 \
+                or il._type_enum(rty) != 0x11 \
+                or il._type_enum(return_ty) != 0x11:
+            return None
+        key = il._closed_type_key(rty)
+        if key is None or key != il._closed_type_key(return_ty) \
+                or not 0 <= rty[0] < len(il.meta.typedefs):
+            return None
+        td = il.meta.typedefs[rty[0]]
+        if m.generic_container != -1 or td.generic_container != -1 \
+                or not _closed_owner(il, rty[0]) or il.returns_sret(rty):
+            return None
+        # The spelled return name must be fully qualified and free of generic
+        # / array / pointer / byref markers, so no `using` is assumed.
+        name = il.type_name(rty)
+        if not name or any(c in name for c in '<>?*&[]'):
+            return None
+        # one instance field; its closed type is the ctor parameter type.
+        fields = []
+        for fi in il.meta.type_fields(td):
+            if not 0 <= fi < len(il.meta.fields):
+                return None
+            f = il.meta.fields[fi]
+            if not field_attrs(il, f) & (FA_STATIC | FA_LITERAL):
+                fields.append(f)
+        if len(fields) != 1 or not 0 <= fields[0].type < len(il.types):
+            return None
+        fty = il.types[fields[0].type]
+        fkey = il._closed_type_key(fty)
+        if fkey is None or fty[1] & (1 << 29):
+            return None
+        ftdi = lift._td_of(fty)
+        ftd = (il.meta.typedefs[ftdi] if ftdi is not None
+               and 0 <= ftdi < len(il.meta.typedefs) else None)
+        field_is_enum = bool(ftd is not None and ftd.is_enum and ftd.is_valuetype)
+        fname = il.type_name(fty)
+        if not fname or any(c in fname for c in '<>?*&[]'):
+            return None
+        # one public closed 1-arg ctor, param exactly the field type; no
+        # implicit conversion from that field type to the struct.
+        ctors, implicits = [], []
+        for cmi in il.meta.type_methods(td):
+            if not 0 <= cmi < len(il.meta.methods):
+                return None
+            cm = il.meta.methods[cmi]
+            if cm.name == ".ctor" and not cm.is_static:
+                ctors.append(cm)
+            if cm.name == "op_Implicit" and cm.is_static:
+                implicits.append(cm)
+        ctor_public_single = False
+        ctor_param_matches = False
+        if len(ctors) == 1:
+            c = ctors[0]
+            cps = il.meta.method_params(c)
+            if (c.flags & 7 == 6 and c.generic_container == -1
+                    and not c.is_static and len(cps) == 1
+                    and 0 <= cps[0].type < len(il.types)
+                    and il._closed_type_key(il.types[cps[0].type]) is not None):
+                ctor_public_single = True
+                ctor_param_matches = (
+                    il._closed_type_key(il.types[cps[0].type]) == fkey)
+        implicit_from_imm = False
+        for c in implicits:
+            cps = il.meta.method_params(c)
+            if (len(cps) == 1 and 0 <= cps[0].type < len(il.types)
+                    and il._closed_type_key(il.types[cps[0].type]) == fkey):
+                implicit_from_imm = True
+                break
+        # exact two-instruction native extent of THIS MethodDef.
+        blocks = getattr(lift, '_blocks', None)
+        if blocks is None or len(blocks) != 1:
+            return None
+        block = getattr(getattr(lift, 'out', None), 'block', None)
+        if block is None or block is not blocks[0] \
+                or len(block.insns) != 2 or block.bid != 0 or block.preds:
+            return None
+        n_returns = sum(1 for b in blocks for ins in b.insns
+                        if getattr(ins, 'flow_control', None) == FlowControl.RETURN)
+        if n_returns != 1:
+            return None
+        mov, ret = block.insns
+        if mov.ip != m.addr or mov.next_ip != ret.ip or ret.ip != lift._cur_ip:
+            return None
+        if mov.mnemonic != Mnemonic.MOV or mov.op_count != 2 \
+                or mov.op0_kind != OpKind.REGISTER \
+                or mov.op1_kind != OpKind.IMMEDIATE32 \
+                or mov.op0_register != IReg.EAX \
+                or mov.segment_prefix != IReg.NONE \
+                or mov.has_rep_prefix or mov.has_repne_prefix:
+            return None
+        if ret.mnemonic != Mnemonic.RET or ret.op_count != 0 or ret.len != 1 \
+                or ret.segment_prefix != IReg.NONE \
+                or ret.has_rep_prefix or ret.has_repne_prefix:
+            return None
+        offset = il.bin.va2off(m.addr)
+        if offset is None or not 0 <= offset < len(il.bin.d):
+            return None
+        raw = bytes(il.bin.d[offset:offset + mov.len + ret.len])
+        fresh = list(Decoder(64, raw, ip=m.addr))
+        byte_exact = (len(fresh) == 2
+                      and all(a == b for a, b in zip(block.insns, fresh)))
+        eh = getattr(il, 'eh_regions', None)
+        no_prefix = all(i.segment_prefix == IReg.NONE and not i.has_rep_prefix
+                        and not i.has_repne_prefix for i in (mov, ret))
+        # provenance -- the printed literal IS the decoded immediate and RAX
+        # still holds the very Expr the mov wrote (identity, not same spelling).
+        imm = int(mov.immediate(1)) & ((1 << 32) - 1)
+        if int(text) != imm:
+            return None
+        if getattr(lift, '_return_reg', 'RAX') != 'RAX':
+            return None
+        value = rv if rv is not None else dict.get(lift.regs, 'RAX')
+        if value is None or value is not dict.get(lift.regs, 'RAX') \
+                or getattr(value, '_unk', False) or getattr(value, '_no_bind', False) \
+                or value.text != text or value.kind != 'int':
+            return None
+        facts = dict(
+            ret_te=il._type_enum(rty), ret_closed=key is not None,
+            ret_is_vt=bool(td.is_valuetype), ret_is_enum=bool(td.is_enum),
+            ret_generic=(m.generic_container != -1 or td.generic_container != -1),
+            ret_sret=bool(il.returns_sret(rty)),
+            ret_sf_size=il._sf_field_size(rty, 0), ret_name=name,
+            field_count=len(fields), field_te=il._type_enum(fty),
+            field_size=il._sf_field_size(fty, 0), field_closed=fkey is not None,
+            field_is_enum=field_is_enum, field_name=fname,
+            ctor_count=len(ctors), ctor_public_single=ctor_public_single,
+            ctor_param_matches_field=ctor_param_matches,
+            implicit_from_imm=implicit_from_imm,
+            native_shape=_MOV_IMM_STRUCT_SHAPE, imm=imm, imm_width=4,
+            byte_exact=byte_exact, one_block=True, one_exit=(n_returns == 1),
+            no_prefix=no_prefix, no_eh=not (eh is not None and eh(m.addr)),
+            body_literal=int(text),
+        )
+        fired, expr = _mov_imm_struct_decision(facts)
+        return expr if fired else None
+    except (AttributeError, IndexError, KeyError, TypeError, ValueError, OverflowError, StopIteration):
+        return None

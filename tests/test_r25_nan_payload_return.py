@@ -327,6 +327,42 @@ class _StripR25(ast.NodeTransformer):
         return node
 
 
+class _StripR26(_StripR25):
+    """Also strip ONLY r26's additive nodes so the r19-r25 AST guard survives.
+
+    r26 is a new additive recovery beside r25, not a change to any earlier
+    function: its module constants, its two helpers, its import and its call
+    in `_return_literal_text` are the only new nodes. Stripping them keeps
+    this guard's meaning -- r19-r25 functions stay byte-for-byte unchanged.
+    """
+
+    def visit_Assign(self, node):
+        names = [n.id for t in node.targets for n in ast.walk(t)
+                 if isinstance(n, ast.Name)]
+        if names and all(n.startswith('_MOV_IMM_STRUCT_') or n == 'mov_imm_struct'
+                         for n in names):
+            return None
+        return super().visit_Assign(node)
+
+    def visit_If(self, node):
+        t = node.test
+        if isinstance(t, ast.Compare) and isinstance(t.left, ast.Name) \
+                and t.left.id == 'mov_imm_struct':
+            return None
+        return super().visit_If(node)
+
+    def visit_FunctionDef(self, node):
+        if node.name in ('_mov_imm_struct_decision',
+                         'recover_mov_imm_struct_return'):
+            return None
+        return super().visit_FunctionDef(node)
+
+    def visit_ImportFrom(self, node):
+        node.names = [a for a in node.names
+                      if a.name != 'recover_mov_imm_struct_return']
+        return super().visit_ImportFrom(node)
+
+
 def _at_head(rel, rev='c5d1096'):
     out = subprocess.run(['git', 'show', '%s:%s' % (rev, rel)],
                          cwd=str(MAIN), capture_output=True, text=True)
@@ -342,7 +378,7 @@ def test_r19_r24_code_ast_identical(rel):
     """Every r19-r24 recovery and the earlier emission logic are untouched."""
     cur = ast.parse((ROOT / rel).read_text(encoding='utf-8'))
     base = ast.parse(_at_head(rel))
-    assert ast.dump(_StripR25().visit(cur)) == ast.dump(base)
+    assert ast.dump(_StripR26().visit(cur)) == ast.dump(base)
 
 
 FIXTURES = {
