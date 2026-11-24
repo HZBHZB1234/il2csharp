@@ -311,6 +311,17 @@ class _BuildMixin:
         return out
 
     # ==================================================================
+    def _r30_zero_rax_body_pass(self, m: MethodDef, lines: List[str]) -> List[str]:
+        """r30-t1 body-text choke: the last, fully rendered body lines.
+
+        The new mechanism lives in il2cpp/dec/refzero.py; this method only
+        hands it the MethodDef, the exact extent decoded for that method and
+        the final lines.  It never touches the return-literal emitter, so the
+        r19--r29 recoveries and their pins stay byte-identical.
+        """
+        from il2cpp.dec.refzero import rewrite_zero_rax_reference_return
+        return rewrite_zero_rax_reference_return(self, m, lines)
+
     def lift_method(self, m: MethodDef, td: TypeDef) -> List[str]:
         # Recovery is transactional: normal state/output always belongs to
         # this decompiler; a proved attempt runs in a disjoint arena.
@@ -318,7 +329,7 @@ class _BuildMixin:
         baseline = self._lift_method(m, td)
         self._entry_int32_status = 'disabled'
         if not getattr(self, '_entry_int32_recovery', True):
-            return baseline
+            return self._r30_zero_rax_body_pass(m, baseline)
         self._entry_int32_status = 'not-candidate'
         insns = getattr(self, '_flat_insns', ())
         # Keep the overwhelmingly common path free of recovery imports/cache
@@ -328,9 +339,10 @@ class _BuildMixin:
                 or getattr(self.L, '_current_method', None) is not m
                 or not insns or len(insns) > 512
                 or not any(ins.mnemonic == Mnemonic.CVTDQ2PS for ins in insns)):
-            return baseline
+            return self._r30_zero_rax_body_pass(m, baseline)
         from il2cpp.dec.entrycapture import recover_entry_int32
-        return recover_entry_int32(self, m, td, baseline)
+        return self._r30_zero_rax_body_pass(
+            m, recover_entry_int32(self, m, td, baseline))
 
     def _lift_method(self, m: MethodDef, td: TypeDef) -> List[str]:
         # the proven EH helper set is evidence about the binary, not about
@@ -351,6 +363,10 @@ class _BuildMixin:
         L.raise_va = None
         self.eh = L.il.eh_regions(m.addr) if hasattr(L.il, 'eh_regions') else None
         insns, skip = self._decode(m)
+        # r30-t1: keep the exact extent decoded for THIS MethodDef so the
+        # final body-text pass reads the same native bytes the lift used.
+        # Method identity guards against a stale value on early-return paths.
+        self._r30_extent = (m, insns)
         if not insns:
             return ['/* no code */']
         # A closed native integer-loop proof avoids lossy char/phi typing.
