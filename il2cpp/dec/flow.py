@@ -2055,6 +2055,149 @@ class _FlowMixin:
         except Exception:
             return list(lines)
 
+    # r37: ARRAY-ELEMENT complement of r33-r36 and the bare-identifier rule.
+    # Every shipped regex needs `==/!=` IMMEDIATELY after its last field name;
+    # a trailing `[<index>]` makes all five miss, so this path is disjoint by
+    # construction (see validation_reports/r37_scout/disjoint.json). The index
+    # is deliberately NOT captured and never consulted: only the field row's
+    # own SZARRAY element metadata decides.
+    _ARRAY_ELEM_ZERO_RX = re.compile(
+        r'(?<![\w.])this\s*\.\s*([A-Za-z_]\w*)\s*\[[^\]]+\]\s*(==|!=)\s*0(?![\w.])')
+    _ARRAY_ELEM_ZERO_YODA_RX = re.compile(
+        r'(?<![\w.])0\s*(==|!=)\s*this\s*\.\s*([A-Za-z_]\w*)\s*\[[^\]]+\](?![\w.])')
+
+    def _array_elem_zero_is_ref_field(self, il, meta, m, name):
+        """True iff `this.<name>[<index>]` is an element access on the unique
+        instance SZARRAY field of m's OWN typedef whose OWN element type (read
+        through il.type_from_ptr(field_ty[0])) is a closed, non-generic,
+        non-Object, non-value reference with no int conversion operator.
+
+        Static/literal come from the field's real CLI attrs, never the
+        unreliable `field_static` stub. No address, owner, method/field name,
+        source text, index expression, sample constant, majority, candidate
+        order or identity is consulted; a miss declines byte-for-byte.
+        """
+        try:
+            if m is None or not (0 <= m.declaring < len(meta.typedefs)):
+                return False
+            td = meta.typedefs[m.declaring]
+            if td is None:
+                return False
+            ks = [k for k in meta.type_fields(td)
+                  if 0 <= k < len(meta.fields) and meta.fields[k].name == name]
+            if len(ks) != 1:                          # unique own field only
+                return False
+            frow = meta.fields[ks[0]]
+            attrs = field_attrs(il, frow)
+            if (attrs & FA_STATIC) or (attrs & FA_LITERAL):
+                return False
+            ty = il.types[frow.type] if 0 <= frow.type < len(il.types) else None
+            if ty is None or il._type_enum(ty) != 0x1d:
+                return False                          # SZARRAY field only
+            elem = il.type_from_ptr(ty[0])
+            if elem is None:
+                return False
+            ete = il._type_enum(elem)
+            if ete not in self._MEMBER_ZERO_REF_TE:
+                return False                          # string / class / SZARRAY
+            if il._closed_type_key(elem) is None:
+                return False
+            etdi = il.td_of_ty(elem)
+            etd = meta.typedefs[etdi] if isinstance(etdi, int) \
+                and 0 <= etdi < len(meta.typedefs) else None
+            if etd is not None:
+                if getattr(etd, 'generic_container', -1) not in (-1, None):
+                    return False
+                if getattr(etd, 'is_valuetype', False) or getattr(etd, 'is_enum', False):
+                    return False
+                if (getattr(etd, 'namespace', ''), getattr(etd, 'name', '')) \
+                        == ('System', 'Object'):
+                    return False
+                # An int conversion means `T == 0` already compiles (churn);
+                # for bool the right fix is `!x`, never `null`.
+                for cmi in meta.type_methods(etd):
+                    if not 0 <= cmi < len(meta.methods):
+                        continue
+                    cm = meta.methods[cmi]
+                    if cm.name not in ('op_Implicit', 'op_Explicit', 'op_Equality'):
+                        continue
+                    for p in meta.method_params(cm):
+                        pt = il.types[p.type] if 0 <= p.type < len(il.types) else None
+                        if pt is not None and il._type_enum(pt) in self._MEMBER_ZERO_INT_TE:
+                            return False
+            elif ete == 0x12:
+                return False                          # CLASS needs a readable row
+            return True
+        except Exception:
+            return False
+
+    def _array_elem_zero_rewrite(self, lines, m=None):
+        """`this.<ref-array-field>[<index>] ==/!= 0` -> `==/!= null` (r37).
+
+        Mask-then-splice like r33-r36 (literals and comments never match),
+        with own-typedef field resolution, the real CLI instance gate and the
+        same decoded qword-zero-test gate. Bases other than `this`, non-bare
+        zero RHS, index shapes outside `[...]`, primitive/bool/value/Object/
+        generic/int-conversion element types and methods without a qword zero
+        test keep today's spelling byte-for-byte.
+        """
+        try:
+            L = getattr(self, 'L', None)
+            if L is None or m is None:
+                return list(lines)
+            il = getattr(L, 'il', None)
+            meta = getattr(L, 'meta', None)
+            if il is None or meta is None:
+                return list(lines)
+            masked = []
+            in_bc = False
+            for st in lines:
+                try:
+                    mm, in_bc = self._mask_literals(st, in_bc)
+                except Exception:
+                    mm = st
+                masked.append(mm)
+            cands = set()
+            for mm in masked:
+                for cm in self._ARRAY_ELEM_ZERO_RX.finditer(mm):
+                    cands.add(cm.group(1))
+                for cm in self._ARRAY_ELEM_ZERO_YODA_RX.finditer(mm):
+                    cands.add(cm.group(2))
+            if not cands:
+                return list(lines)
+            if not self._member_zero_native_ok(m):
+                return list(lines)
+            fire = set()
+            for nm in cands:
+                if self._array_elem_zero_is_ref_field(il, meta, m, nm):
+                    fire.add(nm)
+            if not fire:
+                return list(lines)
+            out = list(lines)
+            for i, (st, mm) in enumerate(zip(lines, masked)):
+                spans = []
+                for cm in self._ARRAY_ELEM_ZERO_RX.finditer(mm):
+                    if cm.group(1) in fire:
+                        spans.append((cm.end() - 1, cm.end()))
+                for cm in self._ARRAY_ELEM_ZERO_YODA_RX.finditer(mm):
+                    if cm.group(2) in fire:
+                        spans.append((cm.start(), cm.start() + 1))
+                if not spans:
+                    continue
+                spans.sort()
+                parts, last = [], 0
+                for a, b in spans:
+                    if a < last:
+                        continue
+                    parts.append(st[last:a])
+                    parts.append('null')
+                    last = b
+                parts.append(st[last:])
+                out[i] = ''.join(parts)
+            return out
+        except Exception:
+            return list(lines)
+
     def _null_zero_is_prim(self, tt):
         """True when a declaration spelling provably names a value type."""
         try:
@@ -2262,6 +2405,13 @@ class _FlowMixin:
         # A failure here keeps today's spelling unchanged.
         try:
             lines = self._triple_member_zero_rewrite(lines, m)
+        except Exception:
+            pass
+        # r37: the array-element complement. Its regex needs a trailing
+        # `[<index>]` before ==/!=, so it cannot touch r33/r34/r35/r36 or the
+        # bare-identifier candidates above. The index is never a decision.
+        try:
+            lines = self._array_elem_zero_rewrite(lines, m)
         except Exception:
             pass
         try:
