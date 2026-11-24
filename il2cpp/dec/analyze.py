@@ -13,6 +13,7 @@ from il2cpp.lifter.leafreturns import (
     recover_mov_imm_signed_return, recover_unnamed_enum_return,
     recover_nan_payload_return, recover_mov_imm_struct_return,
     recover_u8_allbits_return, recover_char_mov_imm_return,
+    recover_struct_zero_default_return,
 )
 
 # Inline `re.<fn>("literal", ...)` calls hoisted to compiled patterns:
@@ -1747,6 +1748,16 @@ class _AnalyzeMixin:
         empty = recover_zero_field_return(L, text, rty, rv)
         if empty is not None:
             return empty
+        # r31: a >=1-field register-returned struct whose OWN decoded extent is
+        # one two-instruction zeroing leaf and whose OWN body is `return 0;`
+        # prints that literal (hard CS0029).  Win64 returns such a struct in
+        # RAX, so the zero is the all-zero struct: `return default;` is exact.
+        # Additive and checked BEFORE r21/r22: those need a reference/char
+        # return signature, which this gate rejects at G1, so all earlier
+        # recoveries and their pins stay byte-identical.
+        struct_default = recover_struct_zero_default_return(L, text, rty, rv)
+        if struct_default is not None:
+            return struct_default
         reference_null = recover_reference_zero_return(L, text, rty, rv)
         if reference_null is not None:
             return reference_null

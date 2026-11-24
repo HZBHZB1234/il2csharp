@@ -626,6 +626,270 @@ def recover_zero_field_return(lift, text, return_ty, rv=None):
         return None
 
 
+# ---------------------------------------------------------------------------
+# r31: zeroed return register of a >=1-field register-returned struct -> default
+#
+# The field-count complement of r20 (zero-field -> `new R()`), the native-shape
+# complement of r26 (single-field nonzero `mov EAX,imm ; ret` -> `new R(imm)`),
+# and the value-type complement of r21/r30 (a zero in RAX emitted as `null` for
+# a *reference* return).  A method whose OWN metadata return type is a closed,
+# non-byref, non-generic, non-enum, register-returned value type with AT LEAST
+# ONE instance field, whose OWN decoded extent is exactly the two instructions
+# `zero a return-register lane ; 1-byte RET`, and whose OWN lifted body is one
+# bare `return 0;` prints that integer literal -- a hard CS0029 (C# has no
+# int -> struct conversion).  Win64 returns a <=8-byte struct in RAX, so the
+# decoded zero is the all-zero (default) struct: `return default;` is exact.
+#
+# The decision boundary is the scout's ALLOWED_KEYS (validation_reports/
+# r31_scout/rule.py): ONLY this MethodDef's own return metadata (plus closed
+# metadata reachable from it), its own decoded bytes and its own lifted body.
+# `_zrs_decision` below is a verbatim mirror of that rule; every decline path
+# returns None here, i.e. today's byte-identical spelling.  No VA, owner,
+# fixture, method name, source text, sample constant, majority, candidate order
+# or MethodDef index is consulted.
+_ZRS_SHAPE = "zero_return_reg_ret"
+_ZRS_ALLOWED_KEYS = frozenset((
+    # THIS method's own return metadata (and closed metadata reachable from it)
+    "ret_te", "ret_byref", "ret_closed", "ret_vt", "ret_enum",
+    "ret_generic", "ret_sret", "ret_sf_size", "ret_field_count",
+    "ret_int_conversion",
+    # THIS method's own decoded native extent / raw bytes
+    "native_shape", "site_count", "extent_len", "byte_exact",
+    "no_prefix", "one_byte_ret",
+    # THIS method's own lifted body
+    "body_zero_returns", "body_other_returns",
+))
+_ZRS_FORBIDDEN = frozenset((
+    "va", "owner", "name", "method_name", "source", "sample_constant",
+    "majority", "candidate_order", "owner_identity", "game_text",
+    "fixture", "mi", "addr", "ip", "raw", "body", "site_ip",
+))
+_ZRS_REG_RETURN_SIZES = frozenset((1, 2, 4, 8))
+_ZRS_VALUETYPE_TE = 0x11
+_ZRS_INT_TE = frozenset((0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09,
+                         0x0a, 0x0b, 0x0c, 0x0d))
+_ZRS_RAX_LANES = (IReg.AL, IReg.AX, IReg.EAX, IReg.RAX) if HAVE_ICED else ()
+_ZRS_IMM_KINDS = (OpKind.IMMEDIATE8, OpKind.IMMEDIATE16, OpKind.IMMEDIATE32,
+                  OpKind.IMMEDIATE32TO64, OpKind.IMMEDIATE8TO64,
+                  OpKind.IMMEDIATE64) if HAVE_ICED else ()
+_ZRS_RET0 = re.compile(r'^\s*return\s+0(?:u|U)?\s*;\s*$')
+_ZRS_RETANY = re.compile(r'^\s*return\s+(.+?)\s*;\s*$')
+
+
+def _zrs_decision(facts):
+    """Verbatim mirror of the proven scout rule: (fires, return line)/decline."""
+    if set(facts) != _ZRS_ALLOWED_KEYS:
+        raise ValueError("rule facts have forbidden/missing keys: %r" %
+                         (set(facts) ^ _ZRS_ALLOWED_KEYS,))
+
+    # G1 -- own return metadata: closed, non-byref, non-generic, non-enum,
+    # register-returned value type with >=1 instance field, native size in
+    # {1,2,4,8}, and NO user-defined conversion from int (else `return 0;`
+    # already compiles and carries a different, value-faithful meaning).
+    g1 = (facts["ret_te"] == _ZRS_VALUETYPE_TE
+          and facts["ret_vt"] and not facts["ret_enum"]
+          and facts["ret_closed"] and not facts["ret_byref"]
+          and not facts["ret_generic"] and not facts["ret_sret"]
+          and facts["ret_sf_size"] in _ZRS_REG_RETURN_SIZES
+          and facts["ret_field_count"] >= 1
+          and not facts["ret_int_conversion"])
+    if not g1:
+        return False, None
+
+    # G2 -- one strict two-instruction zero-to-return-register leaf in THIS
+    # method's own decoded extent, byte-exact with a one-byte RET and no
+    # segment/REP prefix.  extent_len == 2 is the r30 complement.
+    g2 = (facts["native_shape"] == _ZRS_SHAPE and facts["site_count"] == 1
+          and facts["extent_len"] == 2 and facts["byte_exact"]
+          and facts["no_prefix"] and facts["one_byte_ret"])
+    if not g2:
+        return False, None
+
+    # G3 -- the body has exactly one bare zero return and no other return.
+    g3 = (len(facts["body_zero_returns"]) == 1
+          and not facts["body_other_returns"])
+    if not g3:
+        return False, None
+
+    return True, "return default;"
+
+
+def _zrs_zeroes_return_reg(ins):
+    """An instruction that writes a literal zero into an RAX return lane."""
+    if ins.mnemonic in (Mnemonic.XOR, Mnemonic.SUB) and ins.op_count == 2 \
+            and ins.op0_kind == OpKind.REGISTER and ins.op1_kind == OpKind.REGISTER \
+            and ins.op0_register == ins.op1_register \
+            and ins.op0_register in _ZRS_RAX_LANES:
+        return True
+    if ins.mnemonic == Mnemonic.MOV and ins.op_count == 2 \
+            and ins.op0_kind == OpKind.REGISTER and ins.op0_register in _ZRS_RAX_LANES \
+            and ins.op1_kind in _ZRS_IMM_KINDS and int(ins.immediate(1)) == 0:
+        return True
+    return False
+
+
+def _zrs_strict_zero_sites(insns):
+    """Zero-to-RAX instruction followed only by RAX-safe epilogue + 1-byte RET."""
+    out = []
+    for i, ins in enumerate(insns):
+        if not _zrs_zeroes_return_reg(ins):
+            continue
+        if ins.segment_prefix != IReg.NONE or ins.has_rep_prefix or ins.has_repne_prefix:
+            continue
+        j = i + 1
+        while j < len(insns) and j <= i + 6:
+            nxt = insns[j]
+            if (nxt.mnemonic == Mnemonic.RET and nxt.op_count == 0 and nxt.len == 1
+                    and nxt.segment_prefix == IReg.NONE
+                    and not nxt.has_rep_prefix and not nxt.has_repne_prefix):
+                out.append(dict(index=i, ret_index=j, ip=ins.ip,
+                                rawlen=nxt.next_ip - ins.ip))
+                break
+            # Only RSP-safe epilogue may sit between the zero and the RET;
+            # anything else makes the site non-strict.
+            if not (nxt.mnemonic in (Mnemonic.ADD, Mnemonic.SUB) and nxt.op_count == 2
+                    and nxt.op0_kind == OpKind.REGISTER and nxt.op0_register == IReg.RSP
+                    and nxt.op1_kind in _ZRS_IMM_KINDS):
+                if not (nxt.mnemonic == Mnemonic.POP and nxt.op_count == 1
+                        and nxt.op0_kind == OpKind.REGISTER
+                        and nxt.op0_register not in _ZRS_RAX_LANES):
+                    if not (nxt.mnemonic == Mnemonic.LEA and nxt.op_count == 2
+                            and nxt.op0_kind == OpKind.REGISTER
+                            and nxt.op0_register == IReg.RSP
+                            and nxt.op1_kind == OpKind.MEMORY
+                            and nxt.memory_base == IReg.RSP):
+                        break
+            j += 1
+    return out
+
+
+def _zrs_instance_fields(il, td):
+    if td is None:
+        return []
+    out = []
+    for fi in il.meta.type_fields(td):
+        if not 0 <= fi < len(il.meta.fields):
+            return []
+        f = il.meta.fields[fi]
+        if field_attrs(il, f) & (FA_STATIC | FA_LITERAL):
+            continue
+        out.append(f)
+    return out
+
+
+def _zrs_int_conversion(il, td):
+    """True iff the return TypeDef declares a unary implicit/explicit conversion
+    whose parameter is an integer primitive (so a bare `0` may already bind)."""
+    if td is None:
+        return False
+    for cmi in il.meta.type_methods(td):
+        if not 0 <= cmi < len(il.meta.methods):
+            continue
+        cm = il.meta.methods[cmi]
+        if cm.name not in ("op_Implicit", "op_Explicit") or not cm.param_count:
+            continue
+        ps = il.meta.method_params(cm)
+        if not ps or not 0 <= ps[0].type < len(il.types):
+            continue
+        if il._type_enum(il.types[ps[0].type]) in _ZRS_INT_TE:
+            return True
+    return False
+
+
+def recover_struct_zero_default_return(lift, text, return_ty, rv=None):
+    """Spell a native zero returned from a >=1-field register struct as `default`.
+
+    All decision inputs are THIS MethodDef's own return metadata (plus closed
+    metadata reachable from it), its own decoded two-instruction extent and its
+    own single bare zero return:  no VA, owner, name, source text, sample
+    constant, majority, candidate order, fixture or MethodDef index.  Disjoint
+    from r20 (zero fields), r21/r30 (reference returns, emitted as `null`), r22
+    (char), r19/r26 (field-load / nonzero mov-imm leaf structs).  Every decline
+    path leaves today's byte-identical spelling intact.
+    """
+    if not HAVE_ICED or text != '0':
+        return None
+    try:
+        il = lift.il
+        m = getattr(lift, '_current_method', None)
+        if m is None or not 0 <= m.return_type < len(il.types):
+            return None
+        # THIS method's own return metadata, structured exactly as the scout.
+        rty = il.types[m.return_type]
+        te = il._type_enum(rty)
+        byref = bool((rty[1] >> 29) & 1)
+        closed = il._closed_type_key(rty) is not None
+        tdi = lift._td_of(rty)
+        td = (il.meta.typedefs[tdi] if tdi is not None
+              and 0 <= tdi < len(il.meta.typedefs) else None)
+        fields = _zrs_instance_fields(il, td)
+        # THIS method's own decoded extent: one strict two-instruction zero leaf.
+        blocks = getattr(lift, '_blocks', None)
+        if blocks is None or len(blocks) != 1:
+            return None
+        block = getattr(getattr(lift, 'out', None), 'block', None)
+        if block is None or block is not blocks[0] \
+                or len(block.insns) != 2 or block.bid != 0 or block.preds:
+            return None
+        insns = list(block.insns)
+        sites = _zrs_strict_zero_sites(insns)
+        is_two_leaf = (len(sites) == 1 and len(insns) == 2
+                       and sites[0]['index'] == 0 and sites[0]['ret_index'] == 1)
+        byte_exact, no_prefix, one_byte_ret = False, False, False
+        if len(sites) == 1:
+            z = insns[sites[0]['index']]
+            r = insns[sites[0]['ret_index']]
+            no_prefix = (z.segment_prefix == IReg.NONE and not z.has_rep_prefix
+                         and not z.has_repne_prefix)
+            one_byte_ret = (r.mnemonic == Mnemonic.RET and r.op_count == 0
+                            and r.len == 1)
+            offset = il.bin.va2off(z.ip)
+            raw = (bytes(il.bin.d[offset:offset + (r.next_ip - z.ip)])
+                   if offset is not None else b'')
+            fresh = list(Decoder(64, raw, ip=z.ip))
+            orig = insns[sites[0]['index']:sites[0]['ret_index'] + 1]
+            byte_exact = (len(fresh) == len(orig)
+                          and all(a.mnemonic == b.mnemonic and a.len == b.len
+                                  and a.op_count == b.op_count
+                                  and [a.op_kind(k) for k in range(a.op_count)]
+                                  == [b.op_kind(k) for k in range(b.op_count)]
+                                  for a, b in zip(fresh, orig)))
+        # provenance: the printed literal IS the tracked zero the leaf wrote.
+        if getattr(lift, '_return_reg', 'RAX') != 'RAX':
+            return None
+        value = rv if rv is not None else dict.get(lift.regs, 'RAX')
+        if value is None or value is not dict.get(lift.regs, 'RAX') \
+                or getattr(value, '_unk', False) or getattr(value, '_no_bind', False) \
+                or value.text != text or value.text != '0' or value.kind != 'int':
+            return None
+        eh = getattr(il, 'eh_regions', None)
+        if eh is not None and eh(m.addr):
+            return None
+        # THIS method's own lifted body: the single-block single-RET leaf above
+        # with text == '0' is exactly one bare `return 0;` and no other return.
+        facts = dict(
+            ret_te=te, ret_byref=byref, ret_closed=closed,
+            ret_vt=bool(td.is_valuetype) if td is not None else False,
+            ret_enum=bool(td.is_enum) if td is not None else False,
+            ret_generic=bool(td.generic_container != -1) if td is not None else True,
+            ret_sret=bool(il.returns_sret(rty)),
+            ret_sf_size=il._sf_field_size(rty, 0),
+            ret_field_count=len(fields),
+            ret_int_conversion=bool(_zrs_int_conversion(il, td)),
+            native_shape=_ZRS_SHAPE if is_two_leaf else "other",
+            site_count=len(sites), extent_len=len(insns),
+            byte_exact=bool(byte_exact), no_prefix=bool(no_prefix),
+            one_byte_ret=bool(one_byte_ret),
+            body_zero_returns=['return 0;'], body_other_returns=[],
+        )
+        fired, corrected = _zrs_decision(facts)
+        # `_return_literal_text` returns an EXPRESSION; its caller supplies the
+        # `return ` and `;`.  The scout rule spells the whole C# line.
+        return corrected[7:-1] if fired else None
+    except (AttributeError, IndexError, KeyError, TypeError, ValueError, OverflowError, StopIteration):
+        return None
+
+
 def recover_reference_zero_return(lift, text, return_ty, rv=None):
     """Name an exact native RAX zero from a reference-return leaf as `null`.
 

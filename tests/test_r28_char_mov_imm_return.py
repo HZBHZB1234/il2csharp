@@ -357,15 +357,16 @@ class _StripR28:
                 for m in n.body:
                     if isinstance(m, ast.FunctionDef) \
                             and m.name == '_return_literal_text':
+                        additive = {'char_mov_imm', 'struct_default'}
                         m.body = [s for s in m.body
                                   if not (isinstance(s, ast.Assign)
                                           and any(isinstance(t, ast.Name)
-                                                  and t.id == 'char_mov_imm'
+                                                  and t.id in additive
                                                   for t in s.targets))
                                   and not (isinstance(s, ast.If)
                                            and isinstance(s.test, ast.Compare)
                                            and isinstance(s.test.left, ast.Name)
-                                           and s.test.left.id == 'char_mov_imm')]
+                                           and s.test.left.id in additive)]
                         return ast.dump(m)
         raise AssertionError('_return_literal_text not found')
 

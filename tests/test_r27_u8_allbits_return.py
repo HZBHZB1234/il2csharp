@@ -190,9 +190,9 @@ def test_r19_r26_functions_ast_identical():
                 for m in n.body:
                     if isinstance(m, ast.FunctionDef) \
                             and m.name == '_return_literal_text':
-                        # strip the additive r27/r28 Assign/If from the current
-                        # AST (r28 is additive beside r27, not an r19-r26 edit)
-                        additive = {'u8_allbits', 'char_mov_imm'}
+                        # strip the additive r27/r28/r31 Assign/If from the current
+                        # AST (r28/r31 are additive beside r27, not r19-r26 edits)
+                        additive = {'u8_allbits', 'char_mov_imm', 'struct_default'}
 
                         def is_additive(s):
                             if isinstance(s, ast.Assign):

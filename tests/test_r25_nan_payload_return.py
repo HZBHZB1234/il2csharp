@@ -435,6 +435,44 @@ class _StripR28(_StripR27):
         return super().visit_ImportFrom(node)
 
 
+class _StripR31(_StripR28):
+    """Also strip ONLY r31's additive nodes so the r19-r24 AST guard survives.
+
+    r31 is a new additive recovery beside r20: its module constants/helpers,
+    its import alias and its single Assign/If in `_return_literal_text` are the
+    only new nodes.  Stripping them keeps this guard's meaning -- every r19-r24
+    function stays byte-for-byte unchanged.
+    """
+
+    def visit_Assign(self, node):
+        names = [n.id for t in node.targets for n in ast.walk(t)
+                 if isinstance(n, ast.Name)]
+        if names and all(n.startswith('_ZRS_') or n == 'struct_default'
+                         for n in names):
+            return None
+        return super().visit_Assign(node)
+
+    def visit_If(self, node):
+        t = node.test
+        if isinstance(t, ast.Compare) and isinstance(t.left, ast.Name) \
+                and t.left.id == 'struct_default':
+            return None
+        return super().visit_If(node)
+
+    def visit_FunctionDef(self, node):
+        if node.name in ('_zrs_decision', '_zrs_zeroes_return_reg',
+                         '_zrs_strict_zero_sites', '_zrs_instance_fields',
+                         '_zrs_int_conversion',
+                         'recover_struct_zero_default_return'):
+            return None
+        return super().visit_FunctionDef(node)
+
+    def visit_ImportFrom(self, node):
+        node.names = [a for a in node.names
+                      if a.name != 'recover_struct_zero_default_return']
+        return super().visit_ImportFrom(node)
+
+
 def _at_head(rel, rev='c5d1096'):
     out = subprocess.run(['git', 'show', '%s:%s' % (rev, rel)],
                          cwd=str(MAIN), capture_output=True, text=True)
@@ -450,7 +488,7 @@ def test_r19_r24_code_ast_identical(rel):
     """Every r19-r24 recovery and the earlier emission logic are untouched."""
     cur = ast.parse((ROOT / rel).read_text(encoding='utf-8'))
     base = ast.parse(_at_head(rel))
-    assert ast.dump(_StripR28().visit(cur)) == ast.dump(base)
+    assert ast.dump(_StripR31().visit(cur)) == ast.dump(base)
 
 
 FIXTURES = {
