@@ -828,6 +828,212 @@ def recover_char_zero_return(lift, text, return_ty, rv=None):
         return None
 
 
+# ---------------------------------------------------------------------------
+# r28: nonzero char return from an adjacent `mov ACC,imm ; ret` BLOCK.
+#
+# The OWN metadata return type is ELEMENT_TYPE_CHAR (0x03, closed, not byref,
+# not from a generic method) and the method's OWN decoded native extent holds
+# an adjacent, byte-exact `mov EAX|AX|AL, imm ; ret` pair in ONE block (RET one
+# byte, no segment/REP prefix).  Win64 returns a 16-bit char in the low lanes
+# of RAX, so `imm` is the exact UTF-16 code unit returned.  Today's renderer
+# prints the bare decimal (`return 34;`, `return 65535;`), a hard CS0266 in C#
+# (no implicit int -> char conversion).  The only spelling emitted is the C#
+# char literal of chr(imm) -- readable ASCII kept, others `\uXXXX` -- with no
+# type name, source text, owner, VA, sample constant or majority.
+#
+# This is the NONZERO twin of r22 (which needs `xor reg,reg ; ret` and
+# `return 0;` and declines here) and is deliberately BLOCK-LOCAL: the site may
+# be one 2-instruction block of a much larger method (mi 29187 is a 48-insn
+# method whose return block is bid 9 with predecessors), so no entry-leaf /
+# one-block / one-exit gate is used.  Its decision boundary is the scout's
+# ALLOWED_KEYS (validation_reports/r28_scout/rule.py): ONLY this MethodDef's
+# own return signature, its own decoded bytes and its own lifted body.  The
+# `_char_mov_imm_decision` below is a verbatim mirror of that rule; every
+# decline path returns None, i.e. today's byte-identical spelling.
+_CHAR_MOV_IMM_SHAPE = "mov_acc_imm_ret_adjacent"
+_CHAR_MOV_IMM_ALLOWED_KEYS = frozenset((
+    # --- this MethodDef's OWN return signature (metadata) ---
+    "ret_te", "ret_closed", "ret_is_byref", "ret_generic",
+    # --- this MethodDef's OWN decoded native extent ---
+    "native_shape", "imm", "byte_exact", "no_prefix", "one_byte_ret",
+    # --- this MethodDef's OWN lifted body ---
+    "body_literals",
+))
+_CHAR_MOV_REGS = (IReg.EAX, IReg.AX, IReg.AL) if HAVE_ICED else ()
+_CHAR_IMM_KINDS = (OpKind.IMMEDIATE8, OpKind.IMMEDIATE16, OpKind.IMMEDIATE32,
+                   OpKind.IMMEDIATE32TO64, OpKind.IMMEDIATE8TO64,
+                   OpKind.IMMEDIATE64) if HAVE_ICED else ()
+
+
+def _char_mov_imm_literal(imm):
+    """C# char literal for a nonzero UTF-16 code unit (readable ASCII kept)."""
+    if not isinstance(imm, int) or isinstance(imm, bool) or not (1 <= imm <= 0xFFFF):
+        raise ValueError("bad code unit")
+    ch = chr(imm)
+    if 0x20 <= imm <= 0x7E and ch not in ("'", "\\"):
+        return "'%s'" % ch
+    if ch == "'":
+        return "'\\''"
+    if ch == "\\":
+        return "'\\\\'"
+    return "'\\u%04X'" % imm
+
+
+def _char_mov_imm_decision(facts):
+    """Exact mirror of the proven scout rule: (fires, return line) or decline."""
+    if set(facts) != _CHAR_MOV_IMM_ALLOWED_KEYS:
+        raise ValueError("rule facts have forbidden/missing keys: %r" %
+                         (set(facts) ^ _CHAR_MOV_IMM_ALLOWED_KEYS,))
+
+    # G1 -- own return signature: closed register-returned CHAR (0x03) from a
+    # non-generic method.  This one gate separates the shared-byte enum twin
+    # (same VA and same bytes as a char witness) from the char witness.
+    if not (facts["ret_te"] == 0x03 and facts["ret_closed"]
+            and not facts["ret_is_byref"] and not facts["ret_generic"]):
+        return False, None
+
+    # G2 -- one byte-exact adjacent `mov ACC,imm ; ret` pair in THIS extent,
+    # with a one-byte RET and no segment/REP prefix.  ACC is EAX/AX/AL, the
+    # Win64 return lanes for a 16-bit char.  Not a whole-method-leaf test.
+    if not (facts["native_shape"] == _CHAR_MOV_IMM_SHAPE and facts["byte_exact"]
+            and facts["no_prefix"] and facts["one_byte_ret"]):
+        return False, None
+
+    # G3 -- a nonzero UTF-16 code unit.  Zero is r22's already-closed zero-leaf
+    # char family (which emits '\0'); declining keeps its pins byte-identical.
+    imm = facts["imm"]
+    if (not isinstance(imm, int) or isinstance(imm, bool)
+            or not (1 <= imm <= 0xFFFF)):
+        return False, None
+
+    # G4 -- the body's ONLY bare integer return literal is that immediate's
+    # exact unsigned spelling.  No source text, sample constant or owner is
+    # consulted; the provenance is the decoded immediate itself.
+    if tuple(facts["body_literals"]) != (imm,):
+        return False, None
+
+    return True, "return %s;" % _char_mov_imm_literal(imm)
+
+
+def recover_char_mov_imm_return(lift, text, return_ty, rv=None):
+    """Spell a nonzero char-return immediate as its exact C# char literal.
+
+    Four decline-by-default gates, all decided from THIS MethodDef's own
+    metadata, its own decoded native extent and its own lifted body:
+
+      1. own return signature is ELEMENT_TYPE_CHAR (0x03), closed, not byref,
+         not sret, not from a generic method, agreeing with the emitter's type;
+      2. the CURRENT BLOCK ends in a byte-exact adjacent `mov ACC,imm ; ret`
+         pair (RET one byte, no segment/REP prefix) whose RET is this return's
+         instruction -- BLOCK-LOCAL, so a non-entry block of a larger method
+         fires while a whole-method-leaf restriction would decline;
+      3. imm is a nonzero UTF-16 code unit and the printed literal IS that
+         immediate, with RAX still holding the very Expr the mov wrote;
+      4. the method's OWN decoded extent has exactly ONE such mov-ret site and
+         its immediate is this literal, so the body's only bare integer return
+         is the code unit we are respelling.
+
+    Disjoint from r22 (zero char leaf), r23/r24/r25/r26/r27 (different return
+    TE or native shape).  No VA, owner, method name, source text, sample
+    constant, majority, candidate order or fixture identity is consulted.
+    Every decline path leaves today's spelling byte-identical.
+    """
+    if not HAVE_ICED or not text or not re.fullmatch(r'\d+', str(text)):
+        return None
+    try:
+        il = lift.il
+        m = getattr(lift, '_current_method', None)
+        if m is None or not 0 <= m.return_type < len(il.types):
+            return None
+        # G1 -- THIS method's own return signature, structurally closed char.
+        rty = il.types[m.return_type]
+        if not _char_return_type(il, rty):
+            return None
+        if not isinstance(return_ty, tuple) or len(return_ty) != 2 \
+                or il._closed_type_key(return_ty) is None \
+                or il._closed_type_key(return_ty) != il._closed_type_key(rty):
+            return None
+        if m.generic_container != -1:
+            return None
+        # G2 -- BLOCK-LOCAL adjacent mov-imm ; ret ending at this RET.  No
+        # entry-block / one-block / no-predecessor gate: the site may be one
+        # block of a much larger method.
+        block = getattr(getattr(lift, 'out', None), 'block', None)
+        if block is None or len(block.insns) < 2:
+            return None
+        mov, ret = block.insns[-2], block.insns[-1]
+        if ret.ip != getattr(lift, '_cur_ip', None) or mov.next_ip != ret.ip:
+            return None
+        if mov.mnemonic != Mnemonic.MOV or mov.op_count != 2 \
+                or mov.op0_kind != OpKind.REGISTER \
+                or mov.op0_register not in _CHAR_MOV_REGS \
+                or mov.op1_kind not in _CHAR_IMM_KINDS \
+                or mov.segment_prefix != IReg.NONE \
+                or mov.has_rep_prefix or mov.has_repne_prefix:
+            return None
+        if ret.mnemonic != Mnemonic.RET or ret.op_count != 0 or ret.len != 1 \
+                or ret.segment_prefix != IReg.NONE \
+                or ret.has_rep_prefix or ret.has_repne_prefix:
+            return None
+        # byte-exact re-decode of THIS site's raw bytes (mov + one-byte ret).
+        offset = il.bin.va2off(mov.ip)
+        if offset is None or not 0 <= offset < len(il.bin.d):
+            return None
+        raw = bytes(il.bin.d[offset:offset + mov.len + ret.len])
+        fresh = list(Decoder(64, raw, ip=mov.ip))
+        byte_exact = (len(fresh) == 2
+                      and fresh[0].mnemonic == Mnemonic.MOV
+                      and fresh[1].mnemonic == Mnemonic.RET
+                      and fresh[0].op0_register == mov.op0_register
+                      and int(fresh[0].immediate(1)) == int(mov.immediate(1)))
+        no_prefix = all(i.segment_prefix == IReg.NONE and not i.has_rep_prefix
+                        and not i.has_repne_prefix for i in (mov, ret))
+        imm = int(mov.immediate(1)) & ((1 << 64) - 1)
+        # G4 -- enumerate adjacent mov-ret sites in THIS method's OWN decoded
+        # extent: each yields exactly one bare integer return.  The body's
+        # only such literal must be this site's immediate.
+        body_literals = []
+        for b in (getattr(lift, '_blocks', None) or ()):
+            bi = getattr(b, 'insns', ())
+            for j in range(len(bi) - 1):
+                a, z = bi[j], bi[j + 1]
+                if (a.mnemonic == Mnemonic.MOV and a.op_count == 2
+                        and a.op0_kind == OpKind.REGISTER
+                        and a.op0_register in _CHAR_MOV_REGS
+                        and a.op1_kind in _CHAR_IMM_KINDS
+                        and z.mnemonic == Mnemonic.RET and z.op_count == 0
+                        and z.len == 1):
+                    body_literals.append(int(a.immediate(1)) & ((1 << 64) - 1))
+        # G3 provenance -- the printed literal IS the decoded immediate and
+        # RAX still holds the very Expr the mov wrote (identity, not spelling).
+        if int(text) != imm:
+            return None
+        if getattr(lift, '_return_reg', 'RAX') != 'RAX':
+            return None
+        value = rv if rv is not None else dict.get(lift.regs, 'RAX')
+        if value is None or value is not dict.get(lift.regs, 'RAX') \
+                or getattr(value, '_unk', False) or getattr(value, '_no_bind', False) \
+                or value.text != text or value.kind != 'int':
+            return None
+        eh = getattr(il, 'eh_regions', None)
+        if eh is not None and eh(m.addr):
+            return None
+        facts = dict(
+            ret_te=il._type_enum(rty), ret_closed=(il._closed_type_key(rty) is not None),
+            ret_is_byref=bool((rty[1] >> 29) & 1),
+            ret_generic=(m.generic_container != -1),
+            native_shape=_CHAR_MOV_IMM_SHAPE, imm=imm, byte_exact=byte_exact,
+            no_prefix=no_prefix, one_byte_ret=(ret.len == 1),
+            body_literals=tuple(body_literals),
+        )
+        fired, corrected = _char_mov_imm_decision(facts)
+        # `_return_literal_text` returns an EXPRESSION; its caller supplies the
+        # `return ` and `;`.  The scout rule spells the whole C# line.
+        return corrected[7:-1] if fired else None
+    except (AttributeError, IndexError, KeyError, TypeError, ValueError, OverflowError, StopIteration):
+        return None
+
+
 # r23: ELEMENT_TYPE_I1/I2/I4 -> the ABI width of the returned low lane on
 # Win64.  Unsigned narrow types, bool, char, enum, valuetype, reference, I8
 # and open/generic returns are deliberately absent: their raw spelling is

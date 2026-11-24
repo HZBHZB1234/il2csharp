@@ -12,7 +12,7 @@ from il2cpp.lifter.leafreturns import (
     recover_reference_zero_return, recover_char_zero_return,
     recover_mov_imm_signed_return, recover_unnamed_enum_return,
     recover_nan_payload_return, recover_mov_imm_struct_return,
-    recover_u8_allbits_return,
+    recover_u8_allbits_return, recover_char_mov_imm_return,
 )
 
 # Inline `re.<fn>("literal", ...)` calls hoisted to compiled patterns:
@@ -1753,6 +1753,15 @@ class _AnalyzeMixin:
         char_zero = recover_char_zero_return(L, text, rty, rv)
         if char_zero is not None:
             return char_zero
+        # r28: a nonzero char returned from an adjacent byte-exact
+        # `mov EAX|AX|AL,imm ; ret` BLOCK is the exact UTF-16 code unit imm and
+        # must be spelled as a C# char literal, not a bare int (hard CS0266).
+        # Additive and BLOCK-LOCAL: the site may be one block of a larger
+        # method. Every earlier recovery declines a primitive char signature
+        # (r22 needs a zero xor leaf), so all their pins stay byte-identical.
+        char_mov_imm = recover_char_mov_imm_return(L, text, rty, rv)
+        if char_mov_imm is not None:
+            return char_mov_imm
         # r26: a closed one-field value type returned from an exact
         # `mov EAX,imm32 ; ret` leaf is the struct wrapper of that immediate.
         # Additive and checked BEFORE r23/r24/r25: r23 needs a signed-integer

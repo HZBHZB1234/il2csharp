@@ -190,16 +190,21 @@ def test_r19_r26_functions_ast_identical():
                 for m in n.body:
                     if isinstance(m, ast.FunctionDef) \
                             and m.name == '_return_literal_text':
-                        # strip the additive r27 Assign/If from the current AST
-                        m.body = [s for s in m.body
-                                  if not (isinstance(s, ast.Assign)
-                                          and any(isinstance(t, ast.Name)
-                                                  and t.id == 'u8_allbits'
-                                                  for t in s.targets))
-                                  and not (isinstance(s, ast.If)
-                                           and isinstance(s.test, ast.Compare)
-                                           and isinstance(s.test.left, ast.Name)
-                                           and s.test.left.id == 'u8_allbits')]
+                        # strip the additive r27/r28 Assign/If from the current
+                        # AST (r28 is additive beside r27, not an r19-r26 edit)
+                        additive = {'u8_allbits', 'char_mov_imm'}
+
+                        def is_additive(s):
+                            if isinstance(s, ast.Assign):
+                                return any(isinstance(t, ast.Name)
+                                           and t.id in additive
+                                           for t in s.targets)
+                            return (isinstance(s, ast.If)
+                                    and isinstance(s.test, ast.Compare)
+                                    and isinstance(s.test.left, ast.Name)
+                                    and s.test.left.id in additive)
+
+                        m.body = [s for s in m.body if not is_additive(s)]
                         return ast.dump(m)
         raise AssertionError('_return_literal_text not found')
 
