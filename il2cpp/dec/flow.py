@@ -1400,6 +1400,22 @@ class _FlowMixin:
         (0x02, 0x03, 0x04, 0x05, 0x06, 0x07,
          0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d))
 
+    # r34: NESTED member-field complement -- the two-hop chain. The r33 regex
+    # above requires `this.<field>` to be IMMEDIATELY followed by ==/!=, so it
+    # cannot match `this.<f1>.<f2> == 0`; the bare-identifier regex's lookbehind
+    # declines member bases. This family is therefore disjoint from both by
+    # construction. Exactly two hops are required: a third (a property or
+    # another field) leaves `.name` where `==` must sit, so the pattern misses.
+    # As in r33 the RHS must be a plain literal `0` (not 0x/0L/0.0/00), the base
+    # must be `this` (a local `fc._cc._subtractor` never matches), and Yoda and
+    # `!=` shapes fold in place inside if / return / ternary heads alike.
+    _NESTED_MEMBER_ZERO_RX = re.compile(
+        r'(?<![\w.])this\s*\.\s*([A-Za-z_]\w*)\s*\.\s*([A-Za-z_]\w*)\s*'
+        r'(==|!=)\s*0(?![\w.])')
+    _NESTED_MEMBER_ZERO_YODA_RX = re.compile(
+        r'(?<![\w.])0\s*(==|!=)\s*this\s*\.\s*([A-Za-z_]\w*)\s*\.\s*'
+        r'([A-Za-z_]\w*)(?![\w.])')
+
     def _member_zero_native_ok(self, m):
         """The method's OWN decoded extent holds a pointer-width zero test.
 
@@ -1495,6 +1511,151 @@ class _FlowMixin:
             return True
         except Exception:
             return False
+
+    def _nested_member_zero_is_ref_chain(self, il, meta, m, f1, f2):
+        """True iff `this.<f1>.<f2>` is a metadata-proven reference chain.
+
+        Two hops, both local to this MethodDef/field rows: `f1` is the unique
+        instance field of m's OWN declaring typedef and its type resolves to a
+        readable intermediate typedef; `f2` is the unique instance field of
+        THAT typedef; `f2`'s own type is a closed, non-generic, non-Object,
+        non-value reference (string/class/SZARRAY) with no int conversion
+        operator. No address, owner, name, source text, sample constant,
+        majority, candidate order or identity is consulted. A miss declines.
+        """
+        try:
+            if m is None or not (0 <= m.declaring < len(meta.typedefs)):
+                return False
+            own = meta.typedefs[m.declaring]
+            if own is None:
+                return False
+            # hop 1: unique instance field of the method's own typedef
+            k1 = [k for k in meta.type_fields(own)
+                  if 0 <= k < len(meta.fields) and meta.fields[k].name == f1]
+            if len(k1) != 1 or il.field_static(k1[0]):
+                return False
+            ti1 = meta.fields[k1[0]].type
+            t1 = il.types[ti1] if 0 <= ti1 < len(il.types) else None
+            if t1 is None:
+                return False
+            try:
+                midi = il.td_of_ty(t1)
+            except Exception:
+                return False
+            if not isinstance(midi, int) or not (0 <= midi < len(meta.typedefs)):
+                return False
+            mid = meta.typedefs[midi]
+            if mid is None:
+                return False
+            # hop 2: unique instance field of that intermediate typedef
+            k2 = [k for k in meta.type_fields(mid)
+                  if 0 <= k < len(meta.fields) and meta.fields[k].name == f2]
+            if len(k2) != 1 or il.field_static(k2[0]):
+                return False
+            ti2 = meta.fields[k2[0]].type
+            t2 = il.types[ti2] if 0 <= ti2 < len(il.types) else None
+            if t2 is None:
+                return False
+            # terminal: closed non-generic non-Object non-value reference
+            if il._type_enum(t2) not in self._MEMBER_ZERO_REF_TE:
+                return False
+            if il._closed_type_key(t2) is None:
+                return False
+            try:
+                t2di = il.td_of_ty(t2)
+            except Exception:
+                t2di = None
+            t2td = meta.typedefs[t2di] if isinstance(t2di, int) \
+                and 0 <= t2di < len(meta.typedefs) else None
+            if t2td is not None:
+                if getattr(t2td, 'generic_container', -1) not in (-1, None):
+                    return False
+                if getattr(t2td, 'is_valuetype', False) or getattr(t2td, 'is_enum', False):
+                    return False
+                if (getattr(t2td, 'namespace', ''), getattr(t2td, 'name', '')) \
+                        == ('System', 'Object'):
+                    return False
+                # An int conversion means `T == 0` already compiles (churn).
+                for cmi in meta.type_methods(t2td):
+                    if not 0 <= cmi < len(meta.methods):
+                        continue
+                    cm = meta.methods[cmi]
+                    if cm.name not in ('op_Implicit', 'op_Explicit', 'op_Equality'):
+                        continue
+                    for p in meta.method_params(cm):
+                        pt = il.types[p.type] if 0 <= p.type < len(il.types) else None
+                        if pt is not None and il._type_enum(pt) in self._MEMBER_ZERO_INT_TE:
+                            return False
+            return True
+        except Exception:
+            return False
+
+    def _nested_member_zero_rewrite(self, lines, m=None):
+        """`this.<f1>.<ref-f2> ==/!= 0` -> `==/!= null` (r34, decline by default).
+
+        Mask-then-splice like r33's single-field path (literals and comments
+        never match), with a two-hop metadata chain resolver from the method's
+        OWN declaring typedef and the same decoded qword-zero-test gate. Local
+        bases (`fc._cc._subtractor`), 3+ hop chains, non-bare-zero RHS, and any
+        primitive / bool / value / Object / generic / int-conversion terminal
+        keep today's spelling byte-for-byte.
+        """
+        try:
+            L = getattr(self, 'L', None)
+            if L is None or m is None:
+                return list(lines)
+            il = getattr(L, 'il', None)
+            meta = getattr(L, 'meta', None)
+            if il is None or meta is None:
+                return list(lines)
+            masked = []
+            in_bc = False
+            for st in lines:
+                try:
+                    mm, in_bc = self._mask_literals(st, in_bc)
+                except Exception:
+                    mm = st
+                masked.append(mm)
+            cands = set()
+            for mm in masked:
+                for cm in self._NESTED_MEMBER_ZERO_RX.finditer(mm):
+                    cands.add((cm.group(1), cm.group(2)))
+                for cm in self._NESTED_MEMBER_ZERO_YODA_RX.finditer(mm):
+                    cands.add((cm.group(2), cm.group(3)))
+            if not cands:
+                return list(lines)
+            if not self._member_zero_native_ok(m):
+                return list(lines)
+            fire = set()
+            for f1, f2 in cands:
+                if self._nested_member_zero_is_ref_chain(il, meta, m, f1, f2):
+                    fire.add((f1, f2))
+            if not fire:
+                return list(lines)
+            out = list(lines)
+            for i, (st, mm) in enumerate(zip(lines, masked)):
+                spans = []
+                for cm in self._NESTED_MEMBER_ZERO_RX.finditer(mm):
+                    if (cm.group(1), cm.group(2)) in fire:
+                        spans.append((cm.end() - 1, cm.end()))
+                for cm in self._NESTED_MEMBER_ZERO_YODA_RX.finditer(mm):
+                    if (cm.group(2), cm.group(3)) in fire:
+                        spans.append((cm.start(), cm.start() + 1))
+                if not spans:
+                    continue
+                spans.sort()
+                parts, last = [], 0
+                for a, b in spans:
+                    if a < last:
+                        continue
+                    parts.append(st[last:a])
+                    parts.append('null')
+                    last = b
+                parts.append(st[last:])
+                out[i] = ''.join(parts)
+            return out
+        except Exception:
+            return list(lines)
 
     def _member_zero_rewrite(self, lines, m=None):
         """`this.<ref-field> ==/!= 0` -> `==/!= null` (r33, decline by default).
@@ -1746,6 +1907,14 @@ class _FlowMixin:
         # candidates. A failure here keeps today's spelling unchanged.
         try:
             lines = self._member_zero_rewrite(lines, m)
+        except Exception:
+            pass
+        # r34: the two-hop nested complement. Disjoint from the single-field
+        # rewrite above (its regex needs `this.<field>` immediately followed by
+        # ==/!=) and from the bare-identifier path below (lookbehind declines
+        # member bases). A failure here keeps today's spelling unchanged.
+        try:
+            lines = self._nested_member_zero_rewrite(lines, m)
         except Exception:
             pass
         try:
