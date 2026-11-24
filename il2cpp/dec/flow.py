@@ -3,6 +3,7 @@ from il2cpp.cfg import LBL, _ELSEIF_CMP_RX, _ITF_CALL_RX, _ITF_SLOT_RX, _ITF_TYP
 from il2cpp.expr import _recv_fold, _recv_shaped
 from il2cpp.text import mask_spans
 from il2cpp.names import safe_ident
+from il2cpp.csharp import FA_LITERAL, FA_STATIC, field_attrs
 
 # Inline `re.<fn>("literal", ...)` calls hoisted to compiled patterns:
 # `re` caches 512 patterns, and a lift feeds it 300+ distinct literals,
@@ -1723,6 +1724,156 @@ class _FlowMixin:
         except Exception:
             return list(lines)
 
+    # r35: STATIC-field complement of r33/r34/bare. All three of those
+    # regexes decline a namespace-qualified type base (`this.` or a bare
+    # identifier is required), so this path is disjoint by construction.
+    # `Namespace.Type.<static-ref-field> ==/!= 0` is a hard CS0019; Win64
+    # compiles the managed null check into a pointer-width (qword) zero test.
+    # The RHS must be a plain literal `0` (Yoda and `!=` included); a field
+    # chain such as `Type.s_ObserverState.observers.length == 0` cannot
+    # resolve the greedy type prefix or the terminal field row and declines.
+    _STATIC_TYPE = r'[A-Za-z_]\w*(?:\s*\.\s*[A-Za-z_]\w*)+'
+    _STATIC_FIELD_ZERO_RX = re.compile(
+        r'(?<![\w.])(?!this\s*\.)(' + _STATIC_TYPE + r')\s*\.\s*'
+        r'([A-Za-z_]\w*)\s*(==|!=)\s*0(?![\w.])')
+    _STATIC_FIELD_ZERO_YODA_RX = re.compile(
+        r'(?<![\w.])0\s*(==|!=)\s*(?!this\s*\.)(' + _STATIC_TYPE + r')\s*\.\s*'
+        r'([A-Za-z_]\w*)(?![\w.])')
+
+    def _static_field_zero_is_ref_field(self, il, meta, tdname, fname):
+        """True iff `tdname.fname` is the unique STATIC non-literal field of
+        one printed-name-resolved typedef whose own metadata type is a closed,
+        non-generic, non-Object reference with no int conversion.
+
+        Static/literal come from the field's real CLI attrs (field_attrs),
+        never the always-False `field_static` stub. Names, address, owner,
+        sample constants and candidate order are never consulted; any miss
+        returns False so today's spelling stays byte-identical.
+        """
+        try:
+            tyname = re.sub(r'\s', '', tdname or '')
+            if not tyname or re.search(r'[<\[(*?&`]', tyname):
+                return False
+            try:
+                mp = self._eq_typedef_map()
+            except Exception:
+                return False
+            tdi = mp.get(tyname)
+            if not isinstance(tdi, int) or not (0 <= tdi < len(meta.typedefs)):
+                return False
+            td = meta.typedefs[tdi]
+            if td is None:
+                return False
+            fi = [k for k in meta.type_fields(td)
+                  if 0 <= k < len(meta.fields) and meta.fields[k].name == fname]
+            if len(fi) != 1:                       # unique field on that typedef
+                return False
+            frow = meta.fields[fi[0]]
+            attrs = field_attrs(il, frow)
+            if not (attrs & FA_STATIC) or (attrs & FA_LITERAL):
+                return False
+            fty = il.types[frow.type] if 0 <= frow.type < len(il.types) else None
+            if fty is None:
+                return False
+            te = il._type_enum(fty)
+            if te not in self._MEMBER_ZERO_REF_TE:
+                return False
+            if il._closed_type_key(fty) is None:
+                return False
+            ftdi = il.td_of_ty(fty)
+            ftd = meta.typedefs[ftdi] if isinstance(ftdi, int) \
+                and 0 <= ftdi < len(meta.typedefs) else None
+            if ftd is not None:
+                if getattr(ftd, 'generic_container', -1) not in (-1, None):
+                    return False
+                if getattr(ftd, 'is_valuetype', False) or getattr(ftd, 'is_enum', False):
+                    return False
+                if (getattr(ftd, 'namespace', ''), getattr(ftd, 'name', '')) \
+                        == ('System', 'Object'):
+                    return False
+                for cmi in meta.type_methods(ftd):
+                    if not 0 <= cmi < len(meta.methods):
+                        continue
+                    cm = meta.methods[cmi]
+                    if cm.name not in ('op_Implicit', 'op_Explicit', 'op_Equality'):
+                        continue
+                    for p in meta.method_params(cm):
+                        pt = il.types[p.type] if 0 <= p.type < len(il.types) else None
+                        if pt is not None and il._type_enum(pt) in self._MEMBER_ZERO_INT_TE:
+                            return False
+            elif te == 0x12:
+                return False                       # CLASS needs a readable row
+            return True
+        except Exception:
+            return False
+
+    def _static_field_zero_rewrite(self, lines, m=None):
+        """`Namespace.Type.<static-ref-field> ==/!= 0` -> `==/!= null`.
+
+        Mask-then-splice like r33/r34 (literals and comments never match),
+        with two whole-method gates: the field's own metadata type and the
+        method's own decoded qword zero test. Unqualified/bare, instance or
+        literal fields, member chains, non-bare-zero RHS, primitive/bool/
+        Object/generic/int-conversion terminals and methods without a qword
+        zero test keep today's spelling byte-for-byte.
+        """
+        try:
+            L = getattr(self, 'L', None)
+            if L is None or m is None:
+                return list(lines)
+            il = getattr(L, 'il', None)
+            meta = getattr(L, 'meta', None)
+            if il is None or meta is None:
+                return list(lines)
+            masked = []
+            in_bc = False
+            for st in lines:
+                try:
+                    mm, in_bc = self._mask_literals(st, in_bc)
+                except Exception:
+                    mm = st
+                masked.append(mm)
+            cands = set()
+            for mm in masked:
+                for cm in self._STATIC_FIELD_ZERO_RX.finditer(mm):
+                    cands.add((cm.group(1), cm.group(2)))
+                for cm in self._STATIC_FIELD_ZERO_YODA_RX.finditer(mm):
+                    cands.add((cm.group(2), cm.group(3)))
+            if not cands:
+                return list(lines)
+            if not self._member_zero_native_ok(m):
+                return list(lines)
+            fire = set()
+            for tyname, fname in cands:
+                if self._static_field_zero_is_ref_field(il, meta, tyname, fname):
+                    fire.add((tyname, fname))
+            if not fire:
+                return list(lines)
+            out = list(lines)
+            for i, (st, mm) in enumerate(zip(lines, masked)):
+                spans = []
+                for cm in self._STATIC_FIELD_ZERO_RX.finditer(mm):
+                    if (cm.group(1), cm.group(2)) in fire:
+                        spans.append((cm.end() - 1, cm.end()))
+                for cm in self._STATIC_FIELD_ZERO_YODA_RX.finditer(mm):
+                    if (cm.group(2), cm.group(3)) in fire:
+                        spans.append((cm.start(), cm.start() + 1))
+                if not spans:
+                    continue
+                spans.sort()
+                parts, last = [], 0
+                for a, b in spans:
+                    if a < last:
+                        continue
+                    parts.append(st[last:a])
+                    parts.append('null')
+                    last = b
+                parts.append(st[last:])
+                out[i] = ''.join(parts)
+            return out
+        except Exception:
+            return list(lines)
+
     def _null_zero_is_prim(self, tt):
         """True when a declaration spelling provably names a value type."""
         try:
@@ -1915,6 +2066,13 @@ class _FlowMixin:
         # member bases). A failure here keeps today's spelling unchanged.
         try:
             lines = self._nested_member_zero_rewrite(lines, m)
+        except Exception:
+            pass
+        # r35: the namespace-qualified STATIC-field complement. Its regex
+        # requires a dotted type base, so it cannot touch r33's `this.<f>`,
+        # r34's `this.<f1>.<f2>` or the bare-identifier candidates below.
+        try:
+            lines = self._static_field_zero_rewrite(lines, m)
         except Exception:
             pass
         try:
