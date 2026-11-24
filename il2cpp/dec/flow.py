@@ -1386,6 +1386,182 @@ class _FlowMixin:
         except Exception:
             return False
 
+    # r33: member-field complement of the bare-identifier rewrite below.
+    # `this.<field> ==/!= 0` is a hard CS0019 when the field's OWN metadata
+    # type is a closed reference type: Win64 emits a pointer-width (qword)
+    # zero test for the managed null check.  The bare regexes intentionally
+    # decline member bases, so this path is disjoint from them by construction.
+    _MEMBER_ZERO_RX = re.compile(
+        r'(?<![\w.])this\.([A-Za-z_]\w*)\s*(==|!=)\s*0(?![\w.])')
+    _MEMBER_ZERO_YODA_RX = re.compile(
+        r'(?<![\w.])0\s*(==|!=)\s*this\.([A-Za-z_]\w*)(?![\w.])')
+    _MEMBER_ZERO_REF_TE = frozenset((0x0e, 0x12, 0x1d))  # STRING / CLASS / SZARRAY
+    _MEMBER_ZERO_INT_TE = frozenset(
+        (0x02, 0x03, 0x04, 0x05, 0x06, 0x07,
+         0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d))
+
+    def _member_zero_native_ok(self, m):
+        """The method's OWN decoded extent holds a pointer-width zero test.
+
+        CMP <op>,0 with a qword memory operand, or TEST r64,r64 (same
+        register).  Narrow integer compares do not qualify.  Facts are read
+        from the decoded instructions only -- never the address, owner, name
+        or any other method identity.
+        """
+        try:
+            insns = self._decode(m)[0]
+        except Exception:
+            return False
+        if not insns:
+            return False
+        any_zero = False
+        qword = False
+        for x in insns:
+            try:
+                if x.mnemonic == Mnemonic.CMP:
+                    for k in range(x.op_count):
+                        if x.op_kind(k) in (OpKind.IMMEDIATE8, OpKind.IMMEDIATE16,
+                                            OpKind.IMMEDIATE32, OpKind.IMMEDIATE32TO64,
+                                            OpKind.IMMEDIATE8TO64, OpKind.IMMEDIATE64) \
+                                and int(x.immediate(k)) == 0:
+                            any_zero = True
+                            if x.op0_kind == OpKind.MEMORY and int(x.memory_size) == 5:
+                                qword = True
+                elif x.mnemonic == Mnemonic.TEST and x.op_count == 2 \
+                        and x.op_kind(0) == OpKind.REGISTER \
+                        and x.op_kind(1) == OpKind.REGISTER \
+                        and x.op0_register == x.op1_register:
+                    any_zero = True
+                    if x.op0_register in (IReg.RAX, IReg.RCX, IReg.RDX, IReg.RBX,
+                                          IReg.RSI, IReg.RDI, IReg.RBP, IReg.RSP,
+                                          IReg.R8, IReg.R9, IReg.R10, IReg.R11,
+                                          IReg.R12, IReg.R13, IReg.R14, IReg.R15):
+                        qword = True
+            except Exception:
+                continue
+        return bool(any_zero and qword)
+
+    def _member_zero_is_ref_field(self, il, meta, m, name):
+        """True iff `this.<name>` names the unique instance field of m's OWN
+        typedef whose own metadata type is a closed, non-generic, non-Object
+        reference with no int conversion operator.  Every gate is local to
+        this MethodDef/field row; a miss returns today's spelling.
+        """
+        try:
+            if m is None or not (0 <= m.declaring < len(meta.typedefs)):
+                return False
+            td = meta.typedefs[m.declaring]
+            fi = [k for k in meta.type_fields(td)
+                  if 0 <= k < len(meta.fields) and meta.fields[k].name == name]
+            if len(fi) != 1:                       # unique own field only
+                return False
+            k = fi[0]
+            if il.field_static(k):                 # instance field only
+                return False
+            frow = meta.fields[k]
+            fty = il.types[frow.type] if 0 <= frow.type < len(il.types) else None
+            if fty is None:
+                return False
+            te = il._type_enum(fty)
+            if te not in self._MEMBER_ZERO_REF_TE:
+                return False
+            if il._closed_type_key(fty) is None:
+                return False
+            ftdi = il.td_of_ty(fty)
+            ftd = meta.typedefs[ftdi] if isinstance(ftdi, int) \
+                and 0 <= ftdi < len(meta.typedefs) else None
+            if ftd is not None:
+                if getattr(ftd, 'generic_container', -1) not in (-1, None):
+                    return False
+                if getattr(ftd, 'is_valuetype', False) or getattr(ftd, 'is_enum', False):
+                    return False
+                if (getattr(ftd, 'namespace', ''), getattr(ftd, 'name', '')) \
+                        == ('System', 'Object'):
+                    return False
+                # op_Implicit/op_Explicit from int, or op_Equality(int),
+                # means `T == 0` already compiles: firing would be churn.
+                for cmi in meta.type_methods(ftd):
+                    if not 0 <= cmi < len(meta.methods):
+                        continue
+                    cm = meta.methods[cmi]
+                    if cm.name not in ('op_Implicit', 'op_Explicit', 'op_Equality'):
+                        continue
+                    for p in meta.method_params(cm):
+                        pt = il.types[p.type] if 0 <= p.type < len(il.types) else None
+                        if pt is not None and il._type_enum(pt) in self._MEMBER_ZERO_INT_TE:
+                            return False
+            elif te == 0x12:
+                return False                       # CLASS needs a readable row
+            return True
+        except Exception:
+            return False
+
+    def _member_zero_rewrite(self, lines, m=None):
+        """`this.<ref-field> ==/!= 0` -> `==/!= null` (r33, decline by default).
+
+        Mask-then-splice like the bare path (literals and comments never
+        match), with two extra whole-method gates: the field's own metadata
+        type and the method's own decoded qword zero test.  Bases other than
+        `this`, non-bare-zero RHS, primitive/bool/Object/pointer/generic
+        fields and methods without a qword zero test keep today's spelling.
+        """
+        try:
+            L = getattr(self, 'L', None)
+            if L is None or m is None:
+                return list(lines)
+            il = getattr(L, 'il', None)
+            meta = getattr(L, 'meta', None)
+            if il is None or meta is None:
+                return list(lines)
+            masked = []
+            in_bc = False
+            for st in lines:
+                try:
+                    mm, in_bc = self._mask_literals(st, in_bc)
+                except Exception:
+                    mm = st
+                masked.append(mm)
+            cands = set()
+            for mm in masked:
+                for cm in self._MEMBER_ZERO_RX.finditer(mm):
+                    cands.add(cm.group(1))
+                for cm in self._MEMBER_ZERO_YODA_RX.finditer(mm):
+                    cands.add(cm.group(2))
+            if not cands:
+                return list(lines)
+            if not self._member_zero_native_ok(m):
+                return list(lines)
+            fire = set()
+            for nm in cands:
+                if self._member_zero_is_ref_field(il, meta, m, nm):
+                    fire.add(nm)
+            if not fire:
+                return list(lines)
+            out = list(lines)
+            for i, (st, mm) in enumerate(zip(lines, masked)):
+                spans = []
+                for cm in self._MEMBER_ZERO_RX.finditer(mm):
+                    if cm.group(1) in fire:
+                        spans.append((cm.end() - 1, cm.end()))
+                for cm in self._MEMBER_ZERO_YODA_RX.finditer(mm):
+                    if cm.group(2) in fire:
+                        spans.append((cm.start(), cm.start() + 1))
+                if not spans:
+                    continue
+                spans.sort()
+                parts, last = [], 0
+                for a, b in spans:
+                    if a < last:
+                        continue
+                    parts.append(st[last:a])
+                    parts.append('null')
+                    last = b
+                parts.append(st[last:])
+                out[i] = ''.join(parts)
+            return out
+        except Exception:
+            return list(lines)
+
     def _null_zero_is_prim(self, tt):
         """True when a declaration spelling provably names a value type."""
         try:
@@ -1564,6 +1740,14 @@ class _FlowMixin:
         `object`, valuetypes, enums, unresolvable spellings, member
         bases (`a.X`, `X.Y`) and keyword operands keep today's spelling.
         """
+        # r33: the `this.<field>` member-field complement. The identifier
+        # logic below deliberately declines member bases (its lookbehind),
+        # so this pre-pass is disjoint and cannot alter the bare path's
+        # candidates. A failure here keeps today's spelling unchanged.
+        try:
+            lines = self._member_zero_rewrite(lines, m)
+        except Exception:
+            pass
         try:
             L = getattr(self, 'L', None)
             if L is None or getattr(L, 'il', None) is None:
