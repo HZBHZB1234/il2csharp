@@ -1874,6 +1874,187 @@ class _FlowMixin:
         except Exception:
             return list(lines)
 
+    # r36: THREE-HOP nested member-field complement. r33 requires `==/!=`
+    # immediately after `this.<f1>`, r34 immediately after `this.<f1>.<f2>`,
+    # r35 requires a namespace-qualified TYPE base, and the bare rule declines
+    # member bases: a third `.f3` makes all four regexes miss. This path is
+    # therefore disjoint by construction. Exactly three hops are required;
+    # a fourth leaves `.name` where `==` must sit and declines.
+    _TRIPLE_MEMBER_ZERO_RX = re.compile(
+        r'(?<![\w.])this\s*\.\s*([A-Za-z_]\w*)\s*\.\s*([A-Za-z_]\w*)\s*\.\s*'
+        r'([A-Za-z_]\w*)\s*(==|!=)\s*0(?![\w.])')
+    _TRIPLE_MEMBER_ZERO_YODA_RX = re.compile(
+        r'(?<![\w.])0\s*(==|!=)\s*this\s*\.\s*([A-Za-z_]\w*)\s*\.\s*'
+        r'([A-Za-z_]\w*)\s*\.\s*([A-Za-z_]\w*)(?![\w.])')
+
+    def _triple_member_zero_is_ref_chain(self, il, meta, m, f1, f2, f3):
+        """True iff `this.<f1>.<f2>.<f3>` is a metadata-proven reference chain.
+
+        Three hops, all local to this MethodDef and its own field rows:
+        `f1` is the unique instance field of m's OWN declaring typedef and
+        its type resolves to a readable intermediate typedef; `f2` is the
+        unique instance field of THAT typedef and its type resolves to a
+        second readable intermediate typedef; `f3` is the unique instance
+        field of THAT typedef whose own type is a closed, non-generic,
+        non-Object, non-value reference (string/class/SZARRAY) with no int
+        conversion operator. Static/literal come from the real CLI attrs,
+        never the unreliable `field_static` stub. No address, owner, name,
+        source text, sample constant or identity is consulted; a miss
+        declines and keeps today's spelling byte-for-byte.
+        """
+        try:
+            if m is None or not (0 <= m.declaring < len(meta.typedefs)):
+                return False
+            own = meta.typedefs[m.declaring]
+            if own is None:
+                return False
+            fields, tys = meta.fields, il.types
+
+            def _instance_field_type(td, name):
+                ks = [k for k in meta.type_fields(td)
+                      if 0 <= k < len(fields) and fields[k].name == name]
+                if len(ks) != 1:                   # unique field row only
+                    return None
+                f = fields[ks[0]]
+                attrs = field_attrs(il, f)
+                if (attrs & FA_STATIC) or (attrs & FA_LITERAL):
+                    return None
+                ti = f.type
+                if not (0 <= ti < len(tys)) or tys[ti] is None:
+                    return None
+                return tys[ti]
+
+            t1 = _instance_field_type(own, f1)
+            if t1 is None:
+                return False
+            try:
+                midi = il.td_of_ty(t1)
+            except Exception:
+                return False
+            if not isinstance(midi, int) or not (0 <= midi < len(meta.typedefs)):
+                return False
+            mid = meta.typedefs[midi]
+            if mid is None:
+                return False
+            t2 = _instance_field_type(mid, f2)
+            if t2 is None:
+                return False
+            try:
+                mid2i = il.td_of_ty(t2)
+            except Exception:
+                return False
+            if not isinstance(mid2i, int) or not (0 <= mid2i < len(meta.typedefs)):
+                return False
+            mid2 = meta.typedefs[mid2i]
+            if mid2 is None:
+                return False
+            t3 = _instance_field_type(mid2, f3)
+            if t3 is None:
+                return False
+            te = il._type_enum(t3)
+            if te not in self._MEMBER_ZERO_REF_TE:
+                return False
+            if il._closed_type_key(t3) is None:
+                return False
+            try:
+                t3di = il.td_of_ty(t3)
+            except Exception:
+                t3di = None
+            t3td = meta.typedefs[t3di] if isinstance(t3di, int) \
+                and 0 <= t3di < len(meta.typedefs) else None
+            if t3td is not None:
+                if getattr(t3td, 'generic_container', -1) not in (-1, None):
+                    return False
+                if getattr(t3td, 'is_valuetype', False) or getattr(t3td, 'is_enum', False):
+                    return False
+                if (getattr(t3td, 'namespace', ''), getattr(t3td, 'name', '')) \
+                        == ('System', 'Object'):
+                    return False
+                # An int conversion means `T == 0` already compiles: firing
+                # would be churn, and for bool the right fix is `!x`.
+                for cmi in meta.type_methods(t3td):
+                    if not 0 <= cmi < len(meta.methods):
+                        continue
+                    cm = meta.methods[cmi]
+                    if cm.name not in ('op_Implicit', 'op_Explicit', 'op_Equality'):
+                        continue
+                    for p in meta.method_params(cm):
+                        pt = tys[p.type] if 0 <= p.type < len(tys) else None
+                        if pt is not None and il._type_enum(pt) in self._MEMBER_ZERO_INT_TE:
+                            return False
+            elif te == 0x12:
+                return False                       # CLASS needs a readable row
+            return True
+        except Exception:
+            return False
+
+    def _triple_member_zero_rewrite(self, lines, m=None):
+        """`this.<f1>.<f2>.<ref-f3> ==/!= 0` -> `==/!= null` (r36).
+
+        Mask-then-splice like r33/r34/r35 (literals and comments never
+        match), with a three-hop metadata chain resolver from the method's
+        OWN declaring typedef and the same decoded qword-zero-test gate.
+        Local bases, 2-hop/4+ hop chains, non-bare-zero RHS, and every
+        primitive / bool / value / Object / generic / int-conversion
+        terminal keep today's spelling byte-for-byte.
+        """
+        try:
+            L = getattr(self, 'L', None)
+            if L is None or m is None:
+                return list(lines)
+            il = getattr(L, 'il', None)
+            meta = getattr(L, 'meta', None)
+            if il is None or meta is None:
+                return list(lines)
+            masked = []
+            in_bc = False
+            for st in lines:
+                try:
+                    mm, in_bc = self._mask_literals(st, in_bc)
+                except Exception:
+                    mm = st
+                masked.append(mm)
+            cands = set()
+            for mm in masked:
+                for cm in self._TRIPLE_MEMBER_ZERO_RX.finditer(mm):
+                    cands.add((cm.group(1), cm.group(2), cm.group(3)))
+                for cm in self._TRIPLE_MEMBER_ZERO_YODA_RX.finditer(mm):
+                    cands.add((cm.group(2), cm.group(3), cm.group(4)))
+            if not cands:
+                return list(lines)
+            if not self._member_zero_native_ok(m):
+                return list(lines)
+            fire = set()
+            for f1, f2, f3 in cands:
+                if self._triple_member_zero_is_ref_chain(il, meta, m, f1, f2, f3):
+                    fire.add((f1, f2, f3))
+            if not fire:
+                return list(lines)
+            out = list(lines)
+            for i, (st, mm) in enumerate(zip(lines, masked)):
+                spans = []
+                for cm in self._TRIPLE_MEMBER_ZERO_RX.finditer(mm):
+                    if (cm.group(1), cm.group(2), cm.group(3)) in fire:
+                        spans.append((cm.end() - 1, cm.end()))
+                for cm in self._TRIPLE_MEMBER_ZERO_YODA_RX.finditer(mm):
+                    if (cm.group(2), cm.group(3), cm.group(4)) in fire:
+                        spans.append((cm.start(), cm.start() + 1))
+                if not spans:
+                    continue
+                spans.sort()
+                parts, last = [], 0
+                for a, b in spans:
+                    if a < last:
+                        continue
+                    parts.append(st[last:a])
+                    parts.append('null')
+                    last = b
+                parts.append(st[last:])
+                out[i] = ''.join(parts)
+            return out
+        except Exception:
+            return list(lines)
+
     def _null_zero_is_prim(self, tt):
         """True when a declaration spelling provably names a value type."""
         try:
@@ -2073,6 +2254,14 @@ class _FlowMixin:
         # r34's `this.<f1>.<f2>` or the bare-identifier candidates below.
         try:
             lines = self._static_field_zero_rewrite(lines, m)
+        except Exception:
+            pass
+        # r36: the three-hop nested complement. Its regex needs `.f3` before
+        # ==/!=, so it cannot touch r33's `this.<f>`, r34's `this.<f1>.<f2>`,
+        # r35's dotted type base or the bare-identifier candidates below.
+        # A failure here keeps today's spelling unchanged.
+        try:
+            lines = self._triple_member_zero_rewrite(lines, m)
         except Exception:
             pass
         try:
