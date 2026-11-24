@@ -1,6 +1,21 @@
 from il2cpp.prelude import *  # noqa: F401,F403
 from il2cpp.cfg import LBL, _abandon_at_region_close, _ends_flow
 from il2cpp.text import strip_outer
+from il2cpp.names import ident_name, safe_ident, sanitize
+
+# r29: enum-typed switch subject -> value-faithful case labels.  Every input is
+# this MethodDef's own metadata, its own decoded jump table and its own lifted
+# body (the exact ALLOWED_KEYS of the scout rule); no VA, owner, name, source
+# text, sample constant, majority, candidate order or fixture identity is read.
+# Any gate failure returns None and keeps today's `case <int>:` text verbatim.
+_R29_BARE = re.compile(r'^[A-Za-z_]\w*$')
+_R29_UNDER_RANGE = {
+    0x04: (-0x80, 0x7f), 0x05: (0, 0xff),
+    0x06: (-0x8000, 0x7fff), 0x07: (0, 0xffff),
+    0x08: (-0x80000000, 0x7fffffff), 0x09: (0, 0xffffffff),
+    0x0a: (-0x8000000000000000, 0x7fffffffffffffff),
+    0x0b: (0, 0xffffffffffffffff),
+}
 
 class _EmitMixin:
     def _edge(self, src: int, dst: int, out: List[str]):
@@ -302,6 +317,115 @@ class _EmitMixin:
     # matches the subtraction and nothing else.
     _SUBK_RX = re.compile(r'^(.+?) - (\d+)$')
 
+    def _enum_switch_case_labels(self, idx, vals, blocks):
+        """One label per emitted case value, or None to keep `case N:`.
+
+        Emit-side twin of validation_reports/r29_scout/rule.py::decide.  The
+        case integers `vals` are the native-table positions this switch is
+        about to print, in emission order; declining is always silent.
+        """
+        # G1 -- bare subject bound uniquely to one of THIS method's parameters
+        if not isinstance(idx, str) or not _R29_BARE.match(idx):
+            return None
+        L = getattr(self, 'L', None)
+        il = getattr(L, 'il', None)
+        meta = getattr(L, 'meta', None)
+        m = getattr(L, '_current_method', None)
+        if il is None or meta is None or m is None:
+            return None
+        try:
+            hits = [p for p in meta.method_params(m)
+                    if ident_name(p.name) == idx]
+        except Exception:
+            return None
+        if len(hits) != 1:
+            return None
+        # exactly one switch in this lifted body; a multi-switch body is
+        # ambiguous about which table backs these labels
+        if sum(1 for bl in blocks if getattr(bl, 'switch_targets', None)) != 1:
+            return None
+        # G2 -- closed, top-level, non-generic enum TypeDef with readable
+        # member constants whose names are the identifiers enum_body emits.
+        types = getattr(il, 'types', ())
+        pt = types[hits[0].type] if 0 <= hits[0].type < len(types) else None
+        if pt is None:
+            return None
+        try:
+            if il._type_enum(pt) not in (0x11, 0x12):
+                return None
+            tdi = il.td_of_ty(pt)
+            if tdi is None or not (0 <= tdi < len(meta.typedefs)):
+                return None
+            etd = meta.typedefs[tdi]
+            if not (getattr(etd, 'is_enum', False)
+                    and getattr(etd, 'is_valuetype', False)
+                    and getattr(etd, 'generic_container', -1) == -1
+                    and getattr(etd, 'declaring', -1) < 0):
+                return None
+            mm = il.enum_members(tdi)
+            if not mm:
+                return None
+            pairs = tuple(sorted((nm, int(v)) for v, nm in mm.items()))
+            if not pairs or not all(safe_ident(sanitize(nm)) == nm
+                                    for nm, _ in pairs):
+                return None
+            spelling = il.type_name(pt)
+            if not (isinstance(spelling, str) and spelling
+                    and all(_R29_BARE.match(s)
+                            for s in spelling.split('.'))):
+                return None
+            # legal constant range of the enum's underlying integer type, so
+            # an unnamed cast can never spell a value Roslyn calls CS0221
+            ute = None
+            if 0 <= getattr(etd, 'element', -1) < len(types):
+                ute = il._type_enum(types[etd.element])
+            if ute is None:
+                for fi in meta.type_fields(etd):
+                    f = meta.fields[fi]
+                    if f.name == 'value__' and 0 <= f.type < len(types):
+                        ute = il._type_enum(types[f.type])
+                        break
+            rng = _R29_UNDER_RANGE.get(ute)
+            if rng is None:
+                return None
+        except Exception:
+            return None
+        # G3 -- exactly one decoded jump table whose entry count is the case
+        # count; one label per native entry, never read from frozen text.
+        try:
+            insns = getattr(self, '_flat_insns', ()) or ()
+            seen, tables = set(), []
+            for j, x in enumerate(insns):
+                if x.mnemonic == Mnemonic.JMP and x.op0_kind == OpKind.REGISTER:
+                    r = self._jump_table(insns, j, self.entry_ip, self.last_ip)
+                    if r[0] and r[2] not in seen:
+                        seen.add(r[2])
+                        tables.append(len(r[0]))
+        except Exception:
+            return None
+        if len(tables) != 1 or tables[0] < 2 or tables[0] != len(vals):
+            return None
+        if len(set(vals)) != len(vals):
+            return None  # duplicate C# case labels are CS0152
+        if any(not (rng[0] <= v <= rng[1]) for v in vals):
+            return None  # out-of-underlying-range cast is CS0221
+        # G4 -- named member where a constant matches, cast where it does not
+        byval = {}
+        for nm, v in pairs:
+            if not _R29_BARE.match(nm):
+                return None
+            if v in byval and byval[v] != nm:
+                return None
+            byval[v] = nm
+        labels = []
+        for v in vals:
+            if v in byval:
+                labels.append('case %s.%s:' % (spelling, byval[v]))
+            else:
+                inner = '(%d)' % v if v < 0 else str(v)
+                labels.append('case (%s)%s:' % (spelling, inner))
+        return labels
+
     def _emit_switch(self, blocks, b, stop, in_loop, out, depth):
         """Inline the case bodies of a jump-table dispatch. Targets shared by
         several case values collapse into one section with stacked labels."""
@@ -327,13 +451,23 @@ class _EmitMixin:
         if J >= 0 and (J in stop or blocks[J].consumed or J == b.bid):
             J = -1
         roots = {g[0] for g in groups}
+        # r29: spell enum-typed case labels with the parameter's own enum.
+        # `vals` is exactly the order the labels are emitted below, so the
+        # rule's ordered (old,new) answers map one-to-one onto this switch.
+        vals = [cv + base for tb, cvs in groups for cv in cvs]
+        enum_labels = self._enum_switch_case_labels(idx, vals, blocks)
         out.append('switch (%s)' % idx)
         out.append('{')
         self._brace_push('switch')
         self._sw_depth += 1
+        lpos = 0
         for tb, cvs in groups:
             for cv in cvs:
-                out.append('case %d:' % (cv + base))
+                if enum_labels is None:
+                    out.append('case %d:' % (cv + base))
+                else:
+                    out.append(enum_labels[lpos])
+                lpos += 1
             out.append('{')
             self._brace_push('case')
             sub: List[str] = []
