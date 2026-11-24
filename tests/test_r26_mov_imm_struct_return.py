@@ -243,16 +243,22 @@ def test_r19_r25_functions_ast_identical():
                 for m in n.body:
                     if isinstance(m, ast.FunctionDef) \
                             and m.name == '_return_literal_text':
-                        # strip the additive r26 Assign/If from the current AST
-                        m.body = [s for s in m.body
-                                  if not (isinstance(s, ast.Assign)
-                                          and any(isinstance(t, ast.Name)
-                                                  and t.id == 'mov_imm_struct'
-                                                  for t in s.targets))
-                                  and not (isinstance(s, ast.If)
-                                           and isinstance(s.test, ast.Compare)
-                                           and isinstance(s.test.left, ast.Name)
-                                           and s.test.left.id == 'mov_imm_struct')]
+                        # strip the additive r26 AND r27 Assign/If nodes so
+                        # the guard's meaning is unchanged: r19-r26 emission
+                        # logic stays byte-for-byte identical.
+                        additive = {'mov_imm_struct', 'u8_allbits'}
+
+                        def is_additive(s):
+                            if isinstance(s, ast.Assign):
+                                return any(isinstance(t, ast.Name)
+                                           and t.id in additive
+                                           for t in s.targets)
+                            return (isinstance(s, ast.If)
+                                    and isinstance(s.test, ast.Compare)
+                                    and isinstance(s.test.left, ast.Name)
+                                    and s.test.left.id in additive)
+
+                        m.body = [s for s in m.body if not is_additive(s)]
                         return ast.dump(m)
         raise AssertionError('_return_literal_text not found')
 

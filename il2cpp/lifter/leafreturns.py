@@ -1509,3 +1509,182 @@ def recover_mov_imm_struct_return(lift, text, return_ty, rv=None):
         return expr if fired else None
     except (AttributeError, IndexError, KeyError, TypeError, ValueError, OverflowError, StopIteration):
         return None
+
+
+# ---------------------------------------------------------------------------
+# r27: ELEMENT_TYPE_U8 returned from an exact `mov RAX, imm64 ; ret` leaf.
+#
+# A method whose OWN metadata return type is closed ELEMENT_TYPE_U8 (0x0b),
+# register-returned (not byref, not sret, not generic), and whose decoded extent
+# is exactly `mov RAX, imm64 ; ret` with bit 63 of the immediate set, prints
+# that value TODAY with its signed-64 spelling (e.g. `return -1;`).  C# has no
+# implicit conversion from a negative literal to ulong (hard CS0031), and the
+# sign is wrong for the declared unsigned type.  The fix is the exact unsigned
+# decimal of THIS instruction's immediate with the `UL` suffix.
+#
+# The decision below is the executable twin of validation_reports/r27_scout/
+# rule.py.  Its ONLY inputs are this MethodDef's own return signature, its own
+# decoded native extent and its own printed literal -- the exact ALLOWED_KEYS
+# set.  No VA, owner, method name, source text, sample constant, majority,
+# candidate order, fixture or owner identity is consulted.  Its TE set
+# {U8=0x0b} is disjoint from r23's signed-narrow {I1/I2/I4=0x04/0x06/0x08};
+# every earlier recovery declines this signature, and this one declines theirs.
+# Every decline path returns None, i.e. today's byte-identical spelling.
+_U8_TE = 0x0B
+_U8_SHAPE = "mov_rax_imm64_ret"
+_U8_ALLOWED_KEYS = frozenset((
+    # --- this MethodDef's OWN return signature ---
+    "ret_te", "ret_closed", "ret_is_byref", "ret_sret", "ret_generic",
+    # --- this MethodDef's OWN decoded native extent ---
+    "native_shape", "imm_width", "imm64", "byte_exact", "one_block",
+    "one_exit", "no_prefix", "no_eh",
+    # --- this MethodDef's OWN lifted body ---
+    "body_literal",
+))
+_U8_IMM_KINDS = (OpKind.IMMEDIATE32TO64, OpKind.IMMEDIATE64) if HAVE_ICED else ()
+
+
+def _u8_allbits_decision(facts):
+    """Verbatim mirror of the proven scout rule: (fires, return line) or decline."""
+    if set(facts) != _U8_ALLOWED_KEYS:
+        raise ValueError("rule facts have forbidden/missing keys: %r" %
+                         (set(facts) ^ _U8_ALLOWED_KEYS,))
+
+    # G1 -- own return signature: closed ELEMENT_TYPE_U8, register-returned,
+    # not byref, not sret, not from a generic method.  This is the ONLY gate
+    # that separates the witness from its byte-identical long (I8) twin.
+    g1 = (facts["ret_te"] == _U8_TE and facts["ret_closed"]
+          and not facts["ret_is_byref"] and not facts["ret_sret"]
+          and not facts["ret_generic"])
+    if not g1:
+        return False, None
+
+    # G2 -- one byte-exact `mov RAX, imm64 ; ret`, one block, one exit, no
+    # segment/REP prefix, no EH boundary.  imm64 is decoded from THIS method's
+    # bytes (iced normalizes a sign-extended imm32 to its full 64-bit value).
+    g2 = (facts["native_shape"] == _U8_SHAPE and facts["imm_width"] == 8
+          and facts["byte_exact"] and facts["one_block"] and facts["one_exit"]
+          and facts["no_prefix"] and facts["no_eh"])
+    if not g2:
+        return False, None
+
+    # G3 -- bit 63 set: the immediate's signed-64 spelling is negative, hence
+    # wrong for an unsigned return.  A positive imm64 already prints its exact
+    # unsigned value and needs no change.
+    imm = facts["imm64"]
+    if (not isinstance(imm, int) or isinstance(imm, bool)
+            or not (0 <= imm < (1 << 64)) or imm < (1 << 63)):
+        return False, None
+
+    # G4 -- the printed literal IS that immediate's signed-64 spelling (value
+    # identity, not a sample constant or source-text lookup).
+    signed = imm - (1 << 64)
+    if facts["body_literal"] != signed:
+        return False, None
+
+    return True, "return %dUL;" % imm
+
+
+def recover_u8_allbits_return(lift, text, return_ty, rv=None):
+    """Spell a high-bit U8 leaf return as its exact unsigned `UL` literal.
+
+    Four decline-by-default gates, all decided from THIS MethodDef's own
+    metadata, its own decoded native extent and its own printed return
+    literal:
+
+      1. the return signature is closed ELEMENT_TYPE_U8, register-returned,
+         not byref, not sret, not generic, and agrees with the emitter's type;
+      2. the decoded extent is exactly `mov RAX, imm64 ; ret` -- two
+         instructions, byte-for-byte identical to the raw binary, one block,
+         one exit, no memory/register operand, prefix or EH boundary;
+      3. bit 63 of the decoded immediate is set, so today's signed spelling is
+         negative and cannot convert to ulong;
+      4. the printed literal IS that immediate's signed-64 spelling and RAX
+         still holds the very Expr the mov wrote (identity, not same spelling).
+
+    Disjoint from r19-r26: those need a field load, a zero/reference/char
+    return, a signed narrow / enum / float return or a one-field struct.  The
+    long twin with the SAME bytes and VA declines at G1 (I8, not U8).  Every
+    decline path leaves today's spelling byte-identical.
+    """
+    if not HAVE_ICED or not text or not re.fullmatch(r'-?\d+', str(text)):
+        return None
+    try:
+        il = lift.il
+        m = getattr(lift, '_current_method', None)
+        if m is None or not 0 <= m.return_type < len(il.types):
+            return None
+        rty = il.types[m.return_type]
+        if not isinstance(rty, tuple) or len(rty) != 2 \
+                or not isinstance(return_ty, tuple) or len(return_ty) != 2 \
+                or (rty[1] >> 29) & 1 or (return_ty[1] >> 29) & 1 \
+                or m.generic_container != -1:
+            return None
+        if il._type_enum(rty) != _U8_TE or il._type_enum(return_ty) != _U8_TE:
+            return None
+        key = il._closed_type_key(rty)
+        if key is None or key != il._closed_type_key(return_ty):
+            return None
+        # gate 2 -- one exact two-instruction decoded extent, one block/exit.
+        blocks = getattr(lift, '_blocks', None)
+        if blocks is None or len(blocks) != 1:
+            return None
+        block = getattr(getattr(lift, 'out', None), 'block', None)
+        if block is None or block is not blocks[0] \
+                or len(block.insns) != 2 or block.bid != 0 or block.preds:
+            return None
+        n_returns = sum(1 for b in blocks for ins in b.insns
+                        if getattr(ins, 'flow_control', None) == FlowControl.RETURN)
+        if n_returns != 1:
+            return None
+        mov, ret = block.insns
+        if mov.ip != m.addr or mov.next_ip != ret.ip or ret.ip != lift._cur_ip:
+            return None
+        if mov.mnemonic != Mnemonic.MOV or mov.op_count != 2 \
+                or mov.op0_kind != OpKind.REGISTER \
+                or mov.op0_register != IReg.RAX \
+                or mov.op1_kind not in _U8_IMM_KINDS \
+                or mov.segment_prefix != IReg.NONE \
+                or mov.has_rep_prefix or mov.has_repne_prefix:
+            return None
+        if ret.mnemonic != Mnemonic.RET or ret.op_count != 0 or ret.len != 1 \
+                or ret.segment_prefix != IReg.NONE \
+                or ret.has_rep_prefix or ret.has_repne_prefix:
+            return None
+        offset = il.bin.va2off(m.addr)
+        if offset is None or not 0 <= offset < len(il.bin.d):
+            return None
+        span = mov.len + ret.len
+        raw = bytes(il.bin.d[offset:offset + span])
+        fresh = list(Decoder(64, raw, ip=m.addr))
+        byte_exact = (len(fresh) == 2
+                      and all(a == b for a, b in zip(block.insns, fresh)))
+        eh = getattr(il, 'eh_regions', None)
+        no_prefix = all(i.segment_prefix == IReg.NONE and not i.has_rep_prefix
+                        and not i.has_repne_prefix for i in (mov, ret))
+        # gates 3/4 -- the immediate is read from THIS instruction; the body
+        # literal and the tracked RAX value must be that immediate's spelling.
+        imm = int(mov.immediate(1)) & ((1 << 64) - 1)
+        if getattr(lift, '_return_reg', 'RAX') != 'RAX':
+            return None
+        value = rv if rv is not None else dict.get(lift.regs, 'RAX')
+        if value is None or value is not dict.get(lift.regs, 'RAX') \
+                or getattr(value, '_unk', False) or getattr(value, '_no_bind', False) \
+                or value.text != text or value.kind != 'int':
+            return None
+        facts = dict(
+            ret_te=il._type_enum(rty), ret_closed=bool(key is not None),
+            ret_is_byref=bool((rty[1] >> 29) & 1),
+            ret_sret=bool(il.returns_sret(rty)),
+            ret_generic=(m.generic_container != -1),
+            native_shape=_U8_SHAPE, imm_width=8, imm64=imm,
+            byte_exact=byte_exact, one_block=True, one_exit=(n_returns == 1),
+            no_prefix=no_prefix, no_eh=not (eh is not None and eh(m.addr)),
+            body_literal=int(text),
+        )
+        fired, corrected = _u8_allbits_decision(facts)
+        # `_return_literal_text` returns an EXPRESSION; its caller supplies the
+        # `return ` and `;`.  The scout rule spells the whole C# line.
+        return corrected[7:-1] if fired else None
+    except (AttributeError, IndexError, KeyError, TypeError, ValueError, OverflowError, StopIteration):
+        return None

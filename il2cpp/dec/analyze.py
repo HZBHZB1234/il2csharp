@@ -12,6 +12,7 @@ from il2cpp.lifter.leafreturns import (
     recover_reference_zero_return, recover_char_zero_return,
     recover_mov_imm_signed_return, recover_unnamed_enum_return,
     recover_nan_payload_return, recover_mov_imm_struct_return,
+    recover_u8_allbits_return,
 )
 
 # Inline `re.<fn>("literal", ...)` calls hoisted to compiled patterns:
@@ -1768,6 +1769,15 @@ class _AnalyzeMixin:
         nan_payload = recover_nan_payload_return(L, text, rty, rv)
         if nan_payload is not None:
             return nan_payload
+        # r27: a closed U8 return from an exact `mov RAX,imm64 ; ret` leaf must
+        # spell its high-bit immediate as an unsigned `UL` literal, not the
+        # signed -1 that is a hard CS0031. Additive and checked BEFORE r23:
+        # r23's TE set {I1,I2,I4} is disjoint from U8, so it declines these
+        # witnesses today -- the explicit order also stops a future widening of
+        # r23 taking them over. The byte-identical long twin declines at G1.
+        u8_allbits = recover_u8_allbits_return(L, text, rty, rv)
+        if u8_allbits is not None:
+            return u8_allbits
         # r23: the return-side twin of the store-side `_fimm` signed-width
         # proof -- a signed narrow integer returned by an exact mov-imm leaf
         # prints its immediate's two's-complement value. Declines on every

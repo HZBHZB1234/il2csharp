@@ -363,6 +363,42 @@ class _StripR26(_StripR25):
         return super().visit_ImportFrom(node)
 
 
+class _StripR27(_StripR26):
+    """Also strip ONLY r27's additive nodes so the r19-r25 AST guard survives.
+
+    r27 is a new additive recovery beside r25/r26, not a change to any earlier
+    function: its module constants, its two helpers, its import and its call
+    in `_return_literal_text` are the only new nodes. Stripping them keeps this
+    guard's meaning -- r19-r25 functions stay byte-for-byte unchanged.
+    """
+
+    def visit_Assign(self, node):
+        names = [n.id for t in node.targets for n in ast.walk(t)
+                 if isinstance(n, ast.Name)]
+        if names and all(n.startswith('_U8_') or n == 'u8_allbits'
+                         for n in names):
+            return None
+        return super().visit_Assign(node)
+
+    def visit_If(self, node):
+        t = node.test
+        if isinstance(t, ast.Compare) and isinstance(t.left, ast.Name) \
+                and t.left.id == 'u8_allbits':
+            return None
+        return super().visit_If(node)
+
+    def visit_FunctionDef(self, node):
+        if node.name in ('_u8_allbits_decision',
+                         'recover_u8_allbits_return'):
+            return None
+        return super().visit_FunctionDef(node)
+
+    def visit_ImportFrom(self, node):
+        node.names = [a for a in node.names
+                      if a.name != 'recover_u8_allbits_return']
+        return super().visit_ImportFrom(node)
+
+
 def _at_head(rel, rev='c5d1096'):
     out = subprocess.run(['git', 'show', '%s:%s' % (rev, rel)],
                          cwd=str(MAIN), capture_output=True, text=True)
@@ -378,7 +414,7 @@ def test_r19_r24_code_ast_identical(rel):
     """Every r19-r24 recovery and the earlier emission logic are untouched."""
     cur = ast.parse((ROOT / rel).read_text(encoding='utf-8'))
     base = ast.parse(_at_head(rel))
-    assert ast.dump(_StripR26().visit(cur)) == ast.dump(base)
+    assert ast.dump(_StripR27().visit(cur)) == ast.dump(base)
 
 
 FIXTURES = {
@@ -393,7 +429,9 @@ FIXTURES = {
         hashes=('10b2e9ef1fe0783e4a0bac6ebf8ebd1c94a194917e307d67ed78fd7c25094dc0',
                 '2a5cf4a8681497d9bd64aebc0bb0343268a212438a3a44344ea2305d7389482a')),
 }
-# (fixture, MethodDef row, expected body): 4 fires + 6 byte-identical controls
+# (fixture, MethodDef row, expected body): 4 fires + 6 controls.
+# mi 7796 is the r27 HANDOFF: it was the U8 -1 control here, and r27 now spells
+# its own high-bit immediate as `UL`. Its dedicated pin is test_r27_*.
 ROWS = [
     ('unitask', 7798, CORRECT_F32),
     ('unitask', 7799, CORRECT_F64),
@@ -401,7 +439,7 @@ ROWS = [
     ('survivors-roguelike-kit', 9576, CORRECT_F64),
     ('unitask', 7794, 'return 4294967295;'),
     ('unitask', 7795, 'return -1;'),
-    ('unitask', 7796, 'return -1;'),
+    ('unitask', 7796, 'return 18446744073709551615UL;'),
     ('survivors-roguelike-kit', 42934, 'return x;'),
     ('survivors-roguelike-kit', 42938, 'return x;'),
     ('survivors-roguelike-kit', 42943, 'return x;'),
