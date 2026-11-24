@@ -324,8 +324,13 @@ class _StripR31(ast.NodeTransformer):
     'il2cpp/dec/analyze.py',
 ])
 def test_r19_r28_recovery_files_ast_identical(rel):
-    cur = _StripR31().visit(ast.parse((ROOT / rel).read_text(encoding='utf-8')))
-    assert ast.dump(cur) == ast.dump(ast.parse(_at_head(rel)))
+    strip = _StripR31()
+    cur = strip.visit(ast.parse((ROOT / rel).read_text(encoding='utf-8')))
+    # HEAD may already contain r31 (suite run at/after the r31 commit); strip
+    # it there too so the guard compares r19-r28 code in both arms regardless
+    # of the checkout position.
+    base = strip.visit(ast.parse(_at_head(rel)))
+    assert ast.dump(cur) == ast.dump(base)
 
 
 # --------------------------------------------------------------------------
