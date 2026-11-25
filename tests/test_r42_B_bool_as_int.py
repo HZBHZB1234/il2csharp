@@ -29,6 +29,27 @@ import pytest
 from il2cpp.dec.build import _BuildMixin
 from il2cpp.dec import boolasint as BA
 
+
+@pytest.fixture(autouse=True)
+def _restore_module_generation():
+    """Keep this file's sys.modules purging from leaking to later files.
+
+    _fresh() deletes every ``il2cpp.*``/``corpus_common`` module and re-imports
+    them. Later test modules (e.g. test_stack_scalar_zero_register.py) bind
+    their classes at collection time, so leaving the new generation in place
+    makes their run-time imports a different class object. Snapshot the
+    collection-time modules once and restore them after every test.
+    """
+    keys = [k for k in sys.modules
+            if k == 'il2cpp' or k.startswith('il2cpp.') or k == 'corpus_common']
+    saved = {k: sys.modules[k] for k in keys}
+    yield
+    for k in list(sys.modules):
+        if k == 'il2cpp' or k.startswith('il2cpp.') or k == 'corpus_common':
+            del sys.modules[k]
+    sys.modules.update(saved)
+
+
 # Revert detector: none of these exists at the pre-edit HEAD dd483b5.
 assert hasattr(_BuildMixin, '_r42B_bool_int_body_pass'), \
     'r42-B product seam missing from il2cpp/dec/build.py'
