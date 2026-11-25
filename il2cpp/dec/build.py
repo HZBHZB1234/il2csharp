@@ -384,6 +384,31 @@ class _BuildMixin:
         from il2cpp.dec.boolasint import rewrite_bool_as_int
         return rewrite_bool_as_int(self, m, lines)
 
+    def _r43_refzero_body_pass(self, m: MethodDef, lines: List[str]) -> List[str]:
+        """r43-A body-text choke: the last, fully rendered body lines.
+
+        The new mechanism lives in il2cpp/dec/refzeroassign.py; this method
+        hands it the MethodDef, THIS fixture's Il2Cpp, the exact extent decoded
+        for that method and the final lines.  It re-SPELLS a bare `X = 0;` on a
+        local whose OWN body declaration is `string`/`T[]` as `X = null;`,
+        disjoint from the r33--r37 `== 0` comparison passes and from every
+        r19--r42 literal/cast/retype product.  Run outermost so it sees the
+        final spellings; a decline returns the input object byte-for-byte.
+        """
+        from il2cpp.dec.refzeroassign import rewrite_refzero_assignments
+        return rewrite_refzero_assignments(self, m, lines)
+
+    def _r43_bool01_body_pass(self, m: MethodDef, lines: List[str]) -> List[str]:
+        """r43-B body-text choke: the last, fully rendered body lines.
+
+        The new mechanism lives in il2cpp/dec/boolzeroone.py; it replaces only
+        the literal token of whole-statement `bool X = 0/1;` / `X = 0/1;` on a
+        bool home with all-Boolean uses (CS0029 -> false/true), disjoint from
+        r42-B's bool-as-int retype.  Outermost; a decline is byte-for-byte.
+        """
+        from il2cpp.dec.boolzeroone import rewrite_bool_zero_one
+        return rewrite_bool_zero_one(self, m, lines)
+
     def lift_method(self, m: MethodDef, td: TypeDef) -> List[str]:
         # Recovery is transactional: normal state/output always belongs to
         # this decompiler; a proved attempt runs in a disjoint arena.
@@ -391,12 +416,15 @@ class _BuildMixin:
         baseline = self._lift_method(m, td)
         self._entry_int32_status = 'disabled'
         if not getattr(self, '_entry_int32_recovery', True):
-            return self._r42B_bool_int_body_pass(
-                m, self._r42_enum_body_pass(
-                    m, self._r42_uint_body_pass(
-                        m, self._r41_int_body_pass(
-                            m, self._r40_char_body_pass(
-                                m, self._r30_zero_rax_body_pass(m, baseline))))))
+            return self._r43_bool01_body_pass(
+                m, self._r43_refzero_body_pass(
+                    m, self._r42B_bool_int_body_pass(
+                        m, self._r42_enum_body_pass(
+                            m, self._r42_uint_body_pass(
+                                m, self._r41_int_body_pass(
+                                    m, self._r40_char_body_pass(
+                                        m, self._r30_zero_rax_body_pass(
+                                            m, baseline))))))))
         self._entry_int32_status = 'not-candidate'
         insns = getattr(self, '_flat_insns', ())
         # Keep the overwhelmingly common path free of recovery imports/cache
@@ -406,20 +434,26 @@ class _BuildMixin:
                 or getattr(self.L, '_current_method', None) is not m
                 or not insns or len(insns) > 512
                 or not any(ins.mnemonic == Mnemonic.CVTDQ2PS for ins in insns)):
-            return self._r42B_bool_int_body_pass(
-                m, self._r42_enum_body_pass(
-                    m, self._r42_uint_body_pass(
-                        m, self._r41_int_body_pass(
-                            m, self._r40_char_body_pass(
-                                m, self._r30_zero_rax_body_pass(m, baseline))))))
+            return self._r43_bool01_body_pass(
+                m, self._r43_refzero_body_pass(
+                    m, self._r42B_bool_int_body_pass(
+                        m, self._r42_enum_body_pass(
+                            m, self._r42_uint_body_pass(
+                                m, self._r41_int_body_pass(
+                                    m, self._r40_char_body_pass(
+                                        m, self._r30_zero_rax_body_pass(
+                                            m, baseline))))))))
         from il2cpp.dec.entrycapture import recover_entry_int32
-        return self._r42B_bool_int_body_pass(
-            m, self._r42_enum_body_pass(
-                m, self._r42_uint_body_pass(
-                    m, self._r41_int_body_pass(
-                        m, self._r40_char_body_pass(
-                            m, self._r30_zero_rax_body_pass(
-                                m, recover_entry_int32(self, m, td, baseline)))))))
+        return self._r43_bool01_body_pass(
+            m, self._r43_refzero_body_pass(
+                m, self._r42B_bool_int_body_pass(
+                    m, self._r42_enum_body_pass(
+                        m, self._r42_uint_body_pass(
+                            m, self._r41_int_body_pass(
+                                m, self._r40_char_body_pass(
+                                    m, self._r30_zero_rax_body_pass(
+                                        m, recover_entry_int32(
+                                            self, m, td, baseline)))))))))
 
     def _lift_method(self, m: MethodDef, td: TypeDef) -> List[str]:
         # the proven EH helper set is evidence about the binary, not about
