@@ -20,8 +20,10 @@ REVERT DETECTOR: module-level assertions name the new product entry points, so
 collection fails on the pre-edit HEAD 69d5573.  A monkeypatch neutralises the
 path and proves the witness lines return to their bare uint spelling; real
 fixture tests re-lift the fire/control/decline shapes from the checked-out
-source.  Real-fixture Il2Cpp instances get a private synthetic-VA allocator so
-re-lifting cannot advance the process-wide counter (cf. test_r40_char_narrow).
+source.  Each real-fixture test loads its own Il2Cpp with a private synthetic-VA
+allocator and rebinds product symbols from the current sys.modules generation,
+so it is order-independent even after sibling A/B tests purge/re-import
+il2cpp.* (cf. commit 3df3be3, test_r40_char_narrow).
 """
 import hashlib
 import importlib.util
@@ -46,7 +48,9 @@ for _name in ('ALLOWED_KEYS', 'FORBIDDEN', 'decide', 'body_facts', 'native_facts
 
 ROOT = Path(__file__).resolve().parents[1]
 MAIN = Path(r'E:\desktop\work\LimbusDecompile\il2csharp')
-SCOUT = MAIN / 'validation_reports' / 'r41_scout'
+# Pins/rule are source-controlled evidence: read them from THIS checkout, not
+# from the absolute owner-machine path (which may hold an older revision).
+SCOUT = ROOT / 'validation_reports' / 'r41_scout'
 PINS = json.loads((SCOUT / 'pins.json').read_text(encoding='utf-8'))
 CENSUS = json.loads((SCOUT / 'census.json').read_text(encoding='utf-8'))
 VERDICT = json.loads((SCOUT / 'verdict.json').read_text(encoding='utf-8'))
@@ -74,27 +78,34 @@ FIXTURE_REL = {
     'survivors-roguelike-kit': ('fixtures/survivors-roguelike-kit/build/RoguelikeKit_Data/il2cpp_data/Metadata/global-metadata.dat',
                                 'fixtures/survivors-roguelike-kit/build/GameAssembly.dll'),
 }
-_LOAD = {}
-
-
-def _il(fid):
-    if fid not in _LOAD:
-        mp, bp = FIXTURE_REL[fid]
-        il = load(str(ROOT), str(MAIN / mp), str(MAIN / bp))
-        # Test isolation: private allocator, so re-lifting does not advance
-        # types._SYNTH_NEXT_VA that test_warm_daemon pins at its default.
-        il.__dict__['_synthetic_allocator'] = [0x70000000]
-        _LOAD[fid] = il
-    return _LOAD[fid]
-
-
 from corpus_common import load, sha256 as fsha  # noqa: E402  (sys.path from ROOT/tools)
 
 
+def _product():
+    """Resolve the product symbols from the CURRENT sys.modules generation.
+
+    Sibling A/B tests (r31-r37) purge ``il2cpp.*`` and re-import it from their
+    own tree.  Symbols captured at collection time then belong to an older
+    module generation, while the current ``build.py`` resolves the r41 choke
+    through sys.modules on every lift.  Rebinding here keeps the re-lift
+    classes, the fixture object and any monkeypatch on ONE generation, so this
+    module passes both alone and in the full-suite collection order.
+    """
+    import importlib
+    from il2cpp import Decompiler as _D, Lifter as _L
+    return (_D, _L, importlib.import_module('il2cpp.dec.intsigned'))
+
+
 def _relift(fid, mi):
-    il = _il(fid)
+    # Load per test (never a module-level cached Il2Cpp) and give THIS instance
+    # a private synthetic-VA allocator, so re-lifting neither reads nor
+    # advances types._SYNTH_NEXT_VA (cf. commit 3df3be3).
+    D, L, _cur_is = _product()
+    mp, bp = FIXTURE_REL[fid]
+    il = load(str(ROOT), str(MAIN / mp), str(MAIN / bp))
+    il.__dict__['_synthetic_allocator'] = [0x70000000]
     m = il.meta.methods[mi]
-    dec = Decompiler(Lifter(il))
+    dec = D(L(il))
     return [str(x) for x in dec.lift_method(m, il.meta.typedefs[m.declaring])]
 
 
@@ -186,12 +197,37 @@ def test_scout_forbidden_input_mutation_battery_zero_changes():
 
 
 def test_census_and_spelling_thresholds():
+    # Re-derived from FRESH HEAD re-lifts of both fixtures (not frozen trees):
+    # the old 133/84 fire set was incomplete (e.g. unitask mi311).
     assert CENSUS['bucket_counts'] == {
-        'FIRE': 133, 'wide_accum_decline': 9, 'not_fresh': 5}
-    assert CENSUS['n_rows'] == 147 and len(CENSUS['fire_methoddefs']) == 84
-    assert len(FIRE) == 133 and len(BYTE_CTRL) == 18
+        'FIRE': 613, 'wide_accum_decline': 163, 'not_fresh': 5}
+    assert CENSUS['n_rows'] == 781 and len(CENSUS['fire_methoddefs']) == 297
+    assert len(FIRE) == 451 and len(BYTE_CTRL) == 18
     assert len({(p['fixture'], p['mi'], p['va']) for p in BYTE_CTRL}) == 8
     assert len(WIDE) == 9 and len(STALE) == 5
+
+
+def test_fresh_head_census_every_fire_row_is_pinned():
+    """No fire discovered at HEAD may remain outside pins/A-B."""
+    fresh = json.loads((ROOT / 'validation_reports' / 'r41_scout' /
+                        'fresh_census.json').read_text(encoding='utf-8'))
+    assert fresh['head'] == CENSUS['repair_head']
+    assert fresh['lift_errors'] == 0
+    rows = {(p['fixture'], p['mi'], p['var'], p['literal'], p['line'].strip())
+            for p in FIRE}
+    for r in fresh['rows']:
+        if r['bucket'] != 'FIRE':
+            continue
+        assert (r['fixture'], r['mi'], r['var'], r['literal'],
+                r['line'].strip()) in rows, r
+    assert any(p['fixture'] == 'unitask' and p['mi'] == 311
+               and p['va'] == '0x180d38660' and p['expected_line'].strip() ==
+               'num1 = -1;' for p in FIRE)
+    # The un-gated full scan also caught survivors mi40364, which the
+    # immediate-gated cross-check missed because its pre-lift decode returned
+    # a stale extent; it is pinned too.
+    assert any(p['fixture'] == 'survivors-roguelike-kit' and p['mi'] == 40364
+               and p['expected_line'].strip() == 'num2 = -12;' for p in FIRE)
     assert IS.spelling(2 ** 31) == '-2147483648'
     assert IS.spelling(4294967295) == '-1'
     assert IS.spelling(4286611584) == '-8355712'
@@ -345,7 +381,7 @@ def test_roslyn_old_new_and_controls():
 # 3. real fixtures: every witness fires, every pinned control stays identical
 # ---------------------------------------------------------------------------
 
-WITNESS_MIS = [('unitask', 189), ('unitask', 224),
+WITNESS_MIS = [('unitask', 189), ('unitask', 224), ('unitask', 311),
                ('unitask', 30312), ('survivors-roguelike-kit', 69680)]
 
 
@@ -402,8 +438,12 @@ def test_real_fixture_wide_accumulators_byte_identical(mi):
 
 
 def test_revert_detector_neutralised_path_restores_old_spelling(monkeypatch):
-    monkeypatch.setattr(IS, 'rewrite_int_uint_literals',
-                        lambda dec, m, body: body)
+    neutral = lambda dec, m, body: body
+    # Patch the module generation that build.py will import during this lift,
+    # not only the collection-time reference (sibling A/B tests re-import
+    # il2cpp.* and leave the captured reference stale).
+    monkeypatch.setattr(IS, 'rewrite_int_uint_literals', neutral)
+    monkeypatch.setattr(_product()[2], 'rewrite_int_uint_literals', neutral)
     body = _relift('unitask', 189)
     assert _has(body, 'int num1 = 4294967295;')
     assert not _has(body, 'int num1 = -1;')
