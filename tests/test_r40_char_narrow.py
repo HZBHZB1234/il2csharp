@@ -73,7 +73,13 @@ _LOAD = {}
 def _il(fid):
     if fid not in _LOAD:
         mp, bp = FIXTURE_REL[fid]
-        _LOAD[fid] = load(str(ROOT), str(MAIN / mp), str(MAIN / bp))
+        il = load(str(ROOT), str(MAIN / mp), str(MAIN / bp))
+        # Test isolation: give this Il2Cpp its own synthetic-VA allocator so
+        # re-lifting does not advance the process-wide types._SYNTH_NEXT_VA.
+        # The daemon's test_synth_base_is_not_the_module_default pins that
+        # counter at its initial value; a shared allocator would leak into it.
+        il.__dict__['_synthetic_allocator'] = [0x70000000]
+        _LOAD[fid] = il
     return _LOAD[fid]
 
 
