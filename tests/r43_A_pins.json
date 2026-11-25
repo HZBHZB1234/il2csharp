@@ -1,0 +1,2213 @@
+{
+ "head": "ee8930530bd5f34085a347f24fe96e605498d6be",
+ "source_fingerprint": "acc9b4f99f91627fec45e7facdba01736a95ade3936ca0cf1a3f8898e44b6ffa",
+ "scout_head": "1872bfb29595ebc5bc4b91766c494b8155b8ebf7",
+ "scout_fingerprint": "f5a4724683368e96cc73e183274303266bd5eaa3715b32a1687375b6b9d2a6f7",
+ "derivation": "FRESH HEAD ee89305 re-lifts in C:/Temp/_r43_A_base_t165wt (A) and C:/Temp/_r43_A_cand_t165wt (B); private allocator, fresh module generation per fixture; no frozen tree",
+ "spelling": "null",
+ "fire": [
+  {
+   "fixture": "unitask",
+   "mi": 751,
+   "va": "0x180d46a80",
+   "owner": "BitConverter",
+   "method": "ToString",
+   "line": "byteArray1 = 0;",
+   "new_line": "byteArray1 = null;",
+   "declared_type": "byte[]",
+   "base_body_sha256": "a4a9e344761b8d5b4c1541405622233efb35e40d240940678904b9855a3dca22",
+   "cand_body_sha256": "d64e5155059c4014c47d8bd01c8bd72dc1148f02f031b52dd3c34805c108c17c",
+   "facts": {
+    "body_sig": true,
+    "ref_home": true,
+    "fresh": true,
+    "native_zero": true
+   }
+  },
+  {
+   "fixture": "unitask",
+   "mi": 2813,
+   "va": "0x180e69af0",
+   "owner": "DefaultBinder",
+   "method": "BindToMethod",
+   "line": "objectArray1 = 0;",
+   "new_line": "objectArray1 = null;",
+   "declared_type": "object[]",
+   "base_body_sha256": "b6ee5c7e65c1d51133f67b6b62053d1010fdb8e43ae0d51643339b7c0d175bd2",
+   "cand_body_sha256": "6233624fb7232f8f0778f4fed53d10016f2de525fc92349cc75cef5824267075",
+   "facts": {
+    "body_sig": true,
+    "ref_home": true,
+    "fresh": true,
+    "native_zero": true
+   }
+  },
+  {
+   "fixture": "unitask",
+   "mi": 2813,
+   "va": "0x180e69af0",
+   "owner": "DefaultBinder",
+   "method": "BindToMethod",
+   "line": "objectArray1 = 0;",
+   "new_line": "objectArray1 = null;",
+   "declared_type": "object[]",
+   "base_body_sha256": "b6ee5c7e65c1d51133f67b6b62053d1010fdb8e43ae0d51643339b7c0d175bd2",
+   "cand_body_sha256": "6233624fb7232f8f0778f4fed53d10016f2de525fc92349cc75cef5824267075",
+   "facts": {
+    "body_sig": true,
+    "ref_home": true,
+    "fresh": true,
+    "native_zero": true
+   }
+  },
+  {
+   "fixture": "unitask",
+   "mi": 2856,
+   "va": "0x180e8bb50",
+   "owner": "Enum",
+   "method": "TryParseEnum",
+   "line": "ulongArray1 = 0;",
+   "new_line": "ulongArray1 = null;",
+   "declared_type": "ulong[]",
+   "base_body_sha256": "6fce18bb2e260ff20bafbac0272a5bc5690449d4c293fbef03ec13c644be077c",
+   "cand_body_sha256": "acda4ecc9698ff7d3489081d52ef0c07cdc4e32b394ba21db9b279adf977efcd",
+   "facts": {
+    "body_sig": true,
+    "ref_home": true,
+    "fresh": true,
+    "native_zero": true
+   }
+  },
+  {
+   "fixture": "unitask",
+   "mi": 2856,
+   "va": "0x180e8bb50",
+   "owner": "Enum",
+   "method": "TryParseEnum",
+   "line": "ulongArray1 = 0;",
+   "new_line": "ulongArray1 = null;",
+   "declared_type": "ulong[]",
+   "base_body_sha256": "6fce18bb2e260ff20bafbac0272a5bc5690449d4c293fbef03ec13c644be077c",
+   "cand_body_sha256": "acda4ecc9698ff7d3489081d52ef0c07cdc4e32b394ba21db9b279adf977efcd",
+   "facts": {
+    "body_sig": true,
+    "ref_home": true,
+    "fresh": true,
+    "native_zero": true
+   }
+  },
+  {
+   "fixture": "unitask",
+   "mi": 2856,
+   "va": "0x180e8bb50",
+   "owner": "Enum",
+   "method": "TryParseEnum",
+   "line": "ulongArray1 = 0;",
+   "new_line": "ulongArray1 = null;",
+   "declared_type": "ulong[]",
+   "base_body_sha256": "6fce18bb2e260ff20bafbac0272a5bc5690449d4c293fbef03ec13c644be077c",
+   "cand_body_sha256": "acda4ecc9698ff7d3489081d52ef0c07cdc4e32b394ba21db9b279adf977efcd",
+   "facts": {
+    "body_sig": true,
+    "ref_home": true,
+    "fresh": true,
+    "native_zero": true
+   }
+  },
+  {
+   "fixture": "unitask",
+   "mi": 2856,
+   "va": "0x180e8bb50",
+   "owner": "Enum",
+   "method": "TryParseEnum",
+   "line": "ulongArray1 = 0;",
+   "new_line": "ulongArray1 = null;",
+   "declared_type": "ulong[]",
+   "base_body_sha256": "6fce18bb2e260ff20bafbac0272a5bc5690449d4c293fbef03ec13c644be077c",
+   "cand_body_sha256": "acda4ecc9698ff7d3489081d52ef0c07cdc4e32b394ba21db9b279adf977efcd",
+   "facts": {
+    "body_sig": true,
+    "ref_home": true,
+    "fresh": true,
+    "native_zero": true
+   }
+  },
+  {
+   "fixture": "unitask",
+   "mi": 2856,
+   "va": "0x180e8bb50",
+   "owner": "Enum",
+   "method": "TryParseEnum",
+   "line": "ulongArray1 = 0;",
+   "new_line": "ulongArray1 = null;",
+   "declared_type": "ulong[]",
+   "base_body_sha256": "6fce18bb2e260ff20bafbac0272a5bc5690449d4c293fbef03ec13c644be077c",
+   "cand_body_sha256": "acda4ecc9698ff7d3489081d52ef0c07cdc4e32b394ba21db9b279adf977efcd",
+   "facts": {
+    "body_sig": true,
+    "ref_home": true,
+    "fresh": true,
+    "native_zero": true
+   }
+  },
+  {
+   "fixture": "unitask",
+   "mi": 3031,
+   "va": "0x180e93cb0",
+   "owner": "RuntimeType",
+   "method": "CreateInstanceImpl",
+   "line": "objectArray1 = 0;",
+   "new_line": "objectArray1 = null;",
+   "declared_type": "object[]",
+   "base_body_sha256": "c123938018a3e940b01b0a3a28c51afd6a5bc880a5b1cf11f59ca63d4afb0d03",
+   "cand_body_sha256": "4ef3abab6fbbad9de1d20fa22787037d78251499eaedc9b213b4f36556693ba0",
+   "facts": {
+    "body_sig": true,
+    "ref_home": true,
+    "fresh": true,
+    "native_zero": true
+   }
+  },
+  {
+   "fixture": "unitask",
+   "mi": 3297,
+   "va": "0x180e927d0",
+   "owner": "MonoCustomAttrs",
+   "method": "GetPseudoCustomAttributes",
+   "line": "objectArray1 = 0;",
+   "new_line": "objectArray1 = null;",
+   "declared_type": "object[]",
+   "base_body_sha256": "2fda999c056caac8da7adacffc314374ed12972b03a12fe3817c6f2314ca697f",
+   "cand_body_sha256": "6a7d622283acc40001340d2a6f62906c2ab4694e82e72609525db5662d3b06dd",
+   "facts": {
+    "body_sig": true,
+    "ref_home": true,
+    "fresh": true,
+    "native_zero": true
+   }
+  },
+  {
+   "fixture": "unitask",
+   "mi": 3297,
+   "va": "0x180e927d0",
+   "owner": "MonoCustomAttrs",
+   "method": "GetPseudoCustomAttributes",
+   "line": "objectArray1 = 0;",
+   "new_line": "objectArray1 = null;",
+   "declared_type": "object[]",
+   "base_body_sha256": "2fda999c056caac8da7adacffc314374ed12972b03a12fe3817c6f2314ca697f",
+   "cand_body_sha256": "6a7d622283acc40001340d2a6f62906c2ab4694e82e72609525db5662d3b06dd",
+   "facts": {
+    "body_sig": true,
+    "ref_home": true,
+    "fresh": true,
+    "native_zero": true
+   }
+  },
+  {
+   "fixture": "unitask",
+   "mi": 3297,
+   "va": "0x180e927d0",
+   "owner": "MonoCustomAttrs",
+   "method": "GetPseudoCustomAttributes",
+   "line": "objectArray1 = 0;",
+   "new_line": "objectArray1 = null;",
+   "declared_type": "object[]",
+   "base_body_sha256": "2fda999c056caac8da7adacffc314374ed12972b03a12fe3817c6f2314ca697f",
+   "cand_body_sha256": "6a7d622283acc40001340d2a6f62906c2ab4694e82e72609525db5662d3b06dd",
+   "facts": {
+    "body_sig": true,
+    "ref_home": true,
+    "fresh": true,
+    "native_zero": true
+   }
+  },
+  {
+   "fixture": "unitask",
+   "mi": 3297,
+   "va": "0x180e927d0",
+   "owner": "MonoCustomAttrs",
+   "method": "GetPseudoCustomAttributes",
+   "line": "objectArray1 = 0;",
+   "new_line": "objectArray1 = null;",
+   "declared_type": "object[]",
+   "base_body_sha256": "2fda999c056caac8da7adacffc314374ed12972b03a12fe3817c6f2314ca697f",
+   "cand_body_sha256": "6a7d622283acc40001340d2a6f62906c2ab4694e82e72609525db5662d3b06dd",
+   "facts": {
+    "body_sig": true,
+    "ref_home": true,
+    "fresh": true,
+    "native_zero": true
+   }
+  },
+  {
+   "fixture": "unitask",
+   "mi": 3297,
+   "va": "0x180e927d0",
+   "owner": "MonoCustomAttrs",
+   "method": "GetPseudoCustomAttributes",
+   "line": "objectArray1 = 0;",
+   "new_line": "objectArray1 = null;",
+   "declared_type": "object[]",
+   "base_body_sha256": "2fda999c056caac8da7adacffc314374ed12972b03a12fe3817c6f2314ca697f",
+   "cand_body_sha256": "6a7d622283acc40001340d2a6f62906c2ab4694e82e72609525db5662d3b06dd",
+   "facts": {
+    "body_sig": true,
+    "ref_home": true,
+    "fresh": true,
+    "native_zero": true
+   }
+  },
+  {
+   "fixture": "unitask",
+   "mi": 3297,
+   "va": "0x180e927d0",
+   "owner": "MonoCustomAttrs",
+   "method": "GetPseudoCustomAttributes",
+   "line": "objectArray1 = 0;",
+   "new_line": "objectArray1 = null;",
+   "declared_type": "object[]",
+   "base_body_sha256": "2fda999c056caac8da7adacffc314374ed12972b03a12fe3817c6f2314ca697f",
+   "cand_body_sha256": "6a7d622283acc40001340d2a6f62906c2ab4694e82e72609525db5662d3b06dd",
+   "facts": {
+    "body_sig": true,
+    "ref_home": true,
+    "fresh": true,
+    "native_zero": true
+   }
+  },
+  {
+   "fixture": "unitask",
+   "mi": 5981,
+   "va": "0x180d9bc00",
+   "owner": "ObjectManager",
+   "method": "RegisterObject",
+   "line": "intArray1 = 0;",
+   "new_line": "intArray1 = null;",
+   "declared_type": "int[]",
+   "base_body_sha256": "ed91342a665edf839e69a8c98827833987c6f5d89af7babeab7d0c5b98b033ca",
+   "cand_body_sha256": "d311d6ddf0e348c01c382f33af93e5052f48e00883c8ea0174efb54ff263e7aa",
+   "facts": {
+    "body_sig": true,
+    "ref_home": true,
+    "fresh": true,
+    "native_zero": true
+   }
+  },
+  {
+   "fixture": "unitask",
+   "mi": 7965,
+   "va": "0x180de5380",
+   "owner": "DateTimeFormatInfo",
+   "method": "get_AllShortTimePatterns",
+   "line": "textArray4 = 0;",
+   "new_line": "textArray4 = null;",
+   "declared_type": "string[]",
+   "base_body_sha256": "2e57d7e648b1e8dd294b1d186605203d6e7842953d6aa882b15d2da88f8553e5",
+   "cand_body_sha256": "ce48e48f5db4936d01d8fc0ebe5cfad4a65ff3b8ddf4c8369c051ed599722a0f",
+   "facts": {
+    "body_sig": true,
+    "ref_home": true,
+    "fresh": true,
+    "native_zero": true
+   }
+  },
+  {
+   "fixture": "unitask",
+   "mi": 7967,
+   "va": "0x180de51b0",
+   "owner": "DateTimeFormatInfo",
+   "method": "get_AllLongTimePatterns",
+   "line": "textArray4 = 0;",
+   "new_line": "textArray4 = null;",
+   "declared_type": "string[]",
+   "base_body_sha256": "db44e2a38c4a11db8c55d25a2d356ed0120195911c52c1d1b3f4acdfc43051dd",
+   "cand_body_sha256": "5e43522759405c43ff442680145ac222df1e340e6062445b210c0843750c6daf",
+   "facts": {
+    "body_sig": true,
+    "ref_home": true,
+    "fresh": true,
+    "native_zero": true
+   }
+  },
+  {
+   "fixture": "unitask",
+   "mi": 8004,
+   "va": "0x180ddf5e0",
+   "owner": "DateTimeFormatInfoScanner",
+   "method": "GetDateWordsOfDTFI",
+   "line": "textArray6 = 0;",
+   "new_line": "textArray6 = null;",
+   "declared_type": "string[]",
+   "base_body_sha256": "a8e6ac488e448710d5670982adf2118c1bcef3652cf09e60125d1e08721159b8",
+   "cand_body_sha256": "53a3f3a997975df6103dd871a4475e9e2987a43311234f54350fa5094331eeda",
+   "facts": {
+    "body_sig": true,
+    "ref_home": true,
+    "fresh": true,
+    "native_zero": true
+   }
+  },
+  {
+   "fixture": "survivors-roguelike-kit",
+   "mi": 1070,
+   "va": "0x1811d66b0",
+   "owner": "BitConverter",
+   "method": "ToString",
+   "line": "byteArray1 = 0;",
+   "new_line": "byteArray1 = null;",
+   "declared_type": "byte[]",
+   "base_body_sha256": "188fccd1cae4956f99d658b6fb0b79f5f5b4f1bdc12798d42acd995234f5df06",
+   "cand_body_sha256": "cc130b7f94388150f743ff1799dec54b9b3f835100d5d9f9cfeb1cb7479e645c",
+   "facts": {
+    "body_sig": true,
+    "ref_home": true,
+    "fresh": true,
+    "native_zero": true
+   }
+  },
+  {
+   "fixture": "survivors-roguelike-kit",
+   "mi": 3519,
+   "va": "0x1812aaa10",
+   "owner": "Enum",
+   "method": "TryParseEnum",
+   "line": "ulongArray1 = 0;",
+   "new_line": "ulongArray1 = null;",
+   "declared_type": "ulong[]",
+   "base_body_sha256": "53d79c4d7d6275958ae4b41b10030ec6f4ee84ce45885b7a20a290b01a7245d3",
+   "cand_body_sha256": "21a08016ba9f79c423cc04a0fdc2f8b57d3603396fba8a03c13e79b9cc11fb88",
+   "facts": {
+    "body_sig": true,
+    "ref_home": true,
+    "fresh": true,
+    "native_zero": true
+   }
+  },
+  {
+   "fixture": "survivors-roguelike-kit",
+   "mi": 3519,
+   "va": "0x1812aaa10",
+   "owner": "Enum",
+   "method": "TryParseEnum",
+   "line": "ulongArray1 = 0;",
+   "new_line": "ulongArray1 = null;",
+   "declared_type": "ulong[]",
+   "base_body_sha256": "53d79c4d7d6275958ae4b41b10030ec6f4ee84ce45885b7a20a290b01a7245d3",
+   "cand_body_sha256": "21a08016ba9f79c423cc04a0fdc2f8b57d3603396fba8a03c13e79b9cc11fb88",
+   "facts": {
+    "body_sig": true,
+    "ref_home": true,
+    "fresh": true,
+    "native_zero": true
+   }
+  },
+  {
+   "fixture": "survivors-roguelike-kit",
+   "mi": 3519,
+   "va": "0x1812aaa10",
+   "owner": "Enum",
+   "method": "TryParseEnum",
+   "line": "ulongArray1 = 0;",
+   "new_line": "ulongArray1 = null;",
+   "declared_type": "ulong[]",
+   "base_body_sha256": "53d79c4d7d6275958ae4b41b10030ec6f4ee84ce45885b7a20a290b01a7245d3",
+   "cand_body_sha256": "21a08016ba9f79c423cc04a0fdc2f8b57d3603396fba8a03c13e79b9cc11fb88",
+   "facts": {
+    "body_sig": true,
+    "ref_home": true,
+    "fresh": true,
+    "native_zero": true
+   }
+  },
+  {
+   "fixture": "survivors-roguelike-kit",
+   "mi": 3519,
+   "va": "0x1812aaa10",
+   "owner": "Enum",
+   "method": "TryParseEnum",
+   "line": "ulongArray1 = 0;",
+   "new_line": "ulongArray1 = null;",
+   "declared_type": "ulong[]",
+   "base_body_sha256": "53d79c4d7d6275958ae4b41b10030ec6f4ee84ce45885b7a20a290b01a7245d3",
+   "cand_body_sha256": "21a08016ba9f79c423cc04a0fdc2f8b57d3603396fba8a03c13e79b9cc11fb88",
+   "facts": {
+    "body_sig": true,
+    "ref_home": true,
+    "fresh": true,
+    "native_zero": true
+   }
+  },
+  {
+   "fixture": "survivors-roguelike-kit",
+   "mi": 3519,
+   "va": "0x1812aaa10",
+   "owner": "Enum",
+   "method": "TryParseEnum",
+   "line": "ulongArray1 = 0;",
+   "new_line": "ulongArray1 = null;",
+   "declared_type": "ulong[]",
+   "base_body_sha256": "53d79c4d7d6275958ae4b41b10030ec6f4ee84ce45885b7a20a290b01a7245d3",
+   "cand_body_sha256": "21a08016ba9f79c423cc04a0fdc2f8b57d3603396fba8a03c13e79b9cc11fb88",
+   "facts": {
+    "body_sig": true,
+    "ref_home": true,
+    "fresh": true,
+    "native_zero": true
+   }
+  },
+  {
+   "fixture": "survivors-roguelike-kit",
+   "mi": 3702,
+   "va": "0x1812ae760",
+   "owner": "RuntimeType",
+   "method": "CreateInstanceImpl",
+   "line": "objectArray1 = 0;",
+   "new_line": "objectArray1 = null;",
+   "declared_type": "object[]",
+   "base_body_sha256": "8118aaf66799837edc1f14b0a1669e00055deee05c01751f5e005c5d459447b7",
+   "cand_body_sha256": "ef4ce52aa1e2d2c33d6add95636a29769c70e89722231c8d98ace11d83c586ae",
+   "facts": {
+    "body_sig": true,
+    "ref_home": true,
+    "fresh": true,
+    "native_zero": true
+   }
+  },
+  {
+   "fixture": "survivors-roguelike-kit",
+   "mi": 3997,
+   "va": "0x1812c73a0",
+   "owner": "MonoCustomAttrs",
+   "method": "GetPseudoCustomAttributes",
+   "line": "objectArray1 = 0;",
+   "new_line": "objectArray1 = null;",
+   "declared_type": "object[]",
+   "base_body_sha256": "f755165bc67ed23236460852901de2349ac3b068343a7b148ed53cd1b646f3e1",
+   "cand_body_sha256": "a0b0b3651cdd03bfa4abda931597564812c995575ef58c603b6db3a7a8212456",
+   "facts": {
+    "body_sig": true,
+    "ref_home": true,
+    "fresh": true,
+    "native_zero": true
+   }
+  },
+  {
+   "fixture": "survivors-roguelike-kit",
+   "mi": 3997,
+   "va": "0x1812c73a0",
+   "owner": "MonoCustomAttrs",
+   "method": "GetPseudoCustomAttributes",
+   "line": "objectArray1 = 0;",
+   "new_line": "objectArray1 = null;",
+   "declared_type": "object[]",
+   "base_body_sha256": "f755165bc67ed23236460852901de2349ac3b068343a7b148ed53cd1b646f3e1",
+   "cand_body_sha256": "a0b0b3651cdd03bfa4abda931597564812c995575ef58c603b6db3a7a8212456",
+   "facts": {
+    "body_sig": true,
+    "ref_home": true,
+    "fresh": true,
+    "native_zero": true
+   }
+  },
+  {
+   "fixture": "survivors-roguelike-kit",
+   "mi": 3997,
+   "va": "0x1812c73a0",
+   "owner": "MonoCustomAttrs",
+   "method": "GetPseudoCustomAttributes",
+   "line": "objectArray1 = 0;",
+   "new_line": "objectArray1 = null;",
+   "declared_type": "object[]",
+   "base_body_sha256": "f755165bc67ed23236460852901de2349ac3b068343a7b148ed53cd1b646f3e1",
+   "cand_body_sha256": "a0b0b3651cdd03bfa4abda931597564812c995575ef58c603b6db3a7a8212456",
+   "facts": {
+    "body_sig": true,
+    "ref_home": true,
+    "fresh": true,
+    "native_zero": true
+   }
+  },
+  {
+   "fixture": "survivors-roguelike-kit",
+   "mi": 3997,
+   "va": "0x1812c73a0",
+   "owner": "MonoCustomAttrs",
+   "method": "GetPseudoCustomAttributes",
+   "line": "objectArray1 = 0;",
+   "new_line": "objectArray1 = null;",
+   "declared_type": "object[]",
+   "base_body_sha256": "f755165bc67ed23236460852901de2349ac3b068343a7b148ed53cd1b646f3e1",
+   "cand_body_sha256": "a0b0b3651cdd03bfa4abda931597564812c995575ef58c603b6db3a7a8212456",
+   "facts": {
+    "body_sig": true,
+    "ref_home": true,
+    "fresh": true,
+    "native_zero": true
+   }
+  },
+  {
+   "fixture": "survivors-roguelike-kit",
+   "mi": 3997,
+   "va": "0x1812c73a0",
+   "owner": "MonoCustomAttrs",
+   "method": "GetPseudoCustomAttributes",
+   "line": "objectArray1 = 0;",
+   "new_line": "objectArray1 = null;",
+   "declared_type": "object[]",
+   "base_body_sha256": "f755165bc67ed23236460852901de2349ac3b068343a7b148ed53cd1b646f3e1",
+   "cand_body_sha256": "a0b0b3651cdd03bfa4abda931597564812c995575ef58c603b6db3a7a8212456",
+   "facts": {
+    "body_sig": true,
+    "ref_home": true,
+    "fresh": true,
+    "native_zero": true
+   }
+  },
+  {
+   "fixture": "survivors-roguelike-kit",
+   "mi": 3997,
+   "va": "0x1812c73a0",
+   "owner": "MonoCustomAttrs",
+   "method": "GetPseudoCustomAttributes",
+   "line": "objectArray1 = 0;",
+   "new_line": "objectArray1 = null;",
+   "declared_type": "object[]",
+   "base_body_sha256": "f755165bc67ed23236460852901de2349ac3b068343a7b148ed53cd1b646f3e1",
+   "cand_body_sha256": "a0b0b3651cdd03bfa4abda931597564812c995575ef58c603b6db3a7a8212456",
+   "facts": {
+    "body_sig": true,
+    "ref_home": true,
+    "fresh": true,
+    "native_zero": true
+   }
+  },
+  {
+   "fixture": "survivors-roguelike-kit",
+   "mi": 6275,
+   "va": "0x18110bdb0",
+   "owner": "RijndaelManagedTransform",
+   "method": "EncryptData",
+   "line": "byteArray1 = 0;",
+   "new_line": "byteArray1 = null;",
+   "declared_type": "byte[]",
+   "base_body_sha256": "b591e9e29fd3e637cd954475a3608e9de1236a55dc50ec9128cfec161ff03aee",
+   "cand_body_sha256": "db767b71545848ed53f91e0d65a2efb8c8575cfad1c869051a2ef6d65b7c55b6",
+   "facts": {
+    "body_sig": true,
+    "ref_home": true,
+    "fresh": true,
+    "native_zero": true
+   }
+  },
+  {
+   "fixture": "survivors-roguelike-kit",
+   "mi": 6275,
+   "va": "0x18110bdb0",
+   "owner": "RijndaelManagedTransform",
+   "method": "EncryptData",
+   "line": "byteArray1 = 0;",
+   "new_line": "byteArray1 = null;",
+   "declared_type": "byte[]",
+   "base_body_sha256": "b591e9e29fd3e637cd954475a3608e9de1236a55dc50ec9128cfec161ff03aee",
+   "cand_body_sha256": "db767b71545848ed53f91e0d65a2efb8c8575cfad1c869051a2ef6d65b7c55b6",
+   "facts": {
+    "body_sig": true,
+    "ref_home": true,
+    "fresh": true,
+    "native_zero": true
+   }
+  },
+  {
+   "fixture": "survivors-roguelike-kit",
+   "mi": 6275,
+   "va": "0x18110bdb0",
+   "owner": "RijndaelManagedTransform",
+   "method": "EncryptData",
+   "line": "byteArray1 = 0;",
+   "new_line": "byteArray1 = null;",
+   "declared_type": "byte[]",
+   "base_body_sha256": "b591e9e29fd3e637cd954475a3608e9de1236a55dc50ec9128cfec161ff03aee",
+   "cand_body_sha256": "db767b71545848ed53f91e0d65a2efb8c8575cfad1c869051a2ef6d65b7c55b6",
+   "facts": {
+    "body_sig": true,
+    "ref_home": true,
+    "fresh": true,
+    "native_zero": true
+   }
+  },
+  {
+   "fixture": "survivors-roguelike-kit",
+   "mi": 6275,
+   "va": "0x18110bdb0",
+   "owner": "RijndaelManagedTransform",
+   "method": "EncryptData",
+   "line": "byteArray1 = 0;",
+   "new_line": "byteArray1 = null;",
+   "declared_type": "byte[]",
+   "base_body_sha256": "b591e9e29fd3e637cd954475a3608e9de1236a55dc50ec9128cfec161ff03aee",
+   "cand_body_sha256": "db767b71545848ed53f91e0d65a2efb8c8575cfad1c869051a2ef6d65b7c55b6",
+   "facts": {
+    "body_sig": true,
+    "ref_home": true,
+    "fresh": true,
+    "native_zero": true
+   }
+  },
+  {
+   "fixture": "survivors-roguelike-kit",
+   "mi": 6275,
+   "va": "0x18110bdb0",
+   "owner": "RijndaelManagedTransform",
+   "method": "EncryptData",
+   "line": "byteArray1 = 0;",
+   "new_line": "byteArray1 = null;",
+   "declared_type": "byte[]",
+   "base_body_sha256": "b591e9e29fd3e637cd954475a3608e9de1236a55dc50ec9128cfec161ff03aee",
+   "cand_body_sha256": "db767b71545848ed53f91e0d65a2efb8c8575cfad1c869051a2ef6d65b7c55b6",
+   "facts": {
+    "body_sig": true,
+    "ref_home": true,
+    "fresh": true,
+    "native_zero": true
+   }
+  },
+  {
+   "fixture": "survivors-roguelike-kit",
+   "mi": 6275,
+   "va": "0x18110bdb0",
+   "owner": "RijndaelManagedTransform",
+   "method": "EncryptData",
+   "line": "byteArray1 = 0;",
+   "new_line": "byteArray1 = null;",
+   "declared_type": "byte[]",
+   "base_body_sha256": "b591e9e29fd3e637cd954475a3608e9de1236a55dc50ec9128cfec161ff03aee",
+   "cand_body_sha256": "db767b71545848ed53f91e0d65a2efb8c8575cfad1c869051a2ef6d65b7c55b6",
+   "facts": {
+    "body_sig": true,
+    "ref_home": true,
+    "fresh": true,
+    "native_zero": true
+   }
+  },
+  {
+   "fixture": "survivors-roguelike-kit",
+   "mi": 6275,
+   "va": "0x18110bdb0",
+   "owner": "RijndaelManagedTransform",
+   "method": "EncryptData",
+   "line": "byteArray1 = 0;",
+   "new_line": "byteArray1 = null;",
+   "declared_type": "byte[]",
+   "base_body_sha256": "b591e9e29fd3e637cd954475a3608e9de1236a55dc50ec9128cfec161ff03aee",
+   "cand_body_sha256": "db767b71545848ed53f91e0d65a2efb8c8575cfad1c869051a2ef6d65b7c55b6",
+   "facts": {
+    "body_sig": true,
+    "ref_home": true,
+    "fresh": true,
+    "native_zero": true
+   }
+  },
+  {
+   "fixture": "survivors-roguelike-kit",
+   "mi": 6465,
+   "va": "0x1811140c0",
+   "owner": "DESTransform",
+   "method": ".ctor",
+   "line": "byteArray3 = 0;",
+   "new_line": "byteArray3 = null;",
+   "declared_type": "byte[]",
+   "base_body_sha256": "d5546d679d9c805005f81bcfd24590299e380b13ad203ae39ca75cb3d62f795e",
+   "cand_body_sha256": "dd1af699a382e224118e4e1769ba5a8d5e6f87f9afc7da715629b1e97c59cf32",
+   "facts": {
+    "body_sig": true,
+    "ref_home": true,
+    "fresh": true,
+    "native_zero": true
+   }
+  },
+  {
+   "fixture": "survivors-roguelike-kit",
+   "mi": 7575,
+   "va": "0x18115b290",
+   "owner": "ObjectManager",
+   "method": "RegisterObject",
+   "line": "intArray1 = 0;",
+   "new_line": "intArray1 = null;",
+   "declared_type": "int[]",
+   "base_body_sha256": "279342b609f7184531dd467f585a42d58216fa3fb8f0aea82f8ecd441bd9b58e",
+   "cand_body_sha256": "faa24971bf700b535531ff45cadd4648c65344c294d185de39f02a30eacb69c7",
+   "facts": {
+    "body_sig": true,
+    "ref_home": true,
+    "fresh": true,
+    "native_zero": true
+   }
+  },
+  {
+   "fixture": "survivors-roguelike-kit",
+   "mi": 8000,
+   "va": "0x18116f780",
+   "owner": "ObjectWriter",
+   "method": "WriteRectangle",
+   "line": "intArray1 = 0;",
+   "new_line": "intArray1 = null;",
+   "declared_type": "int[]",
+   "base_body_sha256": "ffd53175c4c4590f10c8cf5b37dffbf65a1ab20f4c66a89db08c6bbd8f6d5434",
+   "cand_body_sha256": "d85c77137b82834306a284aca422297ddf04a2517ea5fd2a8f67d2e1c9e4cb08",
+   "facts": {
+    "body_sig": true,
+    "ref_home": true,
+    "fresh": true,
+    "native_zero": true
+   }
+  },
+  {
+   "fixture": "survivors-roguelike-kit",
+   "mi": 8000,
+   "va": "0x18116f780",
+   "owner": "ObjectWriter",
+   "method": "WriteRectangle",
+   "line": "intArray1 = 0;",
+   "new_line": "intArray1 = null;",
+   "declared_type": "int[]",
+   "base_body_sha256": "ffd53175c4c4590f10c8cf5b37dffbf65a1ab20f4c66a89db08c6bbd8f6d5434",
+   "cand_body_sha256": "d85c77137b82834306a284aca422297ddf04a2517ea5fd2a8f67d2e1c9e4cb08",
+   "facts": {
+    "body_sig": true,
+    "ref_home": true,
+    "fresh": true,
+    "native_zero": true
+   }
+  },
+  {
+   "fixture": "survivors-roguelike-kit",
+   "mi": 9802,
+   "va": "0x1811bc2b0",
+   "owner": "DateTimeFormatInfoScanner",
+   "method": "GetDateWordsOfDTFI",
+   "line": "textArray6 = 0;",
+   "new_line": "textArray6 = null;",
+   "declared_type": "string[]",
+   "base_body_sha256": "dfe91bc98e35a15027ac60682dfd1da3722e7b468bd79068ce52f723f495a9a9",
+   "cand_body_sha256": "96331349e0d13d7fc1849c47b1e1f6a35e82e38a30a97a522ce9a193e925434f",
+   "facts": {
+    "body_sig": true,
+    "ref_home": true,
+    "fresh": true,
+    "native_zero": true
+   }
+  },
+  {
+   "fixture": "survivors-roguelike-kit",
+   "mi": 51978,
+   "va": "0x181d46160",
+   "owner": "Sprite",
+   "method": "OverrideGeometry",
+   "line": "ushortArray1 = 0;",
+   "new_line": "ushortArray1 = null;",
+   "declared_type": "ushort[]",
+   "base_body_sha256": "b8709eef90e893bf4a5d46b6f25c374dbfdf0833076cb666e765664a9ac9a4fb",
+   "cand_body_sha256": "0f7ae6a1052213ae40d74aeec6bcc414d089ae6d095b9461624a7a5ec56949c7",
+   "facts": {
+    "body_sig": true,
+    "ref_home": true,
+    "fresh": true,
+    "native_zero": true
+   }
+  },
+  {
+   "fixture": "survivors-roguelike-kit",
+   "mi": 52202,
+   "va": "0x181d312b0",
+   "owner": "Camera",
+   "method": "SetLayerCullDistances",
+   "line": "floatArray1 = 0;",
+   "new_line": "floatArray1 = null;",
+   "declared_type": "float[]",
+   "base_body_sha256": "abdf9a37db427c0d42d8c0df6e8b044468aaa1c98552f08631a6b3ecde5fe068",
+   "cand_body_sha256": "2889e93c36499da37b43a573826e7849d25ed8ee4ec59c521a50dad61b58359e",
+   "facts": {
+    "body_sig": true,
+    "ref_home": true,
+    "fresh": true,
+    "native_zero": true
+   }
+  },
+  {
+   "fixture": "survivors-roguelike-kit",
+   "mi": 60746,
+   "va": "0x1813eb010",
+   "owner": "BsonReader",
+   "method": "ReadString",
+   "line": "characterArray1 = 0;",
+   "new_line": "characterArray1 = null;",
+   "declared_type": "char[]",
+   "base_body_sha256": "51aaef6a1e0bfed22b5f677c3e80466b3230fda77919db83909e304646491a4d",
+   "cand_body_sha256": "abb2f5d9cee4226da2fa7e7dfb744137c256850489159da615eadd068bd5bfc3",
+   "facts": {
+    "body_sig": true,
+    "ref_home": true,
+    "fresh": true,
+    "native_zero": true
+   }
+  },
+  {
+   "fixture": "survivors-roguelike-kit",
+   "mi": 60748,
+   "va": "0x1813e9ff0",
+   "owner": "BsonReader",
+   "method": "GetString",
+   "line": "characterArray1 = 0;",
+   "new_line": "characterArray1 = null;",
+   "declared_type": "char[]",
+   "base_body_sha256": "5e5369079179ea7bf2d657e7d86983cc7ef2e51be9f584698cb5f799276a79bc",
+   "cand_body_sha256": "cfe6716136715d42c920389e47750dad61279387427f0ea90d9669d4f113a942",
+   "facts": {
+    "body_sig": true,
+    "ref_home": true,
+    "fresh": true,
+    "native_zero": true
+   }
+  },
+  {
+   "fixture": "survivors-roguelike-kit",
+   "mi": 80424,
+   "va": "0x181e51db0",
+   "owner": "RichTextTagParser",
+   "method": "FindTags",
+   "line": "obj21 = 0;",
+   "new_line": "obj21 = null;",
+   "declared_type": "string",
+   "base_body_sha256": "f19bbfff60cb7520930d1a49c248250801cc87c777644a6832528aaf321237e7",
+   "cand_body_sha256": "890f18d853596a699676aa41bd534a133bc1da7fea2f60392ee2687b7f16b895",
+   "facts": {
+    "body_sig": true,
+    "ref_home": true,
+    "fresh": true,
+    "native_zero": true
+   }
+  },
+  {
+   "fixture": "survivors-roguelike-kit",
+   "mi": 80424,
+   "va": "0x181e51db0",
+   "owner": "RichTextTagParser",
+   "method": "FindTags",
+   "line": "obj21 = 0;",
+   "new_line": "obj21 = null;",
+   "declared_type": "string",
+   "base_body_sha256": "f19bbfff60cb7520930d1a49c248250801cc87c777644a6832528aaf321237e7",
+   "cand_body_sha256": "890f18d853596a699676aa41bd534a133bc1da7fea2f60392ee2687b7f16b895",
+   "facts": {
+    "body_sig": true,
+    "ref_home": true,
+    "fresh": true,
+    "native_zero": true
+   }
+  },
+  {
+   "fixture": "survivors-roguelike-kit",
+   "mi": 80424,
+   "va": "0x181e51db0",
+   "owner": "RichTextTagParser",
+   "method": "FindTags",
+   "line": "obj13 = 0;",
+   "new_line": "obj13 = null;",
+   "declared_type": "string",
+   "base_body_sha256": "f19bbfff60cb7520930d1a49c248250801cc87c777644a6832528aaf321237e7",
+   "cand_body_sha256": "890f18d853596a699676aa41bd534a133bc1da7fea2f60392ee2687b7f16b895",
+   "facts": {
+    "body_sig": true,
+    "ref_home": true,
+    "fresh": true,
+    "native_zero": true
+   }
+  },
+  {
+   "fixture": "survivors-roguelike-kit",
+   "mi": 80424,
+   "va": "0x181e51db0",
+   "owner": "RichTextTagParser",
+   "method": "FindTags",
+   "line": "obj13 = 0;",
+   "new_line": "obj13 = null;",
+   "declared_type": "string",
+   "base_body_sha256": "f19bbfff60cb7520930d1a49c248250801cc87c777644a6832528aaf321237e7",
+   "cand_body_sha256": "890f18d853596a699676aa41bd534a133bc1da7fea2f60392ee2687b7f16b895",
+   "facts": {
+    "body_sig": true,
+    "ref_home": true,
+    "fresh": true,
+    "native_zero": true
+   }
+  }
+ ],
+ "controls": [
+  {
+   "fixture": "unitask",
+   "mi": 2813,
+   "va": "0x180e69af0",
+   "line": "int num2 = 0;",
+   "declared_type": "int",
+   "why": "int/bool literal 0 in a legal (boxing/value) home",
+   "in_fire_body": true,
+   "base_body_sha256": "b6ee5c7e65c1d51133f67b6b62053d1010fdb8e43ae0d51643339b7c0d175bd2",
+   "cand_body_sha256": "6233624fb7232f8f0778f4fed53d10016f2de525fc92349cc75cef5824267075"
+  },
+  {
+   "fixture": "unitask",
+   "mi": 2813,
+   "va": "0x180e69af0",
+   "line": "int num8 = 0;",
+   "declared_type": "int",
+   "why": "int/bool literal 0 in a legal (boxing/value) home",
+   "in_fire_body": true,
+   "base_body_sha256": "b6ee5c7e65c1d51133f67b6b62053d1010fdb8e43ae0d51643339b7c0d175bd2",
+   "cand_body_sha256": "6233624fb7232f8f0778f4fed53d10016f2de525fc92349cc75cef5824267075"
+  },
+  {
+   "fixture": "unitask",
+   "mi": 2813,
+   "va": "0x180e69af0",
+   "line": "int num12 = 0;",
+   "declared_type": "int",
+   "why": "int/bool literal 0 in a legal (boxing/value) home",
+   "in_fire_body": true,
+   "base_body_sha256": "b6ee5c7e65c1d51133f67b6b62053d1010fdb8e43ae0d51643339b7c0d175bd2",
+   "cand_body_sha256": "6233624fb7232f8f0778f4fed53d10016f2de525fc92349cc75cef5824267075"
+  },
+  {
+   "fixture": "unitask",
+   "mi": 2813,
+   "va": "0x180e69af0",
+   "line": "int num13 = 0;",
+   "declared_type": "int",
+   "why": "int/bool literal 0 in a legal (boxing/value) home",
+   "in_fire_body": true,
+   "base_body_sha256": "b6ee5c7e65c1d51133f67b6b62053d1010fdb8e43ae0d51643339b7c0d175bd2",
+   "cand_body_sha256": "6233624fb7232f8f0778f4fed53d10016f2de525fc92349cc75cef5824267075"
+  },
+  {
+   "fixture": "unitask",
+   "mi": 2813,
+   "va": "0x180e69af0",
+   "line": "int num33 = 0;",
+   "declared_type": "int",
+   "why": "int/bool literal 0 in a legal (boxing/value) home",
+   "in_fire_body": true,
+   "base_body_sha256": "b6ee5c7e65c1d51133f67b6b62053d1010fdb8e43ae0d51643339b7c0d175bd2",
+   "cand_body_sha256": "6233624fb7232f8f0778f4fed53d10016f2de525fc92349cc75cef5824267075"
+  },
+  {
+   "fixture": "unitask",
+   "mi": 2813,
+   "va": "0x180e69af0",
+   "line": "int num36 = 0;",
+   "declared_type": "int",
+   "why": "int/bool literal 0 in a legal (boxing/value) home",
+   "in_fire_body": true,
+   "base_body_sha256": "b6ee5c7e65c1d51133f67b6b62053d1010fdb8e43ae0d51643339b7c0d175bd2",
+   "cand_body_sha256": "6233624fb7232f8f0778f4fed53d10016f2de525fc92349cc75cef5824267075"
+  },
+  {
+   "fixture": "unitask",
+   "mi": 2813,
+   "va": "0x180e69af0",
+   "line": "int num64 = 0;",
+   "declared_type": "int",
+   "why": "int/bool literal 0 in a legal (boxing/value) home",
+   "in_fire_body": true,
+   "base_body_sha256": "b6ee5c7e65c1d51133f67b6b62053d1010fdb8e43ae0d51643339b7c0d175bd2",
+   "cand_body_sha256": "6233624fb7232f8f0778f4fed53d10016f2de525fc92349cc75cef5824267075"
+  },
+  {
+   "fixture": "unitask",
+   "mi": 2813,
+   "va": "0x180e69af0",
+   "line": "int num66 = 0;",
+   "declared_type": "int",
+   "why": "int/bool literal 0 in a legal (boxing/value) home",
+   "in_fire_body": true,
+   "base_body_sha256": "b6ee5c7e65c1d51133f67b6b62053d1010fdb8e43ae0d51643339b7c0d175bd2",
+   "cand_body_sha256": "6233624fb7232f8f0778f4fed53d10016f2de525fc92349cc75cef5824267075"
+  },
+  {
+   "fixture": "unitask",
+   "mi": 2856,
+   "va": "0x180e8bb50",
+   "line": "object obj29 = 0;",
+   "declared_type": "object",
+   "why": "int/bool literal 0 in a legal (boxing/value) home",
+   "in_fire_body": true,
+   "base_body_sha256": "6fce18bb2e260ff20bafbac0272a5bc5690449d4c293fbef03ec13c644be077c",
+   "cand_body_sha256": "acda4ecc9698ff7d3489081d52ef0c07cdc4e32b394ba21db9b279adf977efcd"
+  },
+  {
+   "fixture": "unitask",
+   "mi": 2856,
+   "va": "0x180e8bb50",
+   "line": "int num7 = 0;",
+   "declared_type": "int",
+   "why": "int/bool literal 0 in a legal (boxing/value) home",
+   "in_fire_body": true,
+   "base_body_sha256": "6fce18bb2e260ff20bafbac0272a5bc5690449d4c293fbef03ec13c644be077c",
+   "cand_body_sha256": "acda4ecc9698ff7d3489081d52ef0c07cdc4e32b394ba21db9b279adf977efcd"
+  },
+  {
+   "fixture": "unitask",
+   "mi": 2856,
+   "va": "0x180e8bb50",
+   "line": "int num2 = 0;",
+   "declared_type": "int",
+   "why": "int/bool literal 0 in a legal (boxing/value) home",
+   "in_fire_body": true,
+   "base_body_sha256": "6fce18bb2e260ff20bafbac0272a5bc5690449d4c293fbef03ec13c644be077c",
+   "cand_body_sha256": "acda4ecc9698ff7d3489081d52ef0c07cdc4e32b394ba21db9b279adf977efcd"
+  },
+  {
+   "fixture": "unitask",
+   "mi": 3031,
+   "va": "0x180e93cb0",
+   "line": "object obj6 = 0;",
+   "declared_type": "object",
+   "why": "int/bool literal 0 in a legal (boxing/value) home",
+   "in_fire_body": true,
+   "base_body_sha256": "c123938018a3e940b01b0a3a28c51afd6a5bc880a5b1cf11f59ca63d4afb0d03",
+   "cand_body_sha256": "4ef3abab6fbbad9de1d20fa22787037d78251499eaedc9b213b4f36556693ba0"
+  },
+  {
+   "fixture": "unitask",
+   "mi": 3031,
+   "va": "0x180e93cb0",
+   "line": "int num7 = 0;",
+   "declared_type": "int",
+   "why": "int/bool literal 0 in a legal (boxing/value) home",
+   "in_fire_body": true,
+   "base_body_sha256": "c123938018a3e940b01b0a3a28c51afd6a5bc880a5b1cf11f59ca63d4afb0d03",
+   "cand_body_sha256": "4ef3abab6fbbad9de1d20fa22787037d78251499eaedc9b213b4f36556693ba0"
+  },
+  {
+   "fixture": "unitask",
+   "mi": 3031,
+   "va": "0x180e93cb0",
+   "line": "int num4 = 0;",
+   "declared_type": "int",
+   "why": "int/bool literal 0 in a legal (boxing/value) home",
+   "in_fire_body": true,
+   "base_body_sha256": "c123938018a3e940b01b0a3a28c51afd6a5bc880a5b1cf11f59ca63d4afb0d03",
+   "cand_body_sha256": "4ef3abab6fbbad9de1d20fa22787037d78251499eaedc9b213b4f36556693ba0"
+  },
+  {
+   "fixture": "unitask",
+   "mi": 3297,
+   "va": "0x180e927d0",
+   "line": "int num2 = 0;",
+   "declared_type": "int",
+   "why": "int/bool literal 0 in a legal (boxing/value) home",
+   "in_fire_body": true,
+   "base_body_sha256": "2fda999c056caac8da7adacffc314374ed12972b03a12fe3817c6f2314ca697f",
+   "cand_body_sha256": "6a7d622283acc40001340d2a6f62906c2ab4694e82e72609525db5662d3b06dd"
+  },
+  {
+   "fixture": "unitask",
+   "mi": 3297,
+   "va": "0x180e927d0",
+   "line": "int num3 = 0;",
+   "declared_type": "int",
+   "why": "int/bool literal 0 in a legal (boxing/value) home",
+   "in_fire_body": true,
+   "base_body_sha256": "2fda999c056caac8da7adacffc314374ed12972b03a12fe3817c6f2314ca697f",
+   "cand_body_sha256": "6a7d622283acc40001340d2a6f62906c2ab4694e82e72609525db5662d3b06dd"
+  },
+  {
+   "fixture": "unitask",
+   "mi": 5981,
+   "va": "0x180d9bc00",
+   "line": "object obj4 = 0;",
+   "declared_type": "object",
+   "why": "int/bool literal 0 in a legal (boxing/value) home",
+   "in_fire_body": true,
+   "base_body_sha256": "ed91342a665edf839e69a8c98827833987c6f5d89af7babeab7d0c5b98b033ca",
+   "cand_body_sha256": "d311d6ddf0e348c01c382f33af93e5052f48e00883c8ea0174efb54ff263e7aa"
+  },
+  {
+   "fixture": "unitask",
+   "mi": 5981,
+   "va": "0x180d9bc00",
+   "line": "object obj14 = 0;",
+   "declared_type": "object",
+   "why": "int/bool literal 0 in a legal (boxing/value) home",
+   "in_fire_body": true,
+   "base_body_sha256": "ed91342a665edf839e69a8c98827833987c6f5d89af7babeab7d0c5b98b033ca",
+   "cand_body_sha256": "d311d6ddf0e348c01c382f33af93e5052f48e00883c8ea0174efb54ff263e7aa"
+  },
+  {
+   "fixture": "survivors-roguelike-kit",
+   "mi": 3519,
+   "va": "0x1812aaa10",
+   "line": "object obj31 = 0;",
+   "declared_type": "object",
+   "why": "int/bool literal 0 in a legal (boxing/value) home",
+   "in_fire_body": true,
+   "base_body_sha256": "53d79c4d7d6275958ae4b41b10030ec6f4ee84ce45885b7a20a290b01a7245d3",
+   "cand_body_sha256": "21a08016ba9f79c423cc04a0fdc2f8b57d3603396fba8a03c13e79b9cc11fb88"
+  },
+  {
+   "fixture": "survivors-roguelike-kit",
+   "mi": 3519,
+   "va": "0x1812aaa10",
+   "line": "int num2 = 0;",
+   "declared_type": "int",
+   "why": "int/bool literal 0 in a legal (boxing/value) home",
+   "in_fire_body": true,
+   "base_body_sha256": "53d79c4d7d6275958ae4b41b10030ec6f4ee84ce45885b7a20a290b01a7245d3",
+   "cand_body_sha256": "21a08016ba9f79c423cc04a0fdc2f8b57d3603396fba8a03c13e79b9cc11fb88"
+  },
+  {
+   "fixture": "survivors-roguelike-kit",
+   "mi": 3519,
+   "va": "0x1812aaa10",
+   "line": "int num3 = 0;",
+   "declared_type": "int",
+   "why": "int/bool literal 0 in a legal (boxing/value) home",
+   "in_fire_body": true,
+   "base_body_sha256": "53d79c4d7d6275958ae4b41b10030ec6f4ee84ce45885b7a20a290b01a7245d3",
+   "cand_body_sha256": "21a08016ba9f79c423cc04a0fdc2f8b57d3603396fba8a03c13e79b9cc11fb88"
+  },
+  {
+   "fixture": "survivors-roguelike-kit",
+   "mi": 3702,
+   "va": "0x1812ae760",
+   "line": "object obj6 = 0;",
+   "declared_type": "object",
+   "why": "int/bool literal 0 in a legal (boxing/value) home",
+   "in_fire_body": true,
+   "base_body_sha256": "8118aaf66799837edc1f14b0a1669e00055deee05c01751f5e005c5d459447b7",
+   "cand_body_sha256": "ef4ce52aa1e2d2c33d6add95636a29769c70e89722231c8d98ace11d83c586ae"
+  },
+  {
+   "fixture": "survivors-roguelike-kit",
+   "mi": 3702,
+   "va": "0x1812ae760",
+   "line": "int num7 = 0;",
+   "declared_type": "int",
+   "why": "int/bool literal 0 in a legal (boxing/value) home",
+   "in_fire_body": true,
+   "base_body_sha256": "8118aaf66799837edc1f14b0a1669e00055deee05c01751f5e005c5d459447b7",
+   "cand_body_sha256": "ef4ce52aa1e2d2c33d6add95636a29769c70e89722231c8d98ace11d83c586ae"
+  },
+  {
+   "fixture": "survivors-roguelike-kit",
+   "mi": 3702,
+   "va": "0x1812ae760",
+   "line": "int num4 = 0;",
+   "declared_type": "int",
+   "why": "int/bool literal 0 in a legal (boxing/value) home",
+   "in_fire_body": true,
+   "base_body_sha256": "8118aaf66799837edc1f14b0a1669e00055deee05c01751f5e005c5d459447b7",
+   "cand_body_sha256": "ef4ce52aa1e2d2c33d6add95636a29769c70e89722231c8d98ace11d83c586ae"
+  },
+  {
+   "fixture": "survivors-roguelike-kit",
+   "mi": 3997,
+   "va": "0x1812c73a0",
+   "line": "int num2 = 0;",
+   "declared_type": "int",
+   "why": "int/bool literal 0 in a legal (boxing/value) home",
+   "in_fire_body": true,
+   "base_body_sha256": "f755165bc67ed23236460852901de2349ac3b068343a7b148ed53cd1b646f3e1",
+   "cand_body_sha256": "a0b0b3651cdd03bfa4abda931597564812c995575ef58c603b6db3a7a8212456"
+  },
+  {
+   "fixture": "survivors-roguelike-kit",
+   "mi": 3997,
+   "va": "0x1812c73a0",
+   "line": "int num3 = 0;",
+   "declared_type": "int",
+   "why": "int/bool literal 0 in a legal (boxing/value) home",
+   "in_fire_body": true,
+   "base_body_sha256": "f755165bc67ed23236460852901de2349ac3b068343a7b148ed53cd1b646f3e1",
+   "cand_body_sha256": "a0b0b3651cdd03bfa4abda931597564812c995575ef58c603b6db3a7a8212456"
+  },
+  {
+   "fixture": "survivors-roguelike-kit",
+   "mi": 6275,
+   "va": "0x18110bdb0",
+   "line": "int num4 = 0;",
+   "declared_type": "int",
+   "why": "int/bool literal 0 in a legal (boxing/value) home",
+   "in_fire_body": true,
+   "base_body_sha256": "b591e9e29fd3e637cd954475a3608e9de1236a55dc50ec9128cfec161ff03aee",
+   "cand_body_sha256": "db767b71545848ed53f91e0d65a2efb8c8575cfad1c869051a2ef6d65b7c55b6"
+  },
+  {
+   "fixture": "survivors-roguelike-kit",
+   "mi": 6275,
+   "va": "0x18110bdb0",
+   "line": "int num5 = 0;",
+   "declared_type": "int",
+   "why": "int/bool literal 0 in a legal (boxing/value) home",
+   "in_fire_body": true,
+   "base_body_sha256": "b591e9e29fd3e637cd954475a3608e9de1236a55dc50ec9128cfec161ff03aee",
+   "cand_body_sha256": "db767b71545848ed53f91e0d65a2efb8c8575cfad1c869051a2ef6d65b7c55b6"
+  },
+  {
+   "fixture": "survivors-roguelike-kit",
+   "mi": 6275,
+   "va": "0x18110bdb0",
+   "line": "int num11 = 0;",
+   "declared_type": "int",
+   "why": "int/bool literal 0 in a legal (boxing/value) home",
+   "in_fire_body": true,
+   "base_body_sha256": "b591e9e29fd3e637cd954475a3608e9de1236a55dc50ec9128cfec161ff03aee",
+   "cand_body_sha256": "db767b71545848ed53f91e0d65a2efb8c8575cfad1c869051a2ef6d65b7c55b6"
+  },
+  {
+   "fixture": "survivors-roguelike-kit",
+   "mi": 6275,
+   "va": "0x18110bdb0",
+   "line": "int num19 = 0;",
+   "declared_type": "int",
+   "why": "int/bool literal 0 in a legal (boxing/value) home",
+   "in_fire_body": true,
+   "base_body_sha256": "b591e9e29fd3e637cd954475a3608e9de1236a55dc50ec9128cfec161ff03aee",
+   "cand_body_sha256": "db767b71545848ed53f91e0d65a2efb8c8575cfad1c869051a2ef6d65b7c55b6"
+  },
+  {
+   "fixture": "survivors-roguelike-kit",
+   "mi": 6275,
+   "va": "0x18110bdb0",
+   "line": "int num23 = 0;",
+   "declared_type": "int",
+   "why": "int/bool literal 0 in a legal (boxing/value) home",
+   "in_fire_body": true,
+   "base_body_sha256": "b591e9e29fd3e637cd954475a3608e9de1236a55dc50ec9128cfec161ff03aee",
+   "cand_body_sha256": "db767b71545848ed53f91e0d65a2efb8c8575cfad1c869051a2ef6d65b7c55b6"
+  },
+  {
+   "fixture": "survivors-roguelike-kit",
+   "mi": 6275,
+   "va": "0x18110bdb0",
+   "line": "int num15 = 0;",
+   "declared_type": "int",
+   "why": "int/bool literal 0 in a legal (boxing/value) home",
+   "in_fire_body": true,
+   "base_body_sha256": "b591e9e29fd3e637cd954475a3608e9de1236a55dc50ec9128cfec161ff03aee",
+   "cand_body_sha256": "db767b71545848ed53f91e0d65a2efb8c8575cfad1c869051a2ef6d65b7c55b6"
+  },
+  {
+   "fixture": "survivors-roguelike-kit",
+   "mi": 6275,
+   "va": "0x18110bdb0",
+   "line": "int num38 = 0;",
+   "declared_type": "int",
+   "why": "int/bool literal 0 in a legal (boxing/value) home",
+   "in_fire_body": true,
+   "base_body_sha256": "b591e9e29fd3e637cd954475a3608e9de1236a55dc50ec9128cfec161ff03aee",
+   "cand_body_sha256": "db767b71545848ed53f91e0d65a2efb8c8575cfad1c869051a2ef6d65b7c55b6"
+  },
+  {
+   "fixture": "survivors-roguelike-kit",
+   "mi": 6275,
+   "va": "0x18110bdb0",
+   "line": "int num78 = 0;",
+   "declared_type": "int",
+   "why": "int/bool literal 0 in a legal (boxing/value) home",
+   "in_fire_body": true,
+   "base_body_sha256": "b591e9e29fd3e637cd954475a3608e9de1236a55dc50ec9128cfec161ff03aee",
+   "cand_body_sha256": "db767b71545848ed53f91e0d65a2efb8c8575cfad1c869051a2ef6d65b7c55b6"
+  },
+  {
+   "fixture": "survivors-roguelike-kit",
+   "mi": 6275,
+   "va": "0x18110bdb0",
+   "line": "int num83 = 0;",
+   "declared_type": "int",
+   "why": "int/bool literal 0 in a legal (boxing/value) home",
+   "in_fire_body": true,
+   "base_body_sha256": "b591e9e29fd3e637cd954475a3608e9de1236a55dc50ec9128cfec161ff03aee",
+   "cand_body_sha256": "db767b71545848ed53f91e0d65a2efb8c8575cfad1c869051a2ef6d65b7c55b6"
+  },
+  {
+   "fixture": "survivors-roguelike-kit",
+   "mi": 6275,
+   "va": "0x18110bdb0",
+   "line": "int num119 = 0;",
+   "declared_type": "int",
+   "why": "int/bool literal 0 in a legal (boxing/value) home",
+   "in_fire_body": true,
+   "base_body_sha256": "b591e9e29fd3e637cd954475a3608e9de1236a55dc50ec9128cfec161ff03aee",
+   "cand_body_sha256": "db767b71545848ed53f91e0d65a2efb8c8575cfad1c869051a2ef6d65b7c55b6"
+  },
+  {
+   "fixture": "survivors-roguelike-kit",
+   "mi": 6275,
+   "va": "0x18110bdb0",
+   "line": "int num140 = 0;",
+   "declared_type": "int",
+   "why": "int/bool literal 0 in a legal (boxing/value) home",
+   "in_fire_body": true,
+   "base_body_sha256": "b591e9e29fd3e637cd954475a3608e9de1236a55dc50ec9128cfec161ff03aee",
+   "cand_body_sha256": "db767b71545848ed53f91e0d65a2efb8c8575cfad1c869051a2ef6d65b7c55b6"
+  },
+  {
+   "fixture": "survivors-roguelike-kit",
+   "mi": 6275,
+   "va": "0x18110bdb0",
+   "line": "int num184 = 0;",
+   "declared_type": "int",
+   "why": "int/bool literal 0 in a legal (boxing/value) home",
+   "in_fire_body": true,
+   "base_body_sha256": "b591e9e29fd3e637cd954475a3608e9de1236a55dc50ec9128cfec161ff03aee",
+   "cand_body_sha256": "db767b71545848ed53f91e0d65a2efb8c8575cfad1c869051a2ef6d65b7c55b6"
+  },
+  {
+   "fixture": "survivors-roguelike-kit",
+   "mi": 6275,
+   "va": "0x18110bdb0",
+   "line": "int num201 = 0;",
+   "declared_type": "int",
+   "why": "int/bool literal 0 in a legal (boxing/value) home",
+   "in_fire_body": true,
+   "base_body_sha256": "b591e9e29fd3e637cd954475a3608e9de1236a55dc50ec9128cfec161ff03aee",
+   "cand_body_sha256": "db767b71545848ed53f91e0d65a2efb8c8575cfad1c869051a2ef6d65b7c55b6"
+  },
+  {
+   "fixture": "survivors-roguelike-kit",
+   "mi": 6275,
+   "va": "0x18110bdb0",
+   "line": "int num204 = 0;",
+   "declared_type": "int",
+   "why": "int/bool literal 0 in a legal (boxing/value) home",
+   "in_fire_body": true,
+   "base_body_sha256": "b591e9e29fd3e637cd954475a3608e9de1236a55dc50ec9128cfec161ff03aee",
+   "cand_body_sha256": "db767b71545848ed53f91e0d65a2efb8c8575cfad1c869051a2ef6d65b7c55b6"
+  },
+  {
+   "fixture": "survivors-roguelike-kit",
+   "mi": 6275,
+   "va": "0x18110bdb0",
+   "line": "int num230 = 0;",
+   "declared_type": "int",
+   "why": "int/bool literal 0 in a legal (boxing/value) home",
+   "in_fire_body": true,
+   "base_body_sha256": "b591e9e29fd3e637cd954475a3608e9de1236a55dc50ec9128cfec161ff03aee",
+   "cand_body_sha256": "db767b71545848ed53f91e0d65a2efb8c8575cfad1c869051a2ef6d65b7c55b6"
+  },
+  {
+   "fixture": "survivors-roguelike-kit",
+   "mi": 6275,
+   "va": "0x18110bdb0",
+   "line": "int num263 = 0;",
+   "declared_type": "int",
+   "why": "int/bool literal 0 in a legal (boxing/value) home",
+   "in_fire_body": true,
+   "base_body_sha256": "b591e9e29fd3e637cd954475a3608e9de1236a55dc50ec9128cfec161ff03aee",
+   "cand_body_sha256": "db767b71545848ed53f91e0d65a2efb8c8575cfad1c869051a2ef6d65b7c55b6"
+  },
+  {
+   "fixture": "survivors-roguelike-kit",
+   "mi": 6465,
+   "va": "0x1811140c0",
+   "line": "object obj9 = 0;",
+   "declared_type": "object",
+   "why": "int/bool literal 0 in a legal (boxing/value) home",
+   "in_fire_body": true,
+   "base_body_sha256": "d5546d679d9c805005f81bcfd24590299e380b13ad203ae39ca75cb3d62f795e",
+   "cand_body_sha256": "dd1af699a382e224118e4e1769ba5a8d5e6f87f9afc7da715629b1e97c59cf32"
+  },
+  {
+   "fixture": "survivors-roguelike-kit",
+   "mi": 7575,
+   "va": "0x18115b290",
+   "line": "object obj4 = 0;",
+   "declared_type": "object",
+   "why": "int/bool literal 0 in a legal (boxing/value) home",
+   "in_fire_body": true,
+   "base_body_sha256": "279342b609f7184531dd467f585a42d58216fa3fb8f0aea82f8ecd441bd9b58e",
+   "cand_body_sha256": "faa24971bf700b535531ff45cadd4648c65344c294d185de39f02a30eacb69c7"
+  },
+  {
+   "fixture": "survivors-roguelike-kit",
+   "mi": 7575,
+   "va": "0x18115b290",
+   "line": "object obj14 = 0;",
+   "declared_type": "object",
+   "why": "int/bool literal 0 in a legal (boxing/value) home",
+   "in_fire_body": true,
+   "base_body_sha256": "279342b609f7184531dd467f585a42d58216fa3fb8f0aea82f8ecd441bd9b58e",
+   "cand_body_sha256": "faa24971bf700b535531ff45cadd4648c65344c294d185de39f02a30eacb69c7"
+  },
+  {
+   "fixture": "survivors-roguelike-kit",
+   "mi": 8000,
+   "va": "0x18116f780",
+   "line": "object obj5 = 0;",
+   "declared_type": "object",
+   "why": "int/bool literal 0 in a legal (boxing/value) home",
+   "in_fire_body": true,
+   "base_body_sha256": "ffd53175c4c4590f10c8cf5b37dffbf65a1ab20f4c66a89db08c6bbd8f6d5434",
+   "cand_body_sha256": "d85c77137b82834306a284aca422297ddf04a2517ea5fd2a8f67d2e1c9e4cb08"
+  },
+  {
+   "fixture": "survivors-roguelike-kit",
+   "mi": 8000,
+   "va": "0x18116f780",
+   "line": "int num1 = 0;",
+   "declared_type": "int",
+   "why": "int/bool literal 0 in a legal (boxing/value) home",
+   "in_fire_body": true,
+   "base_body_sha256": "ffd53175c4c4590f10c8cf5b37dffbf65a1ab20f4c66a89db08c6bbd8f6d5434",
+   "cand_body_sha256": "d85c77137b82834306a284aca422297ddf04a2517ea5fd2a8f67d2e1c9e4cb08"
+  },
+  {
+   "fixture": "survivors-roguelike-kit",
+   "mi": 8000,
+   "va": "0x18116f780",
+   "line": "int num2 = 0;",
+   "declared_type": "int",
+   "why": "int/bool literal 0 in a legal (boxing/value) home",
+   "in_fire_body": true,
+   "base_body_sha256": "ffd53175c4c4590f10c8cf5b37dffbf65a1ab20f4c66a89db08c6bbd8f6d5434",
+   "cand_body_sha256": "d85c77137b82834306a284aca422297ddf04a2517ea5fd2a8f67d2e1c9e4cb08"
+  },
+  {
+   "fixture": "survivors-roguelike-kit",
+   "mi": 8000,
+   "va": "0x18116f780",
+   "line": "int num3 = 0;",
+   "declared_type": "int",
+   "why": "int/bool literal 0 in a legal (boxing/value) home",
+   "in_fire_body": true,
+   "base_body_sha256": "ffd53175c4c4590f10c8cf5b37dffbf65a1ab20f4c66a89db08c6bbd8f6d5434",
+   "cand_body_sha256": "d85c77137b82834306a284aca422297ddf04a2517ea5fd2a8f67d2e1c9e4cb08"
+  },
+  {
+   "fixture": "survivors-roguelike-kit",
+   "mi": 51978,
+   "va": "0x181d46160",
+   "line": "object obj5 = 0;",
+   "declared_type": "object",
+   "why": "int/bool literal 0 in a legal (boxing/value) home",
+   "in_fire_body": true,
+   "base_body_sha256": "b8709eef90e893bf4a5d46b6f25c374dbfdf0833076cb666e765664a9ac9a4fb",
+   "cand_body_sha256": "0f7ae6a1052213ae40d74aeec6bcc414d089ae6d095b9461624a7a5ec56949c7"
+  },
+  {
+   "fixture": "survivors-roguelike-kit",
+   "mi": 51978,
+   "va": "0x181d46160",
+   "line": "object obj6 = 0;",
+   "declared_type": "object",
+   "why": "int/bool literal 0 in a legal (boxing/value) home",
+   "in_fire_body": true,
+   "base_body_sha256": "b8709eef90e893bf4a5d46b6f25c374dbfdf0833076cb666e765664a9ac9a4fb",
+   "cand_body_sha256": "0f7ae6a1052213ae40d74aeec6bcc414d089ae6d095b9461624a7a5ec56949c7"
+  },
+  {
+   "fixture": "survivors-roguelike-kit",
+   "mi": 52202,
+   "va": "0x181d312b0",
+   "line": "object obj3 = 0;",
+   "declared_type": "object",
+   "why": "int/bool literal 0 in a legal (boxing/value) home",
+   "in_fire_body": true,
+   "base_body_sha256": "abdf9a37db427c0d42d8c0df6e8b044468aaa1c98552f08631a6b3ecde5fe068",
+   "cand_body_sha256": "2889e93c36499da37b43a573826e7849d25ed8ee4ec59c521a50dad61b58359e"
+  },
+  {
+   "fixture": "survivors-roguelike-kit",
+   "mi": 60746,
+   "va": "0x1813eb010",
+   "line": "int num22 = 0;",
+   "declared_type": "int",
+   "why": "int/bool literal 0 in a legal (boxing/value) home",
+   "in_fire_body": true,
+   "base_body_sha256": "51aaef6a1e0bfed22b5f677c3e80466b3230fda77919db83909e304646491a4d",
+   "cand_body_sha256": "abb2f5d9cee4226da2fa7e7dfb744137c256850489159da615eadd068bd5bfc3"
+  },
+  {
+   "fixture": "survivors-roguelike-kit",
+   "mi": 60746,
+   "va": "0x1813eb010",
+   "line": "int num23 = 0;",
+   "declared_type": "int",
+   "why": "int/bool literal 0 in a legal (boxing/value) home",
+   "in_fire_body": true,
+   "base_body_sha256": "51aaef6a1e0bfed22b5f677c3e80466b3230fda77919db83909e304646491a4d",
+   "cand_body_sha256": "abb2f5d9cee4226da2fa7e7dfb744137c256850489159da615eadd068bd5bfc3"
+  },
+  {
+   "fixture": "survivors-roguelike-kit",
+   "mi": 60746,
+   "va": "0x1813eb010",
+   "line": "int num1 = 0;",
+   "declared_type": "int",
+   "why": "int/bool literal 0 in a legal (boxing/value) home",
+   "in_fire_body": true,
+   "base_body_sha256": "51aaef6a1e0bfed22b5f677c3e80466b3230fda77919db83909e304646491a4d",
+   "cand_body_sha256": "abb2f5d9cee4226da2fa7e7dfb744137c256850489159da615eadd068bd5bfc3"
+  },
+  {
+   "fixture": "survivors-roguelike-kit",
+   "mi": 60746,
+   "va": "0x1813eb010",
+   "line": "int num12 = 0;",
+   "declared_type": "int",
+   "why": "int/bool literal 0 in a legal (boxing/value) home",
+   "in_fire_body": true,
+   "base_body_sha256": "51aaef6a1e0bfed22b5f677c3e80466b3230fda77919db83909e304646491a4d",
+   "cand_body_sha256": "abb2f5d9cee4226da2fa7e7dfb744137c256850489159da615eadd068bd5bfc3"
+  },
+  {
+   "fixture": "survivors-roguelike-kit",
+   "mi": 60748,
+   "va": "0x1813e9ff0",
+   "line": "object obj13 = 0;",
+   "declared_type": "object",
+   "why": "int/bool literal 0 in a legal (boxing/value) home",
+   "in_fire_body": true,
+   "base_body_sha256": "5e5369079179ea7bf2d657e7d86983cc7ef2e51be9f584698cb5f799276a79bc",
+   "cand_body_sha256": "cfe6716136715d42c920389e47750dad61279387427f0ea90d9669d4f113a942"
+  },
+  {
+   "fixture": "survivors-roguelike-kit",
+   "mi": 60748,
+   "va": "0x1813e9ff0",
+   "line": "int num1 = 0;",
+   "declared_type": "int",
+   "why": "int/bool literal 0 in a legal (boxing/value) home",
+   "in_fire_body": true,
+   "base_body_sha256": "5e5369079179ea7bf2d657e7d86983cc7ef2e51be9f584698cb5f799276a79bc",
+   "cand_body_sha256": "cfe6716136715d42c920389e47750dad61279387427f0ea90d9669d4f113a942"
+  },
+  {
+   "fixture": "survivors-roguelike-kit",
+   "mi": 60748,
+   "va": "0x1813e9ff0",
+   "line": "int num2 = 0;",
+   "declared_type": "int",
+   "why": "int/bool literal 0 in a legal (boxing/value) home",
+   "in_fire_body": true,
+   "base_body_sha256": "5e5369079179ea7bf2d657e7d86983cc7ef2e51be9f584698cb5f799276a79bc",
+   "cand_body_sha256": "cfe6716136715d42c920389e47750dad61279387427f0ea90d9669d4f113a942"
+  },
+  {
+   "fixture": "survivors-roguelike-kit",
+   "mi": 60748,
+   "va": "0x1813e9ff0",
+   "line": "int num7 = 0;",
+   "declared_type": "int",
+   "why": "int/bool literal 0 in a legal (boxing/value) home",
+   "in_fire_body": true,
+   "base_body_sha256": "5e5369079179ea7bf2d657e7d86983cc7ef2e51be9f584698cb5f799276a79bc",
+   "cand_body_sha256": "cfe6716136715d42c920389e47750dad61279387427f0ea90d9669d4f113a942"
+  },
+  {
+   "fixture": "survivors-roguelike-kit",
+   "mi": 80424,
+   "va": "0x181e51db0",
+   "line": "object obj15 = 0;",
+   "declared_type": "object",
+   "why": "int/bool literal 0 in a legal (boxing/value) home",
+   "in_fire_body": true,
+   "base_body_sha256": "f19bbfff60cb7520930d1a49c248250801cc87c777644a6832528aaf321237e7",
+   "cand_body_sha256": "890f18d853596a699676aa41bd534a133bc1da7fea2f60392ee2687b7f16b895"
+  },
+  {
+   "fixture": "survivors-roguelike-kit",
+   "mi": 80424,
+   "va": "0x181e51db0",
+   "line": "object obj16 = 0;",
+   "declared_type": "object",
+   "why": "int/bool literal 0 in a legal (boxing/value) home",
+   "in_fire_body": true,
+   "base_body_sha256": "f19bbfff60cb7520930d1a49c248250801cc87c777644a6832528aaf321237e7",
+   "cand_body_sha256": "890f18d853596a699676aa41bd534a133bc1da7fea2f60392ee2687b7f16b895"
+  },
+  {
+   "fixture": "survivors-roguelike-kit",
+   "mi": 80424,
+   "va": "0x181e51db0",
+   "line": "object obj17 = 0;",
+   "declared_type": "object",
+   "why": "int/bool literal 0 in a legal (boxing/value) home",
+   "in_fire_body": true,
+   "base_body_sha256": "f19bbfff60cb7520930d1a49c248250801cc87c777644a6832528aaf321237e7",
+   "cand_body_sha256": "890f18d853596a699676aa41bd534a133bc1da7fea2f60392ee2687b7f16b895"
+  },
+  {
+   "fixture": "survivors-roguelike-kit",
+   "mi": 80424,
+   "va": "0x181e51db0",
+   "line": "object obj18 = 0;",
+   "declared_type": "object",
+   "why": "int/bool literal 0 in a legal (boxing/value) home",
+   "in_fire_body": true,
+   "base_body_sha256": "f19bbfff60cb7520930d1a49c248250801cc87c777644a6832528aaf321237e7",
+   "cand_body_sha256": "890f18d853596a699676aa41bd534a133bc1da7fea2f60392ee2687b7f16b895"
+  },
+  {
+   "fixture": "survivors-roguelike-kit",
+   "mi": 80424,
+   "va": "0x181e51db0",
+   "line": "object obj19 = 0;",
+   "declared_type": "object",
+   "why": "int/bool literal 0 in a legal (boxing/value) home",
+   "in_fire_body": true,
+   "base_body_sha256": "f19bbfff60cb7520930d1a49c248250801cc87c777644a6832528aaf321237e7",
+   "cand_body_sha256": "890f18d853596a699676aa41bd534a133bc1da7fea2f60392ee2687b7f16b895"
+  },
+  {
+   "fixture": "survivors-roguelike-kit",
+   "mi": 80424,
+   "va": "0x181e51db0",
+   "line": "int num3 = 0;",
+   "declared_type": "int",
+   "why": "int/bool literal 0 in a legal (boxing/value) home",
+   "in_fire_body": true,
+   "base_body_sha256": "f19bbfff60cb7520930d1a49c248250801cc87c777644a6832528aaf321237e7",
+   "cand_body_sha256": "890f18d853596a699676aa41bd534a133bc1da7fea2f60392ee2687b7f16b895"
+  },
+  {
+   "fixture": "survivors-roguelike-kit",
+   "mi": 80424,
+   "va": "0x181e51db0",
+   "line": "int num4 = 0;",
+   "declared_type": "int",
+   "why": "int/bool literal 0 in a legal (boxing/value) home",
+   "in_fire_body": true,
+   "base_body_sha256": "f19bbfff60cb7520930d1a49c248250801cc87c777644a6832528aaf321237e7",
+   "cand_body_sha256": "890f18d853596a699676aa41bd534a133bc1da7fea2f60392ee2687b7f16b895"
+  },
+  {
+   "fixture": "survivors-roguelike-kit",
+   "mi": 80424,
+   "va": "0x181e51db0",
+   "line": "object obj26 = 0;",
+   "declared_type": "object",
+   "why": "int/bool literal 0 in a legal (boxing/value) home",
+   "in_fire_body": true,
+   "base_body_sha256": "f19bbfff60cb7520930d1a49c248250801cc87c777644a6832528aaf321237e7",
+   "cand_body_sha256": "890f18d853596a699676aa41bd534a133bc1da7fea2f60392ee2687b7f16b895"
+  },
+  {
+   "fixture": "survivors-roguelike-kit",
+   "mi": 80424,
+   "va": "0x181e51db0",
+   "line": "object obj27 = 0;",
+   "declared_type": "object",
+   "why": "int/bool literal 0 in a legal (boxing/value) home",
+   "in_fire_body": true,
+   "base_body_sha256": "f19bbfff60cb7520930d1a49c248250801cc87c777644a6832528aaf321237e7",
+   "cand_body_sha256": "890f18d853596a699676aa41bd534a133bc1da7fea2f60392ee2687b7f16b895"
+  },
+  {
+   "fixture": "survivors-roguelike-kit",
+   "mi": 80424,
+   "va": "0x181e51db0",
+   "line": "object obj28 = 0;",
+   "declared_type": "object",
+   "why": "int/bool literal 0 in a legal (boxing/value) home",
+   "in_fire_body": true,
+   "base_body_sha256": "f19bbfff60cb7520930d1a49c248250801cc87c777644a6832528aaf321237e7",
+   "cand_body_sha256": "890f18d853596a699676aa41bd534a133bc1da7fea2f60392ee2687b7f16b895"
+  },
+  {
+   "fixture": "survivors-roguelike-kit",
+   "mi": 80424,
+   "va": "0x181e51db0",
+   "line": "object obj29 = 0;",
+   "declared_type": "object",
+   "why": "int/bool literal 0 in a legal (boxing/value) home",
+   "in_fire_body": true,
+   "base_body_sha256": "f19bbfff60cb7520930d1a49c248250801cc87c777644a6832528aaf321237e7",
+   "cand_body_sha256": "890f18d853596a699676aa41bd534a133bc1da7fea2f60392ee2687b7f16b895"
+  },
+  {
+   "fixture": "survivors-roguelike-kit",
+   "mi": 80424,
+   "va": "0x181e51db0",
+   "line": "object obj30 = 0;",
+   "declared_type": "object",
+   "why": "int/bool literal 0 in a legal (boxing/value) home",
+   "in_fire_body": true,
+   "base_body_sha256": "f19bbfff60cb7520930d1a49c248250801cc87c777644a6832528aaf321237e7",
+   "cand_body_sha256": "890f18d853596a699676aa41bd534a133bc1da7fea2f60392ee2687b7f16b895"
+  },
+  {
+   "fixture": "survivors-roguelike-kit",
+   "mi": 80424,
+   "va": "0x181e51db0",
+   "line": "object obj31 = 0;",
+   "declared_type": "object",
+   "why": "int/bool literal 0 in a legal (boxing/value) home",
+   "in_fire_body": true,
+   "base_body_sha256": "f19bbfff60cb7520930d1a49c248250801cc87c777644a6832528aaf321237e7",
+   "cand_body_sha256": "890f18d853596a699676aa41bd534a133bc1da7fea2f60392ee2687b7f16b895"
+  },
+  {
+   "fixture": "survivors-roguelike-kit",
+   "mi": 80424,
+   "va": "0x181e51db0",
+   "line": "object obj32 = 0;",
+   "declared_type": "object",
+   "why": "int/bool literal 0 in a legal (boxing/value) home",
+   "in_fire_body": true,
+   "base_body_sha256": "f19bbfff60cb7520930d1a49c248250801cc87c777644a6832528aaf321237e7",
+   "cand_body_sha256": "890f18d853596a699676aa41bd534a133bc1da7fea2f60392ee2687b7f16b895"
+  },
+  {
+   "fixture": "survivors-roguelike-kit",
+   "mi": 80424,
+   "va": "0x181e51db0",
+   "line": "object obj33 = 0;",
+   "declared_type": "object",
+   "why": "int/bool literal 0 in a legal (boxing/value) home",
+   "in_fire_body": true,
+   "base_body_sha256": "f19bbfff60cb7520930d1a49c248250801cc87c777644a6832528aaf321237e7",
+   "cand_body_sha256": "890f18d853596a699676aa41bd534a133bc1da7fea2f60392ee2687b7f16b895"
+  },
+  {
+   "fixture": "survivors-roguelike-kit",
+   "mi": 80424,
+   "va": "0x181e51db0",
+   "line": "object obj34 = 0;",
+   "declared_type": "object",
+   "why": "int/bool literal 0 in a legal (boxing/value) home",
+   "in_fire_body": true,
+   "base_body_sha256": "f19bbfff60cb7520930d1a49c248250801cc87c777644a6832528aaf321237e7",
+   "cand_body_sha256": "890f18d853596a699676aa41bd534a133bc1da7fea2f60392ee2687b7f16b895"
+  },
+  {
+   "fixture": "survivors-roguelike-kit",
+   "mi": 80424,
+   "va": "0x181e51db0",
+   "line": "object obj35 = 0;",
+   "declared_type": "object",
+   "why": "int/bool literal 0 in a legal (boxing/value) home",
+   "in_fire_body": true,
+   "base_body_sha256": "f19bbfff60cb7520930d1a49c248250801cc87c777644a6832528aaf321237e7",
+   "cand_body_sha256": "890f18d853596a699676aa41bd534a133bc1da7fea2f60392ee2687b7f16b895"
+  },
+  {
+   "fixture": "survivors-roguelike-kit",
+   "mi": 80424,
+   "va": "0x181e51db0",
+   "line": "int num6 = 0;",
+   "declared_type": "int",
+   "why": "int/bool literal 0 in a legal (boxing/value) home",
+   "in_fire_body": true,
+   "base_body_sha256": "f19bbfff60cb7520930d1a49c248250801cc87c777644a6832528aaf321237e7",
+   "cand_body_sha256": "890f18d853596a699676aa41bd534a133bc1da7fea2f60392ee2687b7f16b895"
+  },
+  {
+   "fixture": "survivors-roguelike-kit",
+   "mi": 80424,
+   "va": "0x181e51db0",
+   "line": "int num7 = 0;",
+   "declared_type": "int",
+   "why": "int/bool literal 0 in a legal (boxing/value) home",
+   "in_fire_body": true,
+   "base_body_sha256": "f19bbfff60cb7520930d1a49c248250801cc87c777644a6832528aaf321237e7",
+   "cand_body_sha256": "890f18d853596a699676aa41bd534a133bc1da7fea2f60392ee2687b7f16b895"
+  },
+  {
+   "fixture": "survivors-roguelike-kit",
+   "mi": 80424,
+   "va": "0x181e51db0",
+   "line": "object obj38 = 0;",
+   "declared_type": "object",
+   "why": "int/bool literal 0 in a legal (boxing/value) home",
+   "in_fire_body": true,
+   "base_body_sha256": "f19bbfff60cb7520930d1a49c248250801cc87c777644a6832528aaf321237e7",
+   "cand_body_sha256": "890f18d853596a699676aa41bd534a133bc1da7fea2f60392ee2687b7f16b895"
+  },
+  {
+   "fixture": "survivors-roguelike-kit",
+   "mi": 80424,
+   "va": "0x181e51db0",
+   "line": "object obj39 = 0;",
+   "declared_type": "object",
+   "why": "int/bool literal 0 in a legal (boxing/value) home",
+   "in_fire_body": true,
+   "base_body_sha256": "f19bbfff60cb7520930d1a49c248250801cc87c777644a6832528aaf321237e7",
+   "cand_body_sha256": "890f18d853596a699676aa41bd534a133bc1da7fea2f60392ee2687b7f16b895"
+  },
+  {
+   "fixture": "survivors-roguelike-kit",
+   "mi": 80424,
+   "va": "0x181e51db0",
+   "line": "object obj51 = 0;",
+   "declared_type": "object",
+   "why": "int/bool literal 0 in a legal (boxing/value) home",
+   "in_fire_body": true,
+   "base_body_sha256": "f19bbfff60cb7520930d1a49c248250801cc87c777644a6832528aaf321237e7",
+   "cand_body_sha256": "890f18d853596a699676aa41bd534a133bc1da7fea2f60392ee2687b7f16b895"
+  },
+  {
+   "fixture": "survivors-roguelike-kit",
+   "mi": 80424,
+   "va": "0x181e51db0",
+   "line": "object obj52 = 0;",
+   "declared_type": "object",
+   "why": "int/bool literal 0 in a legal (boxing/value) home",
+   "in_fire_body": true,
+   "base_body_sha256": "f19bbfff60cb7520930d1a49c248250801cc87c777644a6832528aaf321237e7",
+   "cand_body_sha256": "890f18d853596a699676aa41bd534a133bc1da7fea2f60392ee2687b7f16b895"
+  },
+  {
+   "fixture": "survivors-roguelike-kit",
+   "mi": 80424,
+   "va": "0x181e51db0",
+   "line": "object obj53 = 0;",
+   "declared_type": "object",
+   "why": "int/bool literal 0 in a legal (boxing/value) home",
+   "in_fire_body": true,
+   "base_body_sha256": "f19bbfff60cb7520930d1a49c248250801cc87c777644a6832528aaf321237e7",
+   "cand_body_sha256": "890f18d853596a699676aa41bd534a133bc1da7fea2f60392ee2687b7f16b895"
+  },
+  {
+   "fixture": "survivors-roguelike-kit",
+   "mi": 80424,
+   "va": "0x181e51db0",
+   "line": "object obj54 = 0;",
+   "declared_type": "object",
+   "why": "int/bool literal 0 in a legal (boxing/value) home",
+   "in_fire_body": true,
+   "base_body_sha256": "f19bbfff60cb7520930d1a49c248250801cc87c777644a6832528aaf321237e7",
+   "cand_body_sha256": "890f18d853596a699676aa41bd534a133bc1da7fea2f60392ee2687b7f16b895"
+  },
+  {
+   "fixture": "survivors-roguelike-kit",
+   "mi": 80424,
+   "va": "0x181e51db0",
+   "line": "object obj55 = 0;",
+   "declared_type": "object",
+   "why": "int/bool literal 0 in a legal (boxing/value) home",
+   "in_fire_body": true,
+   "base_body_sha256": "f19bbfff60cb7520930d1a49c248250801cc87c777644a6832528aaf321237e7",
+   "cand_body_sha256": "890f18d853596a699676aa41bd534a133bc1da7fea2f60392ee2687b7f16b895"
+  },
+  {
+   "fixture": "survivors-roguelike-kit",
+   "mi": 80424,
+   "va": "0x181e51db0",
+   "line": "object obj56 = 0;",
+   "declared_type": "object",
+   "why": "int/bool literal 0 in a legal (boxing/value) home",
+   "in_fire_body": true,
+   "base_body_sha256": "f19bbfff60cb7520930d1a49c248250801cc87c777644a6832528aaf321237e7",
+   "cand_body_sha256": "890f18d853596a699676aa41bd534a133bc1da7fea2f60392ee2687b7f16b895"
+  },
+  {
+   "fixture": "survivors-roguelike-kit",
+   "mi": 80424,
+   "va": "0x181e51db0",
+   "line": "object obj57 = 0;",
+   "declared_type": "object",
+   "why": "int/bool literal 0 in a legal (boxing/value) home",
+   "in_fire_body": true,
+   "base_body_sha256": "f19bbfff60cb7520930d1a49c248250801cc87c777644a6832528aaf321237e7",
+   "cand_body_sha256": "890f18d853596a699676aa41bd534a133bc1da7fea2f60392ee2687b7f16b895"
+  },
+  {
+   "fixture": "survivors-roguelike-kit",
+   "mi": 80424,
+   "va": "0x181e51db0",
+   "line": "object obj58 = 0;",
+   "declared_type": "object",
+   "why": "int/bool literal 0 in a legal (boxing/value) home",
+   "in_fire_body": true,
+   "base_body_sha256": "f19bbfff60cb7520930d1a49c248250801cc87c777644a6832528aaf321237e7",
+   "cand_body_sha256": "890f18d853596a699676aa41bd534a133bc1da7fea2f60392ee2687b7f16b895"
+  },
+  {
+   "fixture": "survivors-roguelike-kit",
+   "mi": 80424,
+   "va": "0x181e51db0",
+   "line": "object obj59 = 0;",
+   "declared_type": "object",
+   "why": "int/bool literal 0 in a legal (boxing/value) home",
+   "in_fire_body": true,
+   "base_body_sha256": "f19bbfff60cb7520930d1a49c248250801cc87c777644a6832528aaf321237e7",
+   "cand_body_sha256": "890f18d853596a699676aa41bd534a133bc1da7fea2f60392ee2687b7f16b895"
+  },
+  {
+   "fixture": "survivors-roguelike-kit",
+   "mi": 80424,
+   "va": "0x181e51db0",
+   "line": "object obj60 = 0;",
+   "declared_type": "object",
+   "why": "int/bool literal 0 in a legal (boxing/value) home",
+   "in_fire_body": true,
+   "base_body_sha256": "f19bbfff60cb7520930d1a49c248250801cc87c777644a6832528aaf321237e7",
+   "cand_body_sha256": "890f18d853596a699676aa41bd534a133bc1da7fea2f60392ee2687b7f16b895"
+  },
+  {
+   "fixture": "survivors-roguelike-kit",
+   "mi": 80424,
+   "va": "0x181e51db0",
+   "line": "object obj62 = 0;",
+   "declared_type": "object",
+   "why": "int/bool literal 0 in a legal (boxing/value) home",
+   "in_fire_body": true,
+   "base_body_sha256": "f19bbfff60cb7520930d1a49c248250801cc87c777644a6832528aaf321237e7",
+   "cand_body_sha256": "890f18d853596a699676aa41bd534a133bc1da7fea2f60392ee2687b7f16b895"
+  },
+  {
+   "fixture": "survivors-roguelike-kit",
+   "mi": 80424,
+   "va": "0x181e51db0",
+   "line": "object obj63 = 0;",
+   "declared_type": "object",
+   "why": "int/bool literal 0 in a legal (boxing/value) home",
+   "in_fire_body": true,
+   "base_body_sha256": "f19bbfff60cb7520930d1a49c248250801cc87c777644a6832528aaf321237e7",
+   "cand_body_sha256": "890f18d853596a699676aa41bd534a133bc1da7fea2f60392ee2687b7f16b895"
+  },
+  {
+   "fixture": "survivors-roguelike-kit",
+   "mi": 80424,
+   "va": "0x181e51db0",
+   "line": "object obj64 = 0;",
+   "declared_type": "object",
+   "why": "int/bool literal 0 in a legal (boxing/value) home",
+   "in_fire_body": true,
+   "base_body_sha256": "f19bbfff60cb7520930d1a49c248250801cc87c777644a6832528aaf321237e7",
+   "cand_body_sha256": "890f18d853596a699676aa41bd534a133bc1da7fea2f60392ee2687b7f16b895"
+  },
+  {
+   "fixture": "survivors-roguelike-kit",
+   "mi": 80424,
+   "va": "0x181e51db0",
+   "line": "object obj65 = 0;",
+   "declared_type": "object",
+   "why": "int/bool literal 0 in a legal (boxing/value) home",
+   "in_fire_body": true,
+   "base_body_sha256": "f19bbfff60cb7520930d1a49c248250801cc87c777644a6832528aaf321237e7",
+   "cand_body_sha256": "890f18d853596a699676aa41bd534a133bc1da7fea2f60392ee2687b7f16b895"
+  },
+  {
+   "fixture": "survivors-roguelike-kit",
+   "mi": 80424,
+   "va": "0x181e51db0",
+   "line": "object obj66 = 0;",
+   "declared_type": "object",
+   "why": "int/bool literal 0 in a legal (boxing/value) home",
+   "in_fire_body": true,
+   "base_body_sha256": "f19bbfff60cb7520930d1a49c248250801cc87c777644a6832528aaf321237e7",
+   "cand_body_sha256": "890f18d853596a699676aa41bd534a133bc1da7fea2f60392ee2687b7f16b895"
+  },
+  {
+   "fixture": "survivors-roguelike-kit",
+   "mi": 80424,
+   "va": "0x181e51db0",
+   "line": "object obj71 = 0;",
+   "declared_type": "object",
+   "why": "int/bool literal 0 in a legal (boxing/value) home",
+   "in_fire_body": true,
+   "base_body_sha256": "f19bbfff60cb7520930d1a49c248250801cc87c777644a6832528aaf321237e7",
+   "cand_body_sha256": "890f18d853596a699676aa41bd534a133bc1da7fea2f60392ee2687b7f16b895"
+  },
+  {
+   "fixture": "survivors-roguelike-kit",
+   "mi": 80424,
+   "va": "0x181e51db0",
+   "line": "object obj626 = 0;",
+   "declared_type": "object",
+   "why": "int/bool literal 0 in a legal (boxing/value) home",
+   "in_fire_body": true,
+   "base_body_sha256": "f19bbfff60cb7520930d1a49c248250801cc87c777644a6832528aaf321237e7",
+   "cand_body_sha256": "890f18d853596a699676aa41bd534a133bc1da7fea2f60392ee2687b7f16b895"
+  },
+  {
+   "fixture": "survivors-roguelike-kit",
+   "mi": 80424,
+   "va": "0x181e51db0",
+   "line": "object obj577 = 0;",
+   "declared_type": "object",
+   "why": "int/bool literal 0 in a legal (boxing/value) home",
+   "in_fire_body": true,
+   "base_body_sha256": "f19bbfff60cb7520930d1a49c248250801cc87c777644a6832528aaf321237e7",
+   "cand_body_sha256": "890f18d853596a699676aa41bd534a133bc1da7fea2f60392ee2687b7f16b895"
+  },
+  {
+   "fixture": "survivors-roguelike-kit",
+   "mi": 80424,
+   "va": "0x181e51db0",
+   "line": "object obj652 = 0;",
+   "declared_type": "object",
+   "why": "int/bool literal 0 in a legal (boxing/value) home",
+   "in_fire_body": true,
+   "base_body_sha256": "f19bbfff60cb7520930d1a49c248250801cc87c777644a6832528aaf321237e7",
+   "cand_body_sha256": "890f18d853596a699676aa41bd534a133bc1da7fea2f60392ee2687b7f16b895"
+  },
+  {
+   "fixture": "survivors-roguelike-kit",
+   "mi": 80424,
+   "va": "0x181e51db0",
+   "line": "object obj643 = 0;",
+   "declared_type": "object",
+   "why": "int/bool literal 0 in a legal (boxing/value) home",
+   "in_fire_body": true,
+   "base_body_sha256": "f19bbfff60cb7520930d1a49c248250801cc87c777644a6832528aaf321237e7",
+   "cand_body_sha256": "890f18d853596a699676aa41bd534a133bc1da7fea2f60392ee2687b7f16b895"
+  },
+  {
+   "fixture": "survivors-roguelike-kit",
+   "mi": 80424,
+   "va": "0x181e51db0",
+   "line": "object obj2038 = 0;",
+   "declared_type": "object",
+   "why": "int/bool literal 0 in a legal (boxing/value) home",
+   "in_fire_body": true,
+   "base_body_sha256": "f19bbfff60cb7520930d1a49c248250801cc87c777644a6832528aaf321237e7",
+   "cand_body_sha256": "890f18d853596a699676aa41bd534a133bc1da7fea2f60392ee2687b7f16b895"
+  },
+  {
+   "fixture": "survivors-roguelike-kit",
+   "mi": 80424,
+   "va": "0x181e51db0",
+   "line": "object obj2049 = 0;",
+   "declared_type": "object",
+   "why": "int/bool literal 0 in a legal (boxing/value) home",
+   "in_fire_body": true,
+   "base_body_sha256": "f19bbfff60cb7520930d1a49c248250801cc87c777644a6832528aaf321237e7",
+   "cand_body_sha256": "890f18d853596a699676aa41bd534a133bc1da7fea2f60392ee2687b7f16b895"
+  },
+  {
+   "fixture": "survivors-roguelike-kit",
+   "mi": 80424,
+   "va": "0x181e51db0",
+   "line": "object obj2373 = 0;",
+   "declared_type": "object",
+   "why": "int/bool literal 0 in a legal (boxing/value) home",
+   "in_fire_body": true,
+   "base_body_sha256": "f19bbfff60cb7520930d1a49c248250801cc87c777644a6832528aaf321237e7",
+   "cand_body_sha256": "890f18d853596a699676aa41bd534a133bc1da7fea2f60392ee2687b7f16b895"
+  },
+  {
+   "fixture": "survivors-roguelike-kit",
+   "mi": 80424,
+   "va": "0x181e51db0",
+   "line": "object obj1111 = 0;",
+   "declared_type": "object",
+   "why": "int/bool literal 0 in a legal (boxing/value) home",
+   "in_fire_body": true,
+   "base_body_sha256": "f19bbfff60cb7520930d1a49c248250801cc87c777644a6832528aaf321237e7",
+   "cand_body_sha256": "890f18d853596a699676aa41bd534a133bc1da7fea2f60392ee2687b7f16b895"
+  },
+  {
+   "fixture": "survivors-roguelike-kit",
+   "mi": 80424,
+   "va": "0x181e51db0",
+   "line": "object obj2691 = 0;",
+   "declared_type": "object",
+   "why": "int/bool literal 0 in a legal (boxing/value) home",
+   "in_fire_body": true,
+   "base_body_sha256": "f19bbfff60cb7520930d1a49c248250801cc87c777644a6832528aaf321237e7",
+   "cand_body_sha256": "890f18d853596a699676aa41bd534a133bc1da7fea2f60392ee2687b7f16b895"
+  },
+  {
+   "fixture": "survivors-roguelike-kit",
+   "mi": 80424,
+   "va": "0x181e51db0",
+   "line": "object obj2800 = 0;",
+   "declared_type": "object",
+   "why": "int/bool literal 0 in a legal (boxing/value) home",
+   "in_fire_body": true,
+   "base_body_sha256": "f19bbfff60cb7520930d1a49c248250801cc87c777644a6832528aaf321237e7",
+   "cand_body_sha256": "890f18d853596a699676aa41bd534a133bc1da7fea2f60392ee2687b7f16b895"
+  },
+  {
+   "fixture": "survivors-roguelike-kit",
+   "mi": 80424,
+   "va": "0x181e51db0",
+   "line": "object obj2804 = 0;",
+   "declared_type": "object",
+   "why": "int/bool literal 0 in a legal (boxing/value) home",
+   "in_fire_body": true,
+   "base_body_sha256": "f19bbfff60cb7520930d1a49c248250801cc87c777644a6832528aaf321237e7",
+   "cand_body_sha256": "890f18d853596a699676aa41bd534a133bc1da7fea2f60392ee2687b7f16b895"
+  },
+  {
+   "fixture": "survivors-roguelike-kit",
+   "mi": 80424,
+   "va": "0x181e51db0",
+   "line": "object obj2810 = 0;",
+   "declared_type": "object",
+   "why": "int/bool literal 0 in a legal (boxing/value) home",
+   "in_fire_body": true,
+   "base_body_sha256": "f19bbfff60cb7520930d1a49c248250801cc87c777644a6832528aaf321237e7",
+   "cand_body_sha256": "890f18d853596a699676aa41bd534a133bc1da7fea2f60392ee2687b7f16b895"
+  },
+  {
+   "fixture": "survivors-roguelike-kit",
+   "mi": 80424,
+   "va": "0x181e51db0",
+   "line": "object obj2847 = 0;",
+   "declared_type": "object",
+   "why": "int/bool literal 0 in a legal (boxing/value) home",
+   "in_fire_body": true,
+   "base_body_sha256": "f19bbfff60cb7520930d1a49c248250801cc87c777644a6832528aaf321237e7",
+   "cand_body_sha256": "890f18d853596a699676aa41bd534a133bc1da7fea2f60392ee2687b7f16b895"
+  },
+  {
+   "fixture": "survivors-roguelike-kit",
+   "mi": 80424,
+   "va": "0x181e51db0",
+   "line": "object obj2853 = 0;",
+   "declared_type": "object",
+   "why": "int/bool literal 0 in a legal (boxing/value) home",
+   "in_fire_body": true,
+   "base_body_sha256": "f19bbfff60cb7520930d1a49c248250801cc87c777644a6832528aaf321237e7",
+   "cand_body_sha256": "890f18d853596a699676aa41bd534a133bc1da7fea2f60392ee2687b7f16b895"
+  },
+  {
+   "fixture": "survivors-roguelike-kit",
+   "mi": 80424,
+   "va": "0x181e51db0",
+   "line": "object obj2862 = 0;",
+   "declared_type": "object",
+   "why": "int/bool literal 0 in a legal (boxing/value) home",
+   "in_fire_body": true,
+   "base_body_sha256": "f19bbfff60cb7520930d1a49c248250801cc87c777644a6832528aaf321237e7",
+   "cand_body_sha256": "890f18d853596a699676aa41bd534a133bc1da7fea2f60392ee2687b7f16b895"
+  },
+  {
+   "fixture": "survivors-roguelike-kit",
+   "mi": 80424,
+   "va": "0x181e51db0",
+   "line": "object obj2871 = 0;",
+   "declared_type": "object",
+   "why": "int/bool literal 0 in a legal (boxing/value) home",
+   "in_fire_body": true,
+   "base_body_sha256": "f19bbfff60cb7520930d1a49c248250801cc87c777644a6832528aaf321237e7",
+   "cand_body_sha256": "890f18d853596a699676aa41bd534a133bc1da7fea2f60392ee2687b7f16b895"
+  },
+  {
+   "fixture": "survivors-roguelike-kit",
+   "mi": 80424,
+   "va": "0x181e51db0",
+   "line": "object obj1847 = 0;",
+   "declared_type": "object",
+   "why": "int/bool literal 0 in a legal (boxing/value) home",
+   "in_fire_body": true,
+   "base_body_sha256": "f19bbfff60cb7520930d1a49c248250801cc87c777644a6832528aaf321237e7",
+   "cand_body_sha256": "890f18d853596a699676aa41bd534a133bc1da7fea2f60392ee2687b7f16b895"
+  },
+  {
+   "fixture": "survivors-roguelike-kit",
+   "mi": 80424,
+   "va": "0x181e51db0",
+   "line": "object obj2885 = 0;",
+   "declared_type": "object",
+   "why": "int/bool literal 0 in a legal (boxing/value) home",
+   "in_fire_body": true,
+   "base_body_sha256": "f19bbfff60cb7520930d1a49c248250801cc87c777644a6832528aaf321237e7",
+   "cand_body_sha256": "890f18d853596a699676aa41bd534a133bc1da7fea2f60392ee2687b7f16b895"
+  }
+ ]
+}
