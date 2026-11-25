@@ -322,6 +322,17 @@ class _BuildMixin:
         from il2cpp.dec.refzero import rewrite_zero_rax_reference_return
         return rewrite_zero_rax_reference_return(self, m, lines)
 
+    def _r40_char_body_pass(self, m: MethodDef, lines: List[str]) -> List[str]:
+        """r40-t1 body-text choke: the last, fully rendered body lines.
+
+        The new mechanism lives in il2cpp/dec/charnarrow.py; this method only
+        hands it the MethodDef, the exact extent decoded for that method and
+        the final lines.  It never touches a return-literal emitter, so the
+        r19--r39 recoveries and their pins stay byte-identical.
+        """
+        from il2cpp.dec.charnarrow import rewrite_char_integer_literals
+        return rewrite_char_integer_literals(self, m, lines)
+
     def lift_method(self, m: MethodDef, td: TypeDef) -> List[str]:
         # Recovery is transactional: normal state/output always belongs to
         # this decompiler; a proved attempt runs in a disjoint arena.
@@ -329,7 +340,8 @@ class _BuildMixin:
         baseline = self._lift_method(m, td)
         self._entry_int32_status = 'disabled'
         if not getattr(self, '_entry_int32_recovery', True):
-            return self._r30_zero_rax_body_pass(m, baseline)
+            return self._r40_char_body_pass(
+                m, self._r30_zero_rax_body_pass(m, baseline))
         self._entry_int32_status = 'not-candidate'
         insns = getattr(self, '_flat_insns', ())
         # Keep the overwhelmingly common path free of recovery imports/cache
@@ -339,10 +351,12 @@ class _BuildMixin:
                 or getattr(self.L, '_current_method', None) is not m
                 or not insns or len(insns) > 512
                 or not any(ins.mnemonic == Mnemonic.CVTDQ2PS for ins in insns)):
-            return self._r30_zero_rax_body_pass(m, baseline)
+            return self._r40_char_body_pass(
+                m, self._r30_zero_rax_body_pass(m, baseline))
         from il2cpp.dec.entrycapture import recover_entry_int32
-        return self._r30_zero_rax_body_pass(
-            m, recover_entry_int32(self, m, td, baseline))
+        return self._r40_char_body_pass(
+            m, self._r30_zero_rax_body_pass(
+                m, recover_entry_int32(self, m, td, baseline)))
 
     def _lift_method(self, m: MethodDef, td: TypeDef) -> List[str]:
         # the proven EH helper set is evidence about the binary, not about
