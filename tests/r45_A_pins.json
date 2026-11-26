@@ -1,0 +1,183 @@
+{
+ "head": "9f68ceda31e53215a329f711fe5efb06b1c978ca",
+ "source_fingerprint": "01296f4e430d246e2e8ae9b79135b734e31fc1cd0dd622b5c5fd325fec9a196c",
+ "derivation": "fresh HEAD 8b19e53 re-lifts in C:/Temp/_r45_A_base_t173wt (A) and C:/Temp/_r45_A_impl_t173wt (B); private allocator, fresh module generation per fixture; no frozen tree",
+ "census_counts": {
+  "rows": 87,
+  "fire": 7,
+  "methoddefs": 7,
+  "controls": 222,
+  "mutations": 221,
+  "changed": []
+ },
+ "ab": {
+  "verdict": "PASS",
+  "changed_fire": 7,
+  "fire_rows_total": 7,
+  "changed_control_or_decline": 0,
+  "extra_line_changes": 0,
+  "problems": []
+ },
+ "fire": [
+  {
+   "fixture": "unitask",
+   "mi": 11746,
+   "va": "0x18119ddd0",
+   "owner": "ScrollView",
+   "method": "ApplyScrollInertia",
+   "decl_line": "object obj9 = (9.9999994e-11f <= (this.m_Velocity.y - UnityEngine.Vector2.zeroVector.y) * (this.m_Velocity.y - UnityEngine.Vector2.zeroVector.y) + real3 ? 1 : 0);",
+   "expected_line": "bool obj9 = 9.9999994e-11f <= (this.m_Velocity.y - UnityEngine.Vector2.zeroVector.y) * (this.m_Velocity.y - UnityEngine.Vector2.zeroVector.y) + real3;",
+   "use_lines": [
+    "if (!obj9)"
+   ],
+   "body_sha256": "9a3515732cb9c8ec80e053094aa4baab2aa348a2660bda58cf7554071967f9e5"
+  },
+  {
+   "fixture": "unitask",
+   "mi": 28446,
+   "va": "0x181275e50",
+   "owner": "PointerInputModule",
+   "method": "ProcessDrag",
+   "decl_line": "object obj17 = ((real2 - pointerEvent.position.x) * (real2 - pointerEvent.position.x) + (real3 - pointerEvent.position.y) * (real3 - pointerEvent.position.y) >= num1 * num1 ? 1 : 0);",
+   "expected_line": "bool obj17 = (real2 - pointerEvent.position.x) * (real2 - pointerEvent.position.x) + (real3 - pointerEvent.position.y) * (real3 - pointerEvent.position.y) >= num1 * num1;",
+   "use_lines": [
+    "if (obj17)"
+   ],
+   "body_sha256": "fa9f7f30269564eb96191d01d3f8eb3ed9749026ef1d4089139d6b0b0f6cb3fd"
+  },
+  {
+   "fixture": "survivors-roguelike-kit",
+   "mi": 14883,
+   "va": "0x182065080",
+   "owner": "ScrollView",
+   "method": "ApplyScrollInertia",
+   "decl_line": "object obj9 = (9.9999994e-11f <= real4 ? 1 : 0);",
+   "expected_line": "bool obj9 = 9.9999994e-11f <= real4;",
+   "use_lines": [
+    "if (!obj9)"
+   ],
+   "body_sha256": "0a9a9ec3071c86a5dce44eb0718cb01e8182f12898dd14e50c30a0b5bc6144ca"
+  },
+  {
+   "fixture": "survivors-roguelike-kit",
+   "mi": 83097,
+   "va": "0x18213dde0",
+   "owner": "PointerInputModule",
+   "method": "ProcessDrag",
+   "decl_line": "object obj15 = ((real2 - pointerEvent.position.x) * (real2 - pointerEvent.position.x) + (real3 - pointerEvent.position.y) * (real3 - pointerEvent.position.y) >= num1 * num1 ? 1 : 0);",
+   "expected_line": "bool obj15 = (real2 - pointerEvent.position.x) * (real2 - pointerEvent.position.x) + (real3 - pointerEvent.position.y) * (real3 - pointerEvent.position.y) >= num1 * num1;",
+   "use_lines": [
+    "if (obj15)"
+   ],
+   "body_sha256": "2cb8d474f6a169794af2c7d3bc2e6fe95d8945ab1620b430723f5beb391cdd17"
+  }
+ ],
+ "decline": [
+  {
+   "fixture": "unitask",
+   "mi": 30088,
+   "va": "0x18105c040",
+   "decl_line": "object obj21 = (obj14 != null ? 1 : 0);",
+   "expected_line": "bool obj21 = obj14 != null;",
+   "facts": {
+    "object_ternary_home": true,
+    "all_boolean_uses": false,
+    "single_decl": true,
+    "native_byte_bool": false,
+    "no_ternary_cond": true,
+    "bool_condition": true
+   },
+   "reason": "body_only_decline"
+  },
+  {
+   "fixture": "unitask",
+   "mi": 30088,
+   "va": "0x18105c040",
+   "decl_line": "object obj23 = (num1 == controlID ? 1 : 0);",
+   "expected_line": "bool obj23 = num1 == controlID;",
+   "facts": {
+    "object_ternary_home": true,
+    "all_boolean_uses": false,
+    "single_decl": true,
+    "native_byte_bool": false,
+    "no_ternary_cond": true,
+    "bool_condition": true
+   },
+   "reason": "body_only_decline"
+  },
+  {
+   "fixture": "survivors-roguelike-kit",
+   "mi": 41426,
+   "va": "0x1817ad010",
+   "decl_line": "object obj21 = (configuredTaskAwaitable1.GetResult() != this.<timeoutTask>5__3 ? 1 : 0);",
+   "expected_line": "bool obj21 = configuredTaskAwaitable1.GetResult() != this.<timeoutTask>5__3;",
+   "facts": {
+    "object_ternary_home": true,
+    "all_boolean_uses": true,
+    "single_decl": true,
+    "native_byte_bool": false,
+    "no_ternary_cond": true,
+    "bool_condition": true
+   },
+   "reason": ""
+  }
+ ],
+ "control": [
+  {
+   "fixture": "survivors-roguelike-kit",
+   "mi": 14883,
+   "va": "0x182065080",
+   "kind": "legal_bool_head",
+   "line": "if (!obj9)"
+  },
+  {
+   "fixture": "survivors-roguelike-kit",
+   "mi": 14883,
+   "va": "0x182065080",
+   "kind": "legal_bool_head",
+   "line": "while (true)"
+  },
+  {
+   "fixture": "survivors-roguelike-kit",
+   "mi": 83097,
+   "va": "0x18213dde0",
+   "kind": "legal_bool_decl",
+   "line": "bool flag1 = (gameObject1 == null);"
+  },
+  {
+   "fixture": "survivors-roguelike-kit",
+   "mi": 83097,
+   "va": "0x18213dde0",
+   "kind": "legal_bool_head",
+   "line": "if (obj15)"
+  },
+  {
+   "fixture": "unitask",
+   "mi": 11746,
+   "va": "0x18119ddd0",
+   "kind": "legal_bool_head",
+   "line": "if (!obj9)"
+  },
+  {
+   "fixture": "unitask",
+   "mi": 11746,
+   "va": "0x18119ddd0",
+   "kind": "legal_bool_head",
+   "line": "while (true)"
+  },
+  {
+   "fixture": "unitask",
+   "mi": 28446,
+   "va": "0x181275e50",
+   "kind": "legal_bool_decl",
+   "line": "bool flag1 = (gameObject1 == null);"
+  },
+  {
+   "fixture": "unitask",
+   "mi": 28446,
+   "va": "0x181275e50",
+   "kind": "legal_bool_head",
+   "line": "if (obj17)"
+  }
+ ]
+}
