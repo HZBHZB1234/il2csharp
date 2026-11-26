@@ -47,17 +47,17 @@ _CONTROL_HEADS = frozenset((
     'true', 'false', 'null', 'var',
 ))
 
-# The declaration shape is EXACTLY the scout's proven `explore3.DECL` shape:
-# optional visibility/storage modifiers, one simple (non-dotted) type name
-# with at most one generic argument list and at most one `[]`, a name, and an
-# initializer.  This is deliberately the narrow census shape, not a broader
-# "any dotted T[]" guess: every fire row must be one the scout actually proved
-# at fresh HEAD (see candidate_A/census.json).  Dotted array homes such as
-# `UnityEngine.Vector2[]` are real CS0029 sites but OUT OF this candidate's
-# proven set; they decline here and are reported as a separate follow-up.
+# The declaration shape is the scout's proven `explore3.DECL` shape widened to
+# dotted/generic-array type spellings (r44): optional visibility/storage
+# modifiers, one type name with zero-or-more dotted segments, at most one
+# generic argument list and zero-or-more `[]`, a name, and an initializer.
+# Every fire row is one the scout actually proved at fresh HEAD (see
+# validation_reports/r44_scout/candidate_A/census.json).  This is the ONLY seam
+# r44 changes: decide(), the zero-assignment recognizers, native facts and the
+# build.py choke chain are untouched, so all r19--r43 pins stay byte-identical.
 _MODS = (r'(?:(?:internal|public|private|protected|static|readonly|unsafe|'
          r'sealed|volatile|extern|new)\s+)*')
-_TYPE = r'[A-Za-z_]\w*(?:<[^;=]+>)?(?:\[\])?'
+_TYPE = r'[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*(?:<[^;=]*>)?(?:\[\])*'
 _DECL = re.compile(r'^\s*' + _MODS + r'(' + _TYPE + r')\s+'
                    r'([A-Za-z_]\w*)\s*=')
 # Whole statement `X = 0;` on a MASKED line (literals/comments NUL-blanked).

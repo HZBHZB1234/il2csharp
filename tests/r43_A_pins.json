@@ -808,7 +808,7 @@
    "new_line": "ushortArray1 = null;",
    "declared_type": "ushort[]",
    "base_body_sha256": "b8709eef90e893bf4a5d46b6f25c374dbfdf0833076cb666e765664a9ac9a4fb",
-   "cand_body_sha256": "0f7ae6a1052213ae40d74aeec6bcc414d089ae6d095b9461624a7a5ec56949c7",
+   "cand_body_sha256": "e38ce2917cd8b816efb63727cbfcbf015f370d788bf289f7b1c5aa29a7304a51",
    "facts": {
     "body_sig": true,
     "ref_home": true,
