@@ -1234,7 +1234,7 @@
    "new_line": "textElementInfoArray1 = null;",
    "declared_type": "UnityEngine.TextCore.Text.TextElementInfo[]",
    "base_body_sha256": "1fd381a1cc54dc566f83dc70939c098c87ae92b44ade285589eb24614c0eb422",
-   "cand_body_sha256": "101801e3619b152815481cad3c6cfd2bbec1302f753b3ece321b933abc642bdc",
+   "cand_body_sha256": "237d7f7413ce7da162f442f3b0bef9a6d6a13cc0d7b0b5d88a6ae80d64049532",
    "facts": {
     "body_sig": true,
     "ref_home": true,
@@ -1253,7 +1253,7 @@
    "new_line": "textElementInfoArray1 = null;",
    "declared_type": "UnityEngine.TextCore.Text.TextElementInfo[]",
    "base_body_sha256": "1fd381a1cc54dc566f83dc70939c098c87ae92b44ade285589eb24614c0eb422",
-   "cand_body_sha256": "101801e3619b152815481cad3c6cfd2bbec1302f753b3ece321b933abc642bdc",
+   "cand_body_sha256": "237d7f7413ce7da162f442f3b0bef9a6d6a13cc0d7b0b5d88a6ae80d64049532",
    "facts": {
     "body_sig": true,
     "ref_home": true,
@@ -1272,7 +1272,7 @@
    "new_line": "textElementInfoArray1 = null;",
    "declared_type": "UnityEngine.TextCore.Text.TextElementInfo[]",
    "base_body_sha256": "1fd381a1cc54dc566f83dc70939c098c87ae92b44ade285589eb24614c0eb422",
-   "cand_body_sha256": "101801e3619b152815481cad3c6cfd2bbec1302f753b3ece321b933abc642bdc",
+   "cand_body_sha256": "237d7f7413ce7da162f442f3b0bef9a6d6a13cc0d7b0b5d88a6ae80d64049532",
    "facts": {
     "body_sig": true,
     "ref_home": true,
@@ -1291,7 +1291,7 @@
    "new_line": "textElementInfoArray1 = null;",
    "declared_type": "UnityEngine.TextCore.Text.TextElementInfo[]",
    "base_body_sha256": "1fd381a1cc54dc566f83dc70939c098c87ae92b44ade285589eb24614c0eb422",
-   "cand_body_sha256": "101801e3619b152815481cad3c6cfd2bbec1302f753b3ece321b933abc642bdc",
+   "cand_body_sha256": "237d7f7413ce7da162f442f3b0bef9a6d6a13cc0d7b0b5d88a6ae80d64049532",
    "facts": {
     "body_sig": true,
     "ref_home": true,
@@ -1310,7 +1310,7 @@
    "new_line": "textElementInfoArray1 = null;",
    "declared_type": "UnityEngine.TextCore.Text.TextElementInfo[]",
    "base_body_sha256": "1fd381a1cc54dc566f83dc70939c098c87ae92b44ade285589eb24614c0eb422",
-   "cand_body_sha256": "101801e3619b152815481cad3c6cfd2bbec1302f753b3ece321b933abc642bdc",
+   "cand_body_sha256": "237d7f7413ce7da162f442f3b0bef9a6d6a13cc0d7b0b5d88a6ae80d64049532",
    "facts": {
     "body_sig": true,
     "ref_home": true,
@@ -1329,7 +1329,7 @@
    "new_line": "textElementInfoArray1 = null;",
    "declared_type": "UnityEngine.TextCore.Text.TextElementInfo[]",
    "base_body_sha256": "1fd381a1cc54dc566f83dc70939c098c87ae92b44ade285589eb24614c0eb422",
-   "cand_body_sha256": "101801e3619b152815481cad3c6cfd2bbec1302f753b3ece321b933abc642bdc",
+   "cand_body_sha256": "237d7f7413ce7da162f442f3b0bef9a6d6a13cc0d7b0b5d88a6ae80d64049532",
    "facts": {
     "body_sig": true,
     "ref_home": true,
@@ -1348,7 +1348,7 @@
    "new_line": "textElementInfoArray1 = null;",
    "declared_type": "UnityEngine.TextCore.Text.TextElementInfo[]",
    "base_body_sha256": "1fd381a1cc54dc566f83dc70939c098c87ae92b44ade285589eb24614c0eb422",
-   "cand_body_sha256": "101801e3619b152815481cad3c6cfd2bbec1302f753b3ece321b933abc642bdc",
+   "cand_body_sha256": "237d7f7413ce7da162f442f3b0bef9a6d6a13cc0d7b0b5d88a6ae80d64049532",
    "facts": {
     "body_sig": true,
     "ref_home": true,
@@ -1367,7 +1367,7 @@
    "new_line": "textElementInfoArray1 = null;",
    "declared_type": "UnityEngine.TextCore.Text.TextElementInfo[]",
    "base_body_sha256": "1fd381a1cc54dc566f83dc70939c098c87ae92b44ade285589eb24614c0eb422",
-   "cand_body_sha256": "101801e3619b152815481cad3c6cfd2bbec1302f753b3ece321b933abc642bdc",
+   "cand_body_sha256": "237d7f7413ce7da162f442f3b0bef9a6d6a13cc0d7b0b5d88a6ae80d64049532",
    "facts": {
     "body_sig": true,
     "ref_home": true,
@@ -1386,7 +1386,7 @@
    "new_line": "textElementInfoArray1 = null;",
    "declared_type": "UnityEngine.TextCore.Text.TextElementInfo[]",
    "base_body_sha256": "1fd381a1cc54dc566f83dc70939c098c87ae92b44ade285589eb24614c0eb422",
-   "cand_body_sha256": "101801e3619b152815481cad3c6cfd2bbec1302f753b3ece321b933abc642bdc",
+   "cand_body_sha256": "237d7f7413ce7da162f442f3b0bef9a6d6a13cc0d7b0b5d88a6ae80d64049532",
    "facts": {
     "body_sig": true,
     "ref_home": true,
@@ -1405,7 +1405,7 @@
    "new_line": "textElementInfoArray1 = null;",
    "declared_type": "UnityEngine.TextCore.Text.TextElementInfo[]",
    "base_body_sha256": "1fd381a1cc54dc566f83dc70939c098c87ae92b44ade285589eb24614c0eb422",
-   "cand_body_sha256": "101801e3619b152815481cad3c6cfd2bbec1302f753b3ece321b933abc642bdc",
+   "cand_body_sha256": "237d7f7413ce7da162f442f3b0bef9a6d6a13cc0d7b0b5d88a6ae80d64049532",
    "facts": {
     "body_sig": true,
     "ref_home": true,
@@ -1424,7 +1424,7 @@
    "new_line": "textElementInfoArray1 = null;",
    "declared_type": "UnityEngine.TextCore.Text.TextElementInfo[]",
    "base_body_sha256": "1fd381a1cc54dc566f83dc70939c098c87ae92b44ade285589eb24614c0eb422",
-   "cand_body_sha256": "101801e3619b152815481cad3c6cfd2bbec1302f753b3ece321b933abc642bdc",
+   "cand_body_sha256": "237d7f7413ce7da162f442f3b0bef9a6d6a13cc0d7b0b5d88a6ae80d64049532",
    "facts": {
     "body_sig": true,
     "ref_home": true,
@@ -1443,7 +1443,7 @@
    "new_line": "textElementInfoArray1 = null;",
    "declared_type": "UnityEngine.TextCore.Text.TextElementInfo[]",
    "base_body_sha256": "1fd381a1cc54dc566f83dc70939c098c87ae92b44ade285589eb24614c0eb422",
-   "cand_body_sha256": "101801e3619b152815481cad3c6cfd2bbec1302f753b3ece321b933abc642bdc",
+   "cand_body_sha256": "237d7f7413ce7da162f442f3b0bef9a6d6a13cc0d7b0b5d88a6ae80d64049532",
    "facts": {
     "body_sig": true,
     "ref_home": true,
@@ -1462,7 +1462,7 @@
    "new_line": "textElementInfoArray1 = null;",
    "declared_type": "UnityEngine.TextCore.Text.TextElementInfo[]",
    "base_body_sha256": "1fd381a1cc54dc566f83dc70939c098c87ae92b44ade285589eb24614c0eb422",
-   "cand_body_sha256": "101801e3619b152815481cad3c6cfd2bbec1302f753b3ece321b933abc642bdc",
+   "cand_body_sha256": "237d7f7413ce7da162f442f3b0bef9a6d6a13cc0d7b0b5d88a6ae80d64049532",
    "facts": {
     "body_sig": true,
     "ref_home": true,
@@ -1481,7 +1481,7 @@
    "new_line": "textElementInfoArray1 = null;",
    "declared_type": "UnityEngine.TextCore.Text.TextElementInfo[]",
    "base_body_sha256": "1fd381a1cc54dc566f83dc70939c098c87ae92b44ade285589eb24614c0eb422",
-   "cand_body_sha256": "101801e3619b152815481cad3c6cfd2bbec1302f753b3ece321b933abc642bdc",
+   "cand_body_sha256": "237d7f7413ce7da162f442f3b0bef9a6d6a13cc0d7b0b5d88a6ae80d64049532",
    "facts": {
     "body_sig": true,
     "ref_home": true,
@@ -1500,7 +1500,7 @@
    "new_line": "textElementInfoArray1 = null;",
    "declared_type": "UnityEngine.TextCore.Text.TextElementInfo[]",
    "base_body_sha256": "1fd381a1cc54dc566f83dc70939c098c87ae92b44ade285589eb24614c0eb422",
-   "cand_body_sha256": "101801e3619b152815481cad3c6cfd2bbec1302f753b3ece321b933abc642bdc",
+   "cand_body_sha256": "237d7f7413ce7da162f442f3b0bef9a6d6a13cc0d7b0b5d88a6ae80d64049532",
    "facts": {
     "body_sig": true,
     "ref_home": true,
@@ -1519,7 +1519,7 @@
    "new_line": "textElementInfoArray1 = null;",
    "declared_type": "UnityEngine.TextCore.Text.TextElementInfo[]",
    "base_body_sha256": "1fd381a1cc54dc566f83dc70939c098c87ae92b44ade285589eb24614c0eb422",
-   "cand_body_sha256": "101801e3619b152815481cad3c6cfd2bbec1302f753b3ece321b933abc642bdc",
+   "cand_body_sha256": "237d7f7413ce7da162f442f3b0bef9a6d6a13cc0d7b0b5d88a6ae80d64049532",
    "facts": {
     "body_sig": true,
     "ref_home": true,
@@ -1538,7 +1538,7 @@
    "new_line": "textElementInfoArray1 = null;",
    "declared_type": "UnityEngine.TextCore.Text.TextElementInfo[]",
    "base_body_sha256": "1fd381a1cc54dc566f83dc70939c098c87ae92b44ade285589eb24614c0eb422",
-   "cand_body_sha256": "101801e3619b152815481cad3c6cfd2bbec1302f753b3ece321b933abc642bdc",
+   "cand_body_sha256": "237d7f7413ce7da162f442f3b0bef9a6d6a13cc0d7b0b5d88a6ae80d64049532",
    "facts": {
     "body_sig": true,
     "ref_home": true,
@@ -1557,7 +1557,7 @@
    "new_line": "textElementInfoArray1 = null;",
    "declared_type": "UnityEngine.TextCore.Text.TextElementInfo[]",
    "base_body_sha256": "1fd381a1cc54dc566f83dc70939c098c87ae92b44ade285589eb24614c0eb422",
-   "cand_body_sha256": "101801e3619b152815481cad3c6cfd2bbec1302f753b3ece321b933abc642bdc",
+   "cand_body_sha256": "237d7f7413ce7da162f442f3b0bef9a6d6a13cc0d7b0b5d88a6ae80d64049532",
    "facts": {
     "body_sig": true,
     "ref_home": true,
@@ -1576,7 +1576,7 @@
    "new_line": "textElementInfoArray1 = null;",
    "declared_type": "UnityEngine.TextCore.Text.TextElementInfo[]",
    "base_body_sha256": "1fd381a1cc54dc566f83dc70939c098c87ae92b44ade285589eb24614c0eb422",
-   "cand_body_sha256": "101801e3619b152815481cad3c6cfd2bbec1302f753b3ece321b933abc642bdc",
+   "cand_body_sha256": "237d7f7413ce7da162f442f3b0bef9a6d6a13cc0d7b0b5d88a6ae80d64049532",
    "facts": {
     "body_sig": true,
     "ref_home": true,
@@ -1595,7 +1595,7 @@
    "new_line": "textElementInfoArray1 = null;",
    "declared_type": "UnityEngine.TextCore.Text.TextElementInfo[]",
    "base_body_sha256": "1fd381a1cc54dc566f83dc70939c098c87ae92b44ade285589eb24614c0eb422",
-   "cand_body_sha256": "101801e3619b152815481cad3c6cfd2bbec1302f753b3ece321b933abc642bdc",
+   "cand_body_sha256": "237d7f7413ce7da162f442f3b0bef9a6d6a13cc0d7b0b5d88a6ae80d64049532",
    "facts": {
     "body_sig": true,
     "ref_home": true,
@@ -1614,7 +1614,7 @@
    "new_line": "textElementInfoArray1 = null;",
    "declared_type": "UnityEngine.TextCore.Text.TextElementInfo[]",
    "base_body_sha256": "1fd381a1cc54dc566f83dc70939c098c87ae92b44ade285589eb24614c0eb422",
-   "cand_body_sha256": "101801e3619b152815481cad3c6cfd2bbec1302f753b3ece321b933abc642bdc",
+   "cand_body_sha256": "237d7f7413ce7da162f442f3b0bef9a6d6a13cc0d7b0b5d88a6ae80d64049532",
    "facts": {
     "body_sig": true,
     "ref_home": true,
@@ -1633,7 +1633,7 @@
    "new_line": "textElementInfoArray1 = null;",
    "declared_type": "UnityEngine.TextCore.Text.TextElementInfo[]",
    "base_body_sha256": "1fd381a1cc54dc566f83dc70939c098c87ae92b44ade285589eb24614c0eb422",
-   "cand_body_sha256": "101801e3619b152815481cad3c6cfd2bbec1302f753b3ece321b933abc642bdc",
+   "cand_body_sha256": "237d7f7413ce7da162f442f3b0bef9a6d6a13cc0d7b0b5d88a6ae80d64049532",
    "facts": {
     "body_sig": true,
     "ref_home": true,
@@ -1652,7 +1652,7 @@
    "new_line": "textElementInfoArray1 = null;",
    "declared_type": "UnityEngine.TextCore.Text.TextElementInfo[]",
    "base_body_sha256": "1fd381a1cc54dc566f83dc70939c098c87ae92b44ade285589eb24614c0eb422",
-   "cand_body_sha256": "101801e3619b152815481cad3c6cfd2bbec1302f753b3ece321b933abc642bdc",
+   "cand_body_sha256": "237d7f7413ce7da162f442f3b0bef9a6d6a13cc0d7b0b5d88a6ae80d64049532",
    "facts": {
     "body_sig": true,
     "ref_home": true,
@@ -1671,7 +1671,7 @@
    "new_line": "textElementInfoArray1 = null;",
    "declared_type": "UnityEngine.TextCore.Text.TextElementInfo[]",
    "base_body_sha256": "1fd381a1cc54dc566f83dc70939c098c87ae92b44ade285589eb24614c0eb422",
-   "cand_body_sha256": "101801e3619b152815481cad3c6cfd2bbec1302f753b3ece321b933abc642bdc",
+   "cand_body_sha256": "237d7f7413ce7da162f442f3b0bef9a6d6a13cc0d7b0b5d88a6ae80d64049532",
    "facts": {
     "body_sig": true,
     "ref_home": true,
@@ -1690,7 +1690,7 @@
    "new_line": "textElementInfoArray1 = null;",
    "declared_type": "UnityEngine.TextCore.Text.TextElementInfo[]",
    "base_body_sha256": "1fd381a1cc54dc566f83dc70939c098c87ae92b44ade285589eb24614c0eb422",
-   "cand_body_sha256": "101801e3619b152815481cad3c6cfd2bbec1302f753b3ece321b933abc642bdc",
+   "cand_body_sha256": "237d7f7413ce7da162f442f3b0bef9a6d6a13cc0d7b0b5d88a6ae80d64049532",
    "facts": {
     "body_sig": true,
     "ref_home": true,
@@ -1709,7 +1709,7 @@
    "new_line": "textElementInfoArray1 = null;",
    "declared_type": "UnityEngine.TextCore.Text.TextElementInfo[]",
    "base_body_sha256": "1fd381a1cc54dc566f83dc70939c098c87ae92b44ade285589eb24614c0eb422",
-   "cand_body_sha256": "101801e3619b152815481cad3c6cfd2bbec1302f753b3ece321b933abc642bdc",
+   "cand_body_sha256": "237d7f7413ce7da162f442f3b0bef9a6d6a13cc0d7b0b5d88a6ae80d64049532",
    "facts": {
     "body_sig": true,
     "ref_home": true,
