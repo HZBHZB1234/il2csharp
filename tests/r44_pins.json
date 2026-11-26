@@ -7966,7 +7966,7 @@
    "declared_type": "float",
    "why": "int/bool/boxing zero in a legal value home",
    "base_body_sha256": "1fd381a1cc54dc566f83dc70939c098c87ae92b44ade285589eb24614c0eb422",
-   "cand_body_sha256": "101801e3619b152815481cad3c6cfd2bbec1302f753b3ece321b933abc642bdc"
+   "cand_body_sha256": "237d7f7413ce7da162f442f3b0bef9a6d6a13cc0d7b0b5d88a6ae80d64049532"
   },
   {
    "fixture": "survivors-roguelike-kit",
@@ -7977,7 +7977,7 @@
    "declared_type": "int",
    "why": "int/bool/boxing zero in a legal value home",
    "base_body_sha256": "1fd381a1cc54dc566f83dc70939c098c87ae92b44ade285589eb24614c0eb422",
-   "cand_body_sha256": "101801e3619b152815481cad3c6cfd2bbec1302f753b3ece321b933abc642bdc"
+   "cand_body_sha256": "237d7f7413ce7da162f442f3b0bef9a6d6a13cc0d7b0b5d88a6ae80d64049532"
   },
   {
    "fixture": "survivors-roguelike-kit",
@@ -7988,7 +7988,7 @@
    "declared_type": "int",
    "why": "int/bool/boxing zero in a legal value home",
    "base_body_sha256": "1fd381a1cc54dc566f83dc70939c098c87ae92b44ade285589eb24614c0eb422",
-   "cand_body_sha256": "101801e3619b152815481cad3c6cfd2bbec1302f753b3ece321b933abc642bdc"
+   "cand_body_sha256": "237d7f7413ce7da162f442f3b0bef9a6d6a13cc0d7b0b5d88a6ae80d64049532"
   },
   {
    "fixture": "survivors-roguelike-kit",
@@ -7999,7 +7999,7 @@
    "declared_type": "object",
    "why": "int/bool/boxing zero in a legal value home",
    "base_body_sha256": "1fd381a1cc54dc566f83dc70939c098c87ae92b44ade285589eb24614c0eb422",
-   "cand_body_sha256": "101801e3619b152815481cad3c6cfd2bbec1302f753b3ece321b933abc642bdc"
+   "cand_body_sha256": "237d7f7413ce7da162f442f3b0bef9a6d6a13cc0d7b0b5d88a6ae80d64049532"
   },
   {
    "fixture": "survivors-roguelike-kit",
@@ -8010,7 +8010,7 @@
    "declared_type": "object",
    "why": "int/bool/boxing zero in a legal value home",
    "base_body_sha256": "1fd381a1cc54dc566f83dc70939c098c87ae92b44ade285589eb24614c0eb422",
-   "cand_body_sha256": "101801e3619b152815481cad3c6cfd2bbec1302f753b3ece321b933abc642bdc"
+   "cand_body_sha256": "237d7f7413ce7da162f442f3b0bef9a6d6a13cc0d7b0b5d88a6ae80d64049532"
   },
   {
    "fixture": "survivors-roguelike-kit",
@@ -8021,7 +8021,7 @@
    "declared_type": "object",
    "why": "int/bool/boxing zero in a legal value home",
    "base_body_sha256": "1fd381a1cc54dc566f83dc70939c098c87ae92b44ade285589eb24614c0eb422",
-   "cand_body_sha256": "101801e3619b152815481cad3c6cfd2bbec1302f753b3ece321b933abc642bdc"
+   "cand_body_sha256": "237d7f7413ce7da162f442f3b0bef9a6d6a13cc0d7b0b5d88a6ae80d64049532"
   },
   {
    "fixture": "survivors-roguelike-kit",
@@ -8032,7 +8032,7 @@
    "declared_type": "int",
    "why": "int/bool/boxing zero in a legal value home",
    "base_body_sha256": "1fd381a1cc54dc566f83dc70939c098c87ae92b44ade285589eb24614c0eb422",
-   "cand_body_sha256": "101801e3619b152815481cad3c6cfd2bbec1302f753b3ece321b933abc642bdc"
+   "cand_body_sha256": "237d7f7413ce7da162f442f3b0bef9a6d6a13cc0d7b0b5d88a6ae80d64049532"
   },
   {
    "fixture": "survivors-roguelike-kit",
@@ -8043,7 +8043,7 @@
    "declared_type": "object",
    "why": "int/bool/boxing zero in a legal value home",
    "base_body_sha256": "1fd381a1cc54dc566f83dc70939c098c87ae92b44ade285589eb24614c0eb422",
-   "cand_body_sha256": "101801e3619b152815481cad3c6cfd2bbec1302f753b3ece321b933abc642bdc"
+   "cand_body_sha256": "237d7f7413ce7da162f442f3b0bef9a6d6a13cc0d7b0b5d88a6ae80d64049532"
   },
   {
    "fixture": "survivors-roguelike-kit",
@@ -8054,7 +8054,7 @@
    "declared_type": "int",
    "why": "int/bool/boxing zero in a legal value home",
    "base_body_sha256": "1fd381a1cc54dc566f83dc70939c098c87ae92b44ade285589eb24614c0eb422",
-   "cand_body_sha256": "101801e3619b152815481cad3c6cfd2bbec1302f753b3ece321b933abc642bdc"
+   "cand_body_sha256": "237d7f7413ce7da162f442f3b0bef9a6d6a13cc0d7b0b5d88a6ae80d64049532"
   },
   {
    "fixture": "survivors-roguelike-kit",
@@ -8065,7 +8065,7 @@
    "declared_type": "object",
    "why": "int/bool/boxing zero in a legal value home",
    "base_body_sha256": "1fd381a1cc54dc566f83dc70939c098c87ae92b44ade285589eb24614c0eb422",
-   "cand_body_sha256": "101801e3619b152815481cad3c6cfd2bbec1302f753b3ece321b933abc642bdc"
+   "cand_body_sha256": "237d7f7413ce7da162f442f3b0bef9a6d6a13cc0d7b0b5d88a6ae80d64049532"
   },
   {
    "fixture": "survivors-roguelike-kit",
@@ -8165,7 +8165,8 @@
    "line": "materialReference1 = 0f;",
    "cand_line": "materialReference1 = 0f;",
    "body_base_sha256": "da868a8156d3c7f2ce3200d5a1797e4c855b0f136f062731b15d6bfb599296a1",
-   "body_cand_sha256": "20e9b7f22a0f4f767b61e49bed73ffdcbfc7eaf777b2205cbd8259ad13729515"
+   "body_cand_sha256": "20e9b7f22a0f4f767b61e49bed73ffdcbfc7eaf777b2205cbd8259ad13729515",
+   "cand_body_sha256": "20e9b7f22a0f4f767b61e49bed73ffdcbfc7eaf777b2205cbd8259ad13729515"
   },
   {
    "fixture": "survivors-roguelike-kit",
@@ -8175,7 +8176,8 @@
    "line": "                    tmpMeshInfo1 = 0f;",
    "cand_line": "                    tmpMeshInfo1 = 0f;",
    "body_base_sha256": "da868a8156d3c7f2ce3200d5a1797e4c855b0f136f062731b15d6bfb599296a1",
-   "body_cand_sha256": "20e9b7f22a0f4f767b61e49bed73ffdcbfc7eaf777b2205cbd8259ad13729515"
+   "body_cand_sha256": "20e9b7f22a0f4f767b61e49bed73ffdcbfc7eaf777b2205cbd8259ad13729515",
+   "cand_body_sha256": "20e9b7f22a0f4f767b61e49bed73ffdcbfc7eaf777b2205cbd8259ad13729515"
   },
   {
    "fixture": "survivors-roguelike-kit",
@@ -8185,7 +8187,8 @@
    "line": "                    materialReference2 = 0f;",
    "cand_line": "                    materialReference2 = 0f;",
    "body_base_sha256": "da868a8156d3c7f2ce3200d5a1797e4c855b0f136f062731b15d6bfb599296a1",
-   "body_cand_sha256": "20e9b7f22a0f4f767b61e49bed73ffdcbfc7eaf777b2205cbd8259ad13729515"
+   "body_cand_sha256": "20e9b7f22a0f4f767b61e49bed73ffdcbfc7eaf777b2205cbd8259ad13729515",
+   "cand_body_sha256": "20e9b7f22a0f4f767b61e49bed73ffdcbfc7eaf777b2205cbd8259ad13729515"
   },
   {
    "fixture": "survivors-roguelike-kit",
@@ -8195,7 +8198,8 @@
    "line": "                    materialReference1 = 0f;",
    "cand_line": "                    materialReference1 = 0f;",
    "body_base_sha256": "da868a8156d3c7f2ce3200d5a1797e4c855b0f136f062731b15d6bfb599296a1",
-   "body_cand_sha256": "20e9b7f22a0f4f767b61e49bed73ffdcbfc7eaf777b2205cbd8259ad13729515"
+   "body_cand_sha256": "20e9b7f22a0f4f767b61e49bed73ffdcbfc7eaf777b2205cbd8259ad13729515",
+   "cand_body_sha256": "20e9b7f22a0f4f767b61e49bed73ffdcbfc7eaf777b2205cbd8259ad13729515"
   },
   {
    "fixture": "survivors-roguelike-kit",
@@ -8205,7 +8209,8 @@
    "line": "                    fontStyles1 = 0f;",
    "cand_line": "                    fontStyles1 = 0f;",
    "body_base_sha256": "da868a8156d3c7f2ce3200d5a1797e4c855b0f136f062731b15d6bfb599296a1",
-   "body_cand_sha256": "20e9b7f22a0f4f767b61e49bed73ffdcbfc7eaf777b2205cbd8259ad13729515"
+   "body_cand_sha256": "20e9b7f22a0f4f767b61e49bed73ffdcbfc7eaf777b2205cbd8259ad13729515",
+   "cand_body_sha256": "20e9b7f22a0f4f767b61e49bed73ffdcbfc7eaf777b2205cbd8259ad13729515"
   },
   {
    "fixture": "survivors-roguelike-kit",
@@ -8215,7 +8220,8 @@
    "line": "                    textProcessingElementArray1 = 0f;",
    "cand_line": "                    textProcessingElementArray1 = 0f;",
    "body_base_sha256": "da868a8156d3c7f2ce3200d5a1797e4c855b0f136f062731b15d6bfb599296a1",
-   "body_cand_sha256": "20e9b7f22a0f4f767b61e49bed73ffdcbfc7eaf777b2205cbd8259ad13729515"
+   "body_cand_sha256": "20e9b7f22a0f4f767b61e49bed73ffdcbfc7eaf777b2205cbd8259ad13729515",
+   "cand_body_sha256": "20e9b7f22a0f4f767b61e49bed73ffdcbfc7eaf777b2205cbd8259ad13729515"
   },
   {
    "fixture": "survivors-roguelike-kit",
@@ -8225,7 +8231,8 @@
    "line": "                    tmpMeshInfo1 = 0f;",
    "cand_line": "                    tmpMeshInfo1 = 0f;",
    "body_base_sha256": "da868a8156d3c7f2ce3200d5a1797e4c855b0f136f062731b15d6bfb599296a1",
-   "body_cand_sha256": "20e9b7f22a0f4f767b61e49bed73ffdcbfc7eaf777b2205cbd8259ad13729515"
+   "body_cand_sha256": "20e9b7f22a0f4f767b61e49bed73ffdcbfc7eaf777b2205cbd8259ad13729515",
+   "cand_body_sha256": "20e9b7f22a0f4f767b61e49bed73ffdcbfc7eaf777b2205cbd8259ad13729515"
   },
   {
    "fixture": "survivors-roguelike-kit",
@@ -8235,7 +8242,8 @@
    "line": "                    materialReference2 = 0f;",
    "cand_line": "                    materialReference2 = 0f;",
    "body_base_sha256": "da868a8156d3c7f2ce3200d5a1797e4c855b0f136f062731b15d6bfb599296a1",
-   "body_cand_sha256": "20e9b7f22a0f4f767b61e49bed73ffdcbfc7eaf777b2205cbd8259ad13729515"
+   "body_cand_sha256": "20e9b7f22a0f4f767b61e49bed73ffdcbfc7eaf777b2205cbd8259ad13729515",
+   "cand_body_sha256": "20e9b7f22a0f4f767b61e49bed73ffdcbfc7eaf777b2205cbd8259ad13729515"
   },
   {
    "fixture": "survivors-roguelike-kit",
@@ -8245,7 +8253,8 @@
    "line": "                    materialReference1 = 0f;",
    "cand_line": "                    materialReference1 = 0f;",
    "body_base_sha256": "da868a8156d3c7f2ce3200d5a1797e4c855b0f136f062731b15d6bfb599296a1",
-   "body_cand_sha256": "20e9b7f22a0f4f767b61e49bed73ffdcbfc7eaf777b2205cbd8259ad13729515"
+   "body_cand_sha256": "20e9b7f22a0f4f767b61e49bed73ffdcbfc7eaf777b2205cbd8259ad13729515",
+   "cand_body_sha256": "20e9b7f22a0f4f767b61e49bed73ffdcbfc7eaf777b2205cbd8259ad13729515"
   },
   {
    "fixture": "survivors-roguelike-kit",
@@ -8255,7 +8264,8 @@
    "line": "                    fontStyles1 = 0f;",
    "cand_line": "                    fontStyles1 = 0f;",
    "body_base_sha256": "da868a8156d3c7f2ce3200d5a1797e4c855b0f136f062731b15d6bfb599296a1",
-   "body_cand_sha256": "20e9b7f22a0f4f767b61e49bed73ffdcbfc7eaf777b2205cbd8259ad13729515"
+   "body_cand_sha256": "20e9b7f22a0f4f767b61e49bed73ffdcbfc7eaf777b2205cbd8259ad13729515",
+   "cand_body_sha256": "20e9b7f22a0f4f767b61e49bed73ffdcbfc7eaf777b2205cbd8259ad13729515"
   },
   {
    "fixture": "survivors-roguelike-kit",
@@ -8265,7 +8275,8 @@
    "line": "                    textProcessingElementArray1 = 0f;",
    "cand_line": "                    textProcessingElementArray1 = 0f;",
    "body_base_sha256": "da868a8156d3c7f2ce3200d5a1797e4c855b0f136f062731b15d6bfb599296a1",
-   "body_cand_sha256": "20e9b7f22a0f4f767b61e49bed73ffdcbfc7eaf777b2205cbd8259ad13729515"
+   "body_cand_sha256": "20e9b7f22a0f4f767b61e49bed73ffdcbfc7eaf777b2205cbd8259ad13729515",
+   "cand_body_sha256": "20e9b7f22a0f4f767b61e49bed73ffdcbfc7eaf777b2205cbd8259ad13729515"
   },
   {
    "fixture": "survivors-roguelike-kit",
@@ -8275,7 +8286,8 @@
    "line": "tmpMeshInfo1 = 0f;",
    "cand_line": "tmpMeshInfo1 = 0f;",
    "body_base_sha256": "c6ff67e300b6c8296439908a5c7c0f81d352d879a243e8266bba8f16aeb1a4e5",
-   "body_cand_sha256": "f9a1e467c8495465ec6bb5dac83551a6400ad76708af9197aa371170490aa008"
+   "body_cand_sha256": "f9a1e467c8495465ec6bb5dac83551a6400ad76708af9197aa371170490aa008",
+   "cand_body_sha256": "f9a1e467c8495465ec6bb5dac83551a6400ad76708af9197aa371170490aa008"
   },
   {
    "fixture": "survivors-roguelike-kit",
@@ -8285,7 +8297,8 @@
    "line": "materialReference2 = 0f;",
    "cand_line": "materialReference2 = 0f;",
    "body_base_sha256": "c6ff67e300b6c8296439908a5c7c0f81d352d879a243e8266bba8f16aeb1a4e5",
-   "body_cand_sha256": "f9a1e467c8495465ec6bb5dac83551a6400ad76708af9197aa371170490aa008"
+   "body_cand_sha256": "f9a1e467c8495465ec6bb5dac83551a6400ad76708af9197aa371170490aa008",
+   "cand_body_sha256": "f9a1e467c8495465ec6bb5dac83551a6400ad76708af9197aa371170490aa008"
   },
   {
    "fixture": "survivors-roguelike-kit",
@@ -8295,7 +8308,8 @@
    "line": "                    tmpMeshInfo1 = 0f;",
    "cand_line": "                    tmpMeshInfo1 = 0f;",
    "body_base_sha256": "c6ff67e300b6c8296439908a5c7c0f81d352d879a243e8266bba8f16aeb1a4e5",
-   "body_cand_sha256": "f9a1e467c8495465ec6bb5dac83551a6400ad76708af9197aa371170490aa008"
+   "body_cand_sha256": "f9a1e467c8495465ec6bb5dac83551a6400ad76708af9197aa371170490aa008",
+   "cand_body_sha256": "f9a1e467c8495465ec6bb5dac83551a6400ad76708af9197aa371170490aa008"
   },
   {
    "fixture": "survivors-roguelike-kit",
@@ -8305,7 +8319,8 @@
    "line": "                    materialReference3 = 0f;",
    "cand_line": "                    materialReference3 = 0f;",
    "body_base_sha256": "c6ff67e300b6c8296439908a5c7c0f81d352d879a243e8266bba8f16aeb1a4e5",
-   "body_cand_sha256": "f9a1e467c8495465ec6bb5dac83551a6400ad76708af9197aa371170490aa008"
+   "body_cand_sha256": "f9a1e467c8495465ec6bb5dac83551a6400ad76708af9197aa371170490aa008",
+   "cand_body_sha256": "f9a1e467c8495465ec6bb5dac83551a6400ad76708af9197aa371170490aa008"
   },
   {
    "fixture": "survivors-roguelike-kit",
@@ -8315,7 +8330,8 @@
    "line": "                    materialReference2 = 0f;",
    "cand_line": "                    materialReference2 = 0f;",
    "body_base_sha256": "c6ff67e300b6c8296439908a5c7c0f81d352d879a243e8266bba8f16aeb1a4e5",
-   "body_cand_sha256": "f9a1e467c8495465ec6bb5dac83551a6400ad76708af9197aa371170490aa008"
+   "body_cand_sha256": "f9a1e467c8495465ec6bb5dac83551a6400ad76708af9197aa371170490aa008",
+   "cand_body_sha256": "f9a1e467c8495465ec6bb5dac83551a6400ad76708af9197aa371170490aa008"
   },
   {
    "fixture": "survivors-roguelike-kit",
@@ -8325,7 +8341,8 @@
    "line": "                    fontStyles1 = 0f;",
    "cand_line": "                    fontStyles1 = 0f;",
    "body_base_sha256": "c6ff67e300b6c8296439908a5c7c0f81d352d879a243e8266bba8f16aeb1a4e5",
-   "body_cand_sha256": "f9a1e467c8495465ec6bb5dac83551a6400ad76708af9197aa371170490aa008"
+   "body_cand_sha256": "f9a1e467c8495465ec6bb5dac83551a6400ad76708af9197aa371170490aa008",
+   "cand_body_sha256": "f9a1e467c8495465ec6bb5dac83551a6400ad76708af9197aa371170490aa008"
   },
   {
    "fixture": "survivors-roguelike-kit",
@@ -8335,7 +8352,8 @@
    "line": "                    textProcessingElementArray1 = 0f;",
    "cand_line": "                    textProcessingElementArray1 = 0f;",
    "body_base_sha256": "c6ff67e300b6c8296439908a5c7c0f81d352d879a243e8266bba8f16aeb1a4e5",
-   "body_cand_sha256": "f9a1e467c8495465ec6bb5dac83551a6400ad76708af9197aa371170490aa008"
+   "body_cand_sha256": "f9a1e467c8495465ec6bb5dac83551a6400ad76708af9197aa371170490aa008",
+   "cand_body_sha256": "f9a1e467c8495465ec6bb5dac83551a6400ad76708af9197aa371170490aa008"
   },
   {
    "fixture": "survivors-roguelike-kit",
@@ -8345,7 +8363,8 @@
    "line": "                    tmpMeshInfo1 = 0f;",
    "cand_line": "                    tmpMeshInfo1 = 0f;",
    "body_base_sha256": "c6ff67e300b6c8296439908a5c7c0f81d352d879a243e8266bba8f16aeb1a4e5",
-   "body_cand_sha256": "f9a1e467c8495465ec6bb5dac83551a6400ad76708af9197aa371170490aa008"
+   "body_cand_sha256": "f9a1e467c8495465ec6bb5dac83551a6400ad76708af9197aa371170490aa008",
+   "cand_body_sha256": "f9a1e467c8495465ec6bb5dac83551a6400ad76708af9197aa371170490aa008"
   },
   {
    "fixture": "survivors-roguelike-kit",
@@ -8355,7 +8374,8 @@
    "line": "                    materialReference3 = 0f;",
    "cand_line": "                    materialReference3 = 0f;",
    "body_base_sha256": "c6ff67e300b6c8296439908a5c7c0f81d352d879a243e8266bba8f16aeb1a4e5",
-   "body_cand_sha256": "f9a1e467c8495465ec6bb5dac83551a6400ad76708af9197aa371170490aa008"
+   "body_cand_sha256": "f9a1e467c8495465ec6bb5dac83551a6400ad76708af9197aa371170490aa008",
+   "cand_body_sha256": "f9a1e467c8495465ec6bb5dac83551a6400ad76708af9197aa371170490aa008"
   },
   {
    "fixture": "survivors-roguelike-kit",
@@ -8365,7 +8385,8 @@
    "line": "                    materialReference2 = 0f;",
    "cand_line": "                    materialReference2 = 0f;",
    "body_base_sha256": "c6ff67e300b6c8296439908a5c7c0f81d352d879a243e8266bba8f16aeb1a4e5",
-   "body_cand_sha256": "f9a1e467c8495465ec6bb5dac83551a6400ad76708af9197aa371170490aa008"
+   "body_cand_sha256": "f9a1e467c8495465ec6bb5dac83551a6400ad76708af9197aa371170490aa008",
+   "cand_body_sha256": "f9a1e467c8495465ec6bb5dac83551a6400ad76708af9197aa371170490aa008"
   },
   {
    "fixture": "survivors-roguelike-kit",
@@ -8375,7 +8396,8 @@
    "line": "                    fontStyles1 = 0f;",
    "cand_line": "                    fontStyles1 = 0f;",
    "body_base_sha256": "c6ff67e300b6c8296439908a5c7c0f81d352d879a243e8266bba8f16aeb1a4e5",
-   "body_cand_sha256": "f9a1e467c8495465ec6bb5dac83551a6400ad76708af9197aa371170490aa008"
+   "body_cand_sha256": "f9a1e467c8495465ec6bb5dac83551a6400ad76708af9197aa371170490aa008",
+   "cand_body_sha256": "f9a1e467c8495465ec6bb5dac83551a6400ad76708af9197aa371170490aa008"
   },
   {
    "fixture": "survivors-roguelike-kit",
@@ -8385,7 +8407,8 @@
    "line": "                    textProcessingElementArray1 = 0f;",
    "cand_line": "                    textProcessingElementArray1 = 0f;",
    "body_base_sha256": "c6ff67e300b6c8296439908a5c7c0f81d352d879a243e8266bba8f16aeb1a4e5",
-   "body_cand_sha256": "f9a1e467c8495465ec6bb5dac83551a6400ad76708af9197aa371170490aa008"
+   "body_cand_sha256": "f9a1e467c8495465ec6bb5dac83551a6400ad76708af9197aa371170490aa008",
+   "cand_body_sha256": "f9a1e467c8495465ec6bb5dac83551a6400ad76708af9197aa371170490aa008"
   },
   {
    "fixture": "unitask",
@@ -8395,7 +8418,8 @@
    "line": "                        tmpMeshInfo1 = 0f;",
    "cand_line": "                        tmpMeshInfo1 = 0f;",
    "body_base_sha256": "0a4629595eab0a18ddec43f11d90a1d9b7e20c78544c78e9e666ded9339d919f",
-   "body_cand_sha256": "0a4629595eab0a18ddec43f11d90a1d9b7e20c78544c78e9e666ded9339d919f"
+   "body_cand_sha256": "0a4629595eab0a18ddec43f11d90a1d9b7e20c78544c78e9e666ded9339d919f",
+   "cand_body_sha256": "0a4629595eab0a18ddec43f11d90a1d9b7e20c78544c78e9e666ded9339d919f"
   },
   {
    "fixture": "unitask",
@@ -8405,7 +8429,8 @@
    "line": "                        obj4 = 0f;",
    "cand_line": "                        obj4 = 0f;",
    "body_base_sha256": "0a4629595eab0a18ddec43f11d90a1d9b7e20c78544c78e9e666ded9339d919f",
-   "body_cand_sha256": "0a4629595eab0a18ddec43f11d90a1d9b7e20c78544c78e9e666ded9339d919f"
+   "body_cand_sha256": "0a4629595eab0a18ddec43f11d90a1d9b7e20c78544c78e9e666ded9339d919f",
+   "cand_body_sha256": "0a4629595eab0a18ddec43f11d90a1d9b7e20c78544c78e9e666ded9339d919f"
   },
   {
    "fixture": "unitask",
@@ -8415,7 +8440,8 @@
    "line": "                        obj21 = 0f;",
    "cand_line": "                        obj21 = 0f;",
    "body_base_sha256": "0a4629595eab0a18ddec43f11d90a1d9b7e20c78544c78e9e666ded9339d919f",
-   "body_cand_sha256": "0a4629595eab0a18ddec43f11d90a1d9b7e20c78544c78e9e666ded9339d919f"
+   "body_cand_sha256": "0a4629595eab0a18ddec43f11d90a1d9b7e20c78544c78e9e666ded9339d919f",
+   "cand_body_sha256": "0a4629595eab0a18ddec43f11d90a1d9b7e20c78544c78e9e666ded9339d919f"
   },
   {
    "fixture": "unitask",
@@ -8425,7 +8451,8 @@
    "line": "                        tmpMeshInfoArray1 = 0f;",
    "cand_line": "                        tmpMeshInfoArray1 = 0f;",
    "body_base_sha256": "0a4629595eab0a18ddec43f11d90a1d9b7e20c78544c78e9e666ded9339d919f",
-   "body_cand_sha256": "0a4629595eab0a18ddec43f11d90a1d9b7e20c78544c78e9e666ded9339d919f"
+   "body_cand_sha256": "0a4629595eab0a18ddec43f11d90a1d9b7e20c78544c78e9e666ded9339d919f",
+   "cand_body_sha256": "0a4629595eab0a18ddec43f11d90a1d9b7e20c78544c78e9e666ded9339d919f"
   },
   {
    "fixture": "unitask",
@@ -8435,7 +8462,8 @@
    "line": "                        real1 = 0f;",
    "cand_line": "                        real1 = 0f;",
    "body_base_sha256": "0a4629595eab0a18ddec43f11d90a1d9b7e20c78544c78e9e666ded9339d919f",
-   "body_cand_sha256": "0a4629595eab0a18ddec43f11d90a1d9b7e20c78544c78e9e666ded9339d919f"
+   "body_cand_sha256": "0a4629595eab0a18ddec43f11d90a1d9b7e20c78544c78e9e666ded9339d919f",
+   "cand_body_sha256": "0a4629595eab0a18ddec43f11d90a1d9b7e20c78544c78e9e666ded9339d919f"
   },
   {
    "fixture": "unitask",
@@ -8445,7 +8473,8 @@
    "line": "                        tmpMeshInfo1 = 0f;",
    "cand_line": "                        tmpMeshInfo1 = 0f;",
    "body_base_sha256": "0a4629595eab0a18ddec43f11d90a1d9b7e20c78544c78e9e666ded9339d919f",
-   "body_cand_sha256": "0a4629595eab0a18ddec43f11d90a1d9b7e20c78544c78e9e666ded9339d919f"
+   "body_cand_sha256": "0a4629595eab0a18ddec43f11d90a1d9b7e20c78544c78e9e666ded9339d919f",
+   "cand_body_sha256": "0a4629595eab0a18ddec43f11d90a1d9b7e20c78544c78e9e666ded9339d919f"
   },
   {
    "fixture": "unitask",
@@ -8455,7 +8484,8 @@
    "line": "                        obj4 = 0f;",
    "cand_line": "                        obj4 = 0f;",
    "body_base_sha256": "0a4629595eab0a18ddec43f11d90a1d9b7e20c78544c78e9e666ded9339d919f",
-   "body_cand_sha256": "0a4629595eab0a18ddec43f11d90a1d9b7e20c78544c78e9e666ded9339d919f"
+   "body_cand_sha256": "0a4629595eab0a18ddec43f11d90a1d9b7e20c78544c78e9e666ded9339d919f",
+   "cand_body_sha256": "0a4629595eab0a18ddec43f11d90a1d9b7e20c78544c78e9e666ded9339d919f"
   },
   {
    "fixture": "unitask",
@@ -8465,7 +8495,8 @@
    "line": "                        obj21 = 0f;",
    "cand_line": "                        obj21 = 0f;",
    "body_base_sha256": "0a4629595eab0a18ddec43f11d90a1d9b7e20c78544c78e9e666ded9339d919f",
-   "body_cand_sha256": "0a4629595eab0a18ddec43f11d90a1d9b7e20c78544c78e9e666ded9339d919f"
+   "body_cand_sha256": "0a4629595eab0a18ddec43f11d90a1d9b7e20c78544c78e9e666ded9339d919f",
+   "cand_body_sha256": "0a4629595eab0a18ddec43f11d90a1d9b7e20c78544c78e9e666ded9339d919f"
   },
   {
    "fixture": "unitask",
@@ -8475,7 +8506,8 @@
    "line": "                        tmpMeshInfoArray1 = 0f;",
    "cand_line": "                        tmpMeshInfoArray1 = 0f;",
    "body_base_sha256": "0a4629595eab0a18ddec43f11d90a1d9b7e20c78544c78e9e666ded9339d919f",
-   "body_cand_sha256": "0a4629595eab0a18ddec43f11d90a1d9b7e20c78544c78e9e666ded9339d919f"
+   "body_cand_sha256": "0a4629595eab0a18ddec43f11d90a1d9b7e20c78544c78e9e666ded9339d919f",
+   "cand_body_sha256": "0a4629595eab0a18ddec43f11d90a1d9b7e20c78544c78e9e666ded9339d919f"
   },
   {
    "fixture": "unitask",
@@ -8485,7 +8517,8 @@
    "line": "                        real1 = 0f;",
    "cand_line": "                        real1 = 0f;",
    "body_base_sha256": "0a4629595eab0a18ddec43f11d90a1d9b7e20c78544c78e9e666ded9339d919f",
-   "body_cand_sha256": "0a4629595eab0a18ddec43f11d90a1d9b7e20c78544c78e9e666ded9339d919f"
+   "body_cand_sha256": "0a4629595eab0a18ddec43f11d90a1d9b7e20c78544c78e9e666ded9339d919f",
+   "cand_body_sha256": "0a4629595eab0a18ddec43f11d90a1d9b7e20c78544c78e9e666ded9339d919f"
   },
   {
    "fixture": "unitask",
@@ -8495,7 +8528,8 @@
    "line": "                tmpMeshInfo1 = 0f;",
    "cand_line": "                tmpMeshInfo1 = 0f;",
    "body_base_sha256": "0a4629595eab0a18ddec43f11d90a1d9b7e20c78544c78e9e666ded9339d919f",
-   "body_cand_sha256": "0a4629595eab0a18ddec43f11d90a1d9b7e20c78544c78e9e666ded9339d919f"
+   "body_cand_sha256": "0a4629595eab0a18ddec43f11d90a1d9b7e20c78544c78e9e666ded9339d919f",
+   "cand_body_sha256": "0a4629595eab0a18ddec43f11d90a1d9b7e20c78544c78e9e666ded9339d919f"
   },
   {
    "fixture": "unitask",
@@ -8505,7 +8539,8 @@
    "line": "                obj4 = 0f;",
    "cand_line": "                obj4 = 0f;",
    "body_base_sha256": "0a4629595eab0a18ddec43f11d90a1d9b7e20c78544c78e9e666ded9339d919f",
-   "body_cand_sha256": "0a4629595eab0a18ddec43f11d90a1d9b7e20c78544c78e9e666ded9339d919f"
+   "body_cand_sha256": "0a4629595eab0a18ddec43f11d90a1d9b7e20c78544c78e9e666ded9339d919f",
+   "cand_body_sha256": "0a4629595eab0a18ddec43f11d90a1d9b7e20c78544c78e9e666ded9339d919f"
   },
   {
    "fixture": "unitask",
@@ -8515,7 +8550,8 @@
    "line": "                obj21 = 0f;",
    "cand_line": "                obj21 = 0f;",
    "body_base_sha256": "0a4629595eab0a18ddec43f11d90a1d9b7e20c78544c78e9e666ded9339d919f",
-   "body_cand_sha256": "0a4629595eab0a18ddec43f11d90a1d9b7e20c78544c78e9e666ded9339d919f"
+   "body_cand_sha256": "0a4629595eab0a18ddec43f11d90a1d9b7e20c78544c78e9e666ded9339d919f",
+   "cand_body_sha256": "0a4629595eab0a18ddec43f11d90a1d9b7e20c78544c78e9e666ded9339d919f"
   },
   {
    "fixture": "unitask",
@@ -8525,7 +8561,8 @@
    "line": "                tmpMeshInfoArray1 = 0f;",
    "cand_line": "                tmpMeshInfoArray1 = 0f;",
    "body_base_sha256": "0a4629595eab0a18ddec43f11d90a1d9b7e20c78544c78e9e666ded9339d919f",
-   "body_cand_sha256": "0a4629595eab0a18ddec43f11d90a1d9b7e20c78544c78e9e666ded9339d919f"
+   "body_cand_sha256": "0a4629595eab0a18ddec43f11d90a1d9b7e20c78544c78e9e666ded9339d919f",
+   "cand_body_sha256": "0a4629595eab0a18ddec43f11d90a1d9b7e20c78544c78e9e666ded9339d919f"
   },
   {
    "fixture": "unitask",
@@ -8535,7 +8572,8 @@
    "line": "                real1 = 0f;",
    "cand_line": "                real1 = 0f;",
    "body_base_sha256": "0a4629595eab0a18ddec43f11d90a1d9b7e20c78544c78e9e666ded9339d919f",
-   "body_cand_sha256": "0a4629595eab0a18ddec43f11d90a1d9b7e20c78544c78e9e666ded9339d919f"
+   "body_cand_sha256": "0a4629595eab0a18ddec43f11d90a1d9b7e20c78544c78e9e666ded9339d919f",
+   "cand_body_sha256": "0a4629595eab0a18ddec43f11d90a1d9b7e20c78544c78e9e666ded9339d919f"
   },
   {
    "fixture": "unitask",
@@ -8545,7 +8583,8 @@
    "line": "                tmpMeshInfo1 = 0f;",
    "cand_line": "                tmpMeshInfo1 = 0f;",
    "body_base_sha256": "0a4629595eab0a18ddec43f11d90a1d9b7e20c78544c78e9e666ded9339d919f",
-   "body_cand_sha256": "0a4629595eab0a18ddec43f11d90a1d9b7e20c78544c78e9e666ded9339d919f"
+   "body_cand_sha256": "0a4629595eab0a18ddec43f11d90a1d9b7e20c78544c78e9e666ded9339d919f",
+   "cand_body_sha256": "0a4629595eab0a18ddec43f11d90a1d9b7e20c78544c78e9e666ded9339d919f"
   },
   {
    "fixture": "unitask",
@@ -8555,7 +8594,8 @@
    "line": "                obj4 = 0f;",
    "cand_line": "                obj4 = 0f;",
    "body_base_sha256": "0a4629595eab0a18ddec43f11d90a1d9b7e20c78544c78e9e666ded9339d919f",
-   "body_cand_sha256": "0a4629595eab0a18ddec43f11d90a1d9b7e20c78544c78e9e666ded9339d919f"
+   "body_cand_sha256": "0a4629595eab0a18ddec43f11d90a1d9b7e20c78544c78e9e666ded9339d919f",
+   "cand_body_sha256": "0a4629595eab0a18ddec43f11d90a1d9b7e20c78544c78e9e666ded9339d919f"
   },
   {
    "fixture": "unitask",
@@ -8565,7 +8605,8 @@
    "line": "                obj21 = 0f;",
    "cand_line": "                obj21 = 0f;",
    "body_base_sha256": "0a4629595eab0a18ddec43f11d90a1d9b7e20c78544c78e9e666ded9339d919f",
-   "body_cand_sha256": "0a4629595eab0a18ddec43f11d90a1d9b7e20c78544c78e9e666ded9339d919f"
+   "body_cand_sha256": "0a4629595eab0a18ddec43f11d90a1d9b7e20c78544c78e9e666ded9339d919f",
+   "cand_body_sha256": "0a4629595eab0a18ddec43f11d90a1d9b7e20c78544c78e9e666ded9339d919f"
   },
   {
    "fixture": "unitask",
@@ -8575,7 +8616,8 @@
    "line": "                tmpMeshInfoArray1 = 0f;",
    "cand_line": "                tmpMeshInfoArray1 = 0f;",
    "body_base_sha256": "0a4629595eab0a18ddec43f11d90a1d9b7e20c78544c78e9e666ded9339d919f",
-   "body_cand_sha256": "0a4629595eab0a18ddec43f11d90a1d9b7e20c78544c78e9e666ded9339d919f"
+   "body_cand_sha256": "0a4629595eab0a18ddec43f11d90a1d9b7e20c78544c78e9e666ded9339d919f",
+   "cand_body_sha256": "0a4629595eab0a18ddec43f11d90a1d9b7e20c78544c78e9e666ded9339d919f"
   },
   {
    "fixture": "unitask",
@@ -8585,7 +8627,8 @@
    "line": "                real1 = 0f;",
    "cand_line": "                real1 = 0f;",
    "body_base_sha256": "0a4629595eab0a18ddec43f11d90a1d9b7e20c78544c78e9e666ded9339d919f",
-   "body_cand_sha256": "0a4629595eab0a18ddec43f11d90a1d9b7e20c78544c78e9e666ded9339d919f"
+   "body_cand_sha256": "0a4629595eab0a18ddec43f11d90a1d9b7e20c78544c78e9e666ded9339d919f",
+   "cand_body_sha256": "0a4629595eab0a18ddec43f11d90a1d9b7e20c78544c78e9e666ded9339d919f"
   }
  ]
 }
