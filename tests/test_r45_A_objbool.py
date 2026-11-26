@@ -241,9 +241,14 @@ def test_r45_A_r19_r44_product_sources_byte_identical():
     for p in (ROOT / 'il2cpp').rglob('*.py'):
         rel = p.relative_to(ROOT)
         # build.py accumulates every batch sibling seam; objboolcall.py is
-        # the r45-B sibling merged alongside r45-A in the same batch.
+        # the r45-B sibling merged alongside r45-A in the same batch. The
+        # r46 modules are new files (not edits to any r19-r45 rule), so they
+        # belong on this post-HEAD whitelist too; this test only asserts that
+        # no PRE-EXISTING product source changed.
         if str(rel) in ('il2cpp\\dec\\build.py', 'il2cpp\\dec\\objbool.py',
-                        'il2cpp\\dec\\objboolcall.py'):
+                        'il2cpp\\dec\\objboolcall.py',
+                        'il2cpp\\dec\\floatbits.py',
+                        'il2cpp\\dec\\boolint.py'):
             continue
         other = BASE / rel
         if not other.exists() or p.read_bytes() != other.read_bytes():
