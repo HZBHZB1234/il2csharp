@@ -433,6 +433,20 @@ class _BuildMixin:
         from il2cpp.dec.objboolcall import rewrite_obj_bool_call_homes
         return rewrite_obj_bool_call_homes(self, m, lines)
 
+    def _r46_A_floatbits_body_pass(self, m: MethodDef, lines: List[str]) -> List[str]:
+        """r46-A body-text choke: the last, fully rendered body lines.
+
+        Re-SPELLs a proved IEEE-754 binary32 bit-pattern decimal assigned to a
+        float home as its shortest round-trip float literal (e.g.
+        `real3 = 1065353216;` -> `real3 = 1.0f;`), in il2cpp/dec/floatbits.py.
+        It uses only THIS body's own declaration/RHS tokens and the same
+        MethodDef's own decoded extent (native immediate proof); no VA, name,
+        MI, sample constant or file text reaches the decision.  Outermost; a
+        decline returns the input object byte-for-byte.
+        """
+        from il2cpp.dec.floatbits import rewrite_float_bit_pattern_literals
+        return rewrite_float_bit_pattern_literals(self, m, lines)
+
     def lift_method(self, m: MethodDef, td: TypeDef) -> List[str]:
         # Recovery is transactional: normal state/output always belongs to
         # this decompiler; a proved attempt runs in a disjoint arena.
@@ -440,17 +454,18 @@ class _BuildMixin:
         baseline = self._lift_method(m, td)
         self._entry_int32_status = 'disabled'
         if not getattr(self, '_entry_int32_recovery', True):
-            return self._r45_B_objboolcall_body_pass(
-                m, self._r45_objbool_body_pass(
-                    m, self._r43_bool01_body_pass(
-                        m, self._r43_refzero_body_pass(
-                            m, self._r42B_bool_int_body_pass(
-                                m, self._r42_enum_body_pass(
-                                    m, self._r42_uint_body_pass(
-                                        m, self._r41_int_body_pass(
-                                            m, self._r40_char_body_pass(
-                                                m, self._r30_zero_rax_body_pass(
-                                                    m, baseline))))))))))
+            return self._r46_A_floatbits_body_pass(
+                m, self._r45_B_objboolcall_body_pass(
+                    m, self._r45_objbool_body_pass(
+                        m, self._r43_bool01_body_pass(
+                            m, self._r43_refzero_body_pass(
+                                m, self._r42B_bool_int_body_pass(
+                                    m, self._r42_enum_body_pass(
+                                        m, self._r42_uint_body_pass(
+                                            m, self._r41_int_body_pass(
+                                                m, self._r40_char_body_pass(
+                                                    m, self._r30_zero_rax_body_pass(
+                                                        m, baseline)))))))))))
         self._entry_int32_status = 'not-candidate'
         insns = getattr(self, '_flat_insns', ())
         # Keep the overwhelmingly common path free of recovery imports/cache
@@ -460,7 +475,21 @@ class _BuildMixin:
                 or getattr(self.L, '_current_method', None) is not m
                 or not insns or len(insns) > 512
                 or not any(ins.mnemonic == Mnemonic.CVTDQ2PS for ins in insns)):
-            return self._r45_B_objboolcall_body_pass(
+            return self._r46_A_floatbits_body_pass(
+                m, self._r45_B_objboolcall_body_pass(
+                    m, self._r45_objbool_body_pass(
+                        m, self._r43_bool01_body_pass(
+                            m, self._r43_refzero_body_pass(
+                                m, self._r42B_bool_int_body_pass(
+                                    m, self._r42_enum_body_pass(
+                                        m, self._r42_uint_body_pass(
+                                            m, self._r41_int_body_pass(
+                                                m, self._r40_char_body_pass(
+                                                    m, self._r30_zero_rax_body_pass(
+                                                        m, baseline)))))))))))
+        from il2cpp.dec.entrycapture import recover_entry_int32
+        return self._r46_A_floatbits_body_pass(
+            m, self._r45_B_objboolcall_body_pass(
                 m, self._r45_objbool_body_pass(
                     m, self._r43_bool01_body_pass(
                         m, self._r43_refzero_body_pass(
@@ -470,20 +499,8 @@ class _BuildMixin:
                                         m, self._r41_int_body_pass(
                                             m, self._r40_char_body_pass(
                                                 m, self._r30_zero_rax_body_pass(
-                                                    m, baseline))))))))))
-        from il2cpp.dec.entrycapture import recover_entry_int32
-        return self._r45_B_objboolcall_body_pass(
-            m, self._r45_objbool_body_pass(
-                m, self._r43_bool01_body_pass(
-                    m, self._r43_refzero_body_pass(
-                        m, self._r42B_bool_int_body_pass(
-                            m, self._r42_enum_body_pass(
-                                m, self._r42_uint_body_pass(
-                                    m, self._r41_int_body_pass(
-                                        m, self._r40_char_body_pass(
-                                            m, self._r30_zero_rax_body_pass(
-                                                m, recover_entry_int32(
-                                                    self, m, td, baseline)))))))))))
+                                                    m, recover_entry_int32(
+                                                        self, m, td, baseline))))))))))))
 
     def _lift_method(self, m: MethodDef, td: TypeDef) -> List[str]:
         # the proven EH helper set is evidence about the binary, not about
