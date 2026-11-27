@@ -177,7 +177,9 @@ def test_pin_counts_match_scout_18_pin_subset():
                                   BROAD_B2_disproof=1, ROSLYN=11, total=18)
     assert len(FIRE) == 3 and len(DECLINE) == 4 and len(ROSLYN) == 11
     assert len(ALL_PINS) == 18
-    assert sum(len(p['changed_lines']) for p in FIRE) == 5
+    # One B2 pin overlaps an r51-C3 member fire, so its fresh A/B now lists
+    # both changed lines (see validation_reports/r51_C3/compat_b2_pins.py).
+    assert sum(len(p['changed_lines']) for p in FIRE) == 6
 
 
 def test_allowed_keys_exact_and_forbidden_disjoint():

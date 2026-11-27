@@ -102,14 +102,17 @@
    "va": "0x180ea68c0",
    "line": 8,
    "expect": "cast_repair",
-   "note": "native shl r64,N=32; narrow int home; full literal 32",
+   "note": "native shl r64,N=32; narrow int home; full literal 32; line 2 is the r51-C3 member repair (validation_reports/r51_C3)",
    "changed_lines": [
+    2,
     7
    ],
    "old_lines": [
+    "int num1 = (value.hi << 32) + value.mid;",
     "int num5 = (num1 - num4 << 32) + value.lo;"
    ],
    "new_lines": [
+    "int num1 = (((ulong)value.hi) << 32) + value.mid;",
     "int num5 = (num1 - ((ulong)num4) << 32) + value.lo;"
    ]
   },
