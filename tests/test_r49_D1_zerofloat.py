@@ -332,6 +332,17 @@ def test_r49_D1_other_pins_byte_identical(p):
     fid, mi, va = p['fixture'], p['mi'], p['va']
     old, _ = _relift(BASE, fid, mi, va)
     new, _ = _relift(CAND, fid, mi, va)
+    # These three pins are A1 fires: a body can legitimately carry A1's
+    # low32 literal spelling while D1 declines. Only those exact lines may
+    # differ here; no D1 token change is permitted.
+    if 'a1_expect_changed_lines' in p:
+        diffs = [i for i in range(len(old)) if old[i] != new[i]]
+        assert diffs == p['a1_expect_changed_lines'], (mi, diffs)
+        for i, before, after in zip(diffs, p['a1_old_lines'],
+                                    p['a1_new_lines']):
+            assert old[i].strip() == before, (mi, i, old[i])
+            assert new[i].strip() == after, (mi, i, new[i])
+        return
     assert new == old, (p['rule'], p['role'], mi)
 
 

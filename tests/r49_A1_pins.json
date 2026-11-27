@@ -1,0 +1,358 @@
+{
+ "A1_decline": [
+  {
+   "changed_lines": [],
+   "fixture": "unitask",
+   "mi": 29375,
+   "role": "decline",
+   "rule": "A1",
+   "va": "0x180f15500",
+   "why": "low-32 immediate only; full 4294967297 absent from own extent"
+  },
+  {
+   "changed_lines": [],
+   "fixture": "unitask",
+   "mi": 29487,
+   "role": "decline",
+   "rule": "A1",
+   "va": "0x180f25bd0",
+   "why": "low-32 immediate only; full 4294967297 absent from own extent"
+  },
+  {
+   "changed_lines": [],
+   "fixture": "survivors-roguelike-kit",
+   "mi": 38404,
+   "role": "decline",
+   "rule": "A1",
+   "va": "0x1817f1890",
+   "why": "low-32 immediate only; full 4294967297 absent from own extent"
+  },
+  {
+   "changed_lines": [],
+   "fixture": "survivors-roguelike-kit",
+   "mi": 38516,
+   "role": "decline",
+   "rule": "A1",
+   "va": "0x1817fc060",
+   "why": "low-32 immediate only; full 4294967297 absent from own extent"
+  },
+  {
+   "changed_lines": [],
+   "fixture": "survivors-roguelike-kit",
+   "mi": 38516,
+   "role": "decline",
+   "rule": "A1",
+   "va": "0x1817fc060",
+   "why": "low-32 immediate only; full 4294967298 absent from own extent"
+  },
+  {
+   "changed_lines": [],
+   "fixture": "survivors-roguelike-kit",
+   "mi": 91543,
+   "role": "decline",
+   "rule": "A1",
+   "va": "0x181dfd4b0",
+   "why": "low-32 immediate only; full 4294967297 absent from own extent"
+  },
+  {
+   "changed_lines": [],
+   "fixture": "survivors-roguelike-kit",
+   "mi": 91550,
+   "role": "decline",
+   "rule": "A1",
+   "va": "0x181dfcce0",
+   "why": "low-32 immediate only; full 4294967297 absent from own extent"
+  }
+ ],
+ "A1_fire": [
+  {
+   "changed_lines": [
+    20,
+    26,
+    32
+   ],
+   "fixture": "unitask",
+   "low32": 9728,
+   "mi": 1089,
+   "native_imm": 4294977024,
+   "new_lines": [
+    "num3 = 9728;",
+    "num3 = 9728;",
+    "num3 = 9728;"
+   ],
+   "old_lines": [
+    "num3 = 4294977024;",
+    "num3 = 4294977024;",
+    "num3 = 4294977024;"
+   ],
+   "role": "fire",
+   "rule": "A1",
+   "va": "0x180d4ca10",
+   "value": 4294977024,
+   "why": "full-width own immediate 4294977024 -> low32"
+  },
+  {
+   "changed_lines": [
+    16788,
+    16793
+   ],
+   "fixture": "unitask",
+   "low32": 1025,
+   "mi": 25668,
+   "native_imm": 1099511628801,
+   "new_lines": [
+    "int num1068 = 1025;",
+    "int num1072 = 1025;"
+   ],
+   "old_lines": [
+    "int num1068 = 1099511628801;",
+    "int num1072 = 1099511628801;"
+   ],
+   "role": "fire",
+   "rule": "A1",
+   "va": "0x180fa4990",
+   "value": 1099511628801,
+   "why": "full-width own immediate 1099511628801 -> low32"
+  },
+  {
+   "changed_lines": [
+    19,
+    25,
+    31
+   ],
+   "fixture": "survivors-roguelike-kit",
+   "low32": 9728,
+   "mi": 1449,
+   "native_imm": 4294977024,
+   "new_lines": [
+    "num3 = 9728;",
+    "num3 = 9728;",
+    "num3 = 9728;"
+   ],
+   "old_lines": [
+    "num3 = 4294977024;",
+    "num3 = 4294977024;",
+    "num3 = 4294977024;"
+   ],
+   "role": "fire",
+   "rule": "A1",
+   "va": "0x1811dd010",
+   "value": 4294977024,
+   "why": "full-width own immediate 4294977024 -> low32"
+  }
+ ],
+ "base_head": "97a52ff8c1d116b8bb32a5c6115b2bb1208753d1",
+ "cand_head": "97a52ff8c1d116b8bb32a5c6115b2bb1208753d1",
+ "control": [
+  {
+   "changed_lines": [],
+   "fixture": "survivors-roguelike-kit",
+   "mi": 63242,
+   "role": "fire",
+   "rule": "D1",
+   "va": "0x181569120",
+   "why": "byte home with assignment `= 0f;`",
+   "d1_expect_changed_lines": [
+    12
+   ],
+   "d1_old_lines": [
+    "byte2 = 0f;"
+   ],
+   "d1_new_lines": [
+    "byte2 = 0;"
+   ]
+  },
+  {
+   "changed_lines": [],
+   "fixture": "unitask",
+   "mi": 29812,
+   "role": "fire",
+   "rule": "D1",
+   "va": "0x180f35d60",
+   "why": "char home with assignment `= 0f;`",
+   "d1_expect_changed_lines": [
+    1
+   ],
+   "d1_old_lines": [
+    "character1 = 0f;"
+   ],
+   "d1_new_lines": [
+    "character1 = 0;"
+   ]
+  },
+  {
+   "changed_lines": [],
+   "fixture": "unitask",
+   "mi": 1303,
+   "role": "fire",
+   "rule": "D1",
+   "va": "0x180e3a950",
+   "why": "int home with assignment `= 0f;`",
+   "d1_expect_changed_lines": [
+    45,
+    89
+   ],
+   "d1_old_lines": [
+    "num1 = 0f;",
+    "num1 = 0f;"
+   ],
+   "d1_new_lines": [
+    "num1 = 0;",
+    "num1 = 0;"
+   ]
+  },
+  {
+   "changed_lines": [],
+   "fixture": "survivors-roguelike-kit",
+   "mi": 30278,
+   "role": "fire",
+   "rule": "D1",
+   "va": "0x1819c8420",
+   "why": "long home with assignment `= 0f;`",
+   "d1_expect_changed_lines": [
+    32,
+    37
+   ],
+   "d1_old_lines": [
+    "num2 = 0f;",
+    "num2 = 0f;"
+   ],
+   "d1_new_lines": [
+    "num2 = 0;",
+    "num2 = 0;"
+   ]
+  },
+  {
+   "changed_lines": [],
+   "fixture": "survivors-roguelike-kit",
+   "mi": 66924,
+   "role": "fire",
+   "rule": "D1",
+   "va": "0x181971ce0",
+   "why": "ulong home with assignment `= 0f;`",
+   "d1_expect_changed_lines": [
+    4
+   ],
+   "d1_old_lines": [
+    "num1 = 0f;"
+   ],
+   "d1_new_lines": [
+    "num1 = 0;"
+   ]
+  },
+  {
+   "changed_lines": [],
+   "fixture": "unitask",
+   "mi": 29056,
+   "role": "fire",
+   "rule": "D1",
+   "va": "0x180f10750",
+   "why": "ushort home with assignment `= 0f;`",
+   "d1_expect_changed_lines": [
+    358,
+    371,
+    384,
+    397
+   ],
+   "d1_old_lines": [
+    "num2 = 0f;",
+    "num2 = 0f;",
+    "num2 = 0f;",
+    "num2 = 0f;"
+   ],
+   "d1_new_lines": [
+    "num2 = 0;",
+    "num2 = 0;",
+    "num2 = 0;",
+    "num2 = 0;"
+   ]
+  },
+  {
+   "changed_lines": [],
+   "fixture": "unitask",
+   "mi": 3835,
+   "role": "control",
+   "rule": "D1",
+   "va": "0x180ec1fc0",
+   "why": "float home keeps its `0f` spelling"
+  },
+  {
+   "changed_lines": [],
+   "fixture": "unitask",
+   "mi": 1359,
+   "role": "control",
+   "rule": "D1",
+   "va": "0x180e41f50",
+   "why": "double home keeps its `0f` spelling"
+  },
+  {
+   "changed_lines": [],
+   "fixture": "unitask",
+   "mi": 197,
+   "role": "control",
+   "rule": "D1",
+   "va": "0x180d317d0",
+   "why": "object home keeps its `0f` spelling"
+  },
+  {
+   "changed_lines": [],
+   "fixture": "survivors-roguelike-kit",
+   "mi": 79532,
+   "role": "disproof",
+   "rule": "b_nan",
+   "va": "0x181938330",
+   "why": "float NaN bit pattern; not short-finite"
+  },
+  {
+   "changed_lines": [],
+   "fixture": "unitask",
+   "mi": 27745,
+   "role": "disproof",
+   "rule": "b_subnormal",
+   "va": "0x1812608a0",
+   "why": "float subnormal bit pattern; r47-D-overwide decline"
+  },
+  {
+   "changed_lines": [],
+   "fixture": "survivors-roguelike-kit",
+   "mi": 71057,
+   "role": "disproof",
+   "rule": "a_char_fnv",
+   "va": "0x1803fb230",
+   "why": "FNV imul accumulator; narrowing needs widening"
+  },
+  {
+   "changed_lines": [],
+   "fixture": "survivors-roguelike-kit",
+   "mi": 69443,
+   "role": "disproof",
+   "rule": "c_bool_imul",
+   "va": "0x181cb2ce0",
+   "why": "native imul gate decline"
+  },
+  {
+   "changed_lines": [],
+   "fixture": "survivors-roguelike-kit",
+   "mi": 40779,
+   "role": "disproof",
+   "rule": "c_bool_context",
+   "va": "0x181888560",
+   "why": "boolean-context uses; retype would break"
+  },
+  {
+   "changed_lines": [],
+   "fixture": "survivors-roguelike-kit",
+   "mi": 27939,
+   "role": "disproof",
+   "rule": "a_int_retype_order",
+   "va": "0x181a74220",
+   "why": "post-r46-B int home; method has other bool->int CS0029"
+  }
+ ],
+ "counts": {
+  "A1_decline": 7,
+  "A1_fire": 3,
+  "control": 15,
+  "total": 25
+ }
+}

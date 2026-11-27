@@ -127,7 +127,22 @@
    "va": "0x180d4ca10",
    "role": "fire",
    "rule": "A1",
-   "why": "full-width own immediate 4294977024 -> low32"
+   "why": "full-width own immediate 4294977024 -> low32",
+   "a1_expect_changed_lines": [
+    20,
+    26,
+    32
+   ],
+   "a1_old_lines": [
+    "num3 = 4294977024;",
+    "num3 = 4294977024;",
+    "num3 = 4294977024;"
+   ],
+   "a1_new_lines": [
+    "num3 = 9728;",
+    "num3 = 9728;",
+    "num3 = 9728;"
+   ]
   },
   {
    "fixture": "unitask",
@@ -135,7 +150,19 @@
    "va": "0x180fa4990",
    "role": "fire",
    "rule": "A1",
-   "why": "full-width own immediate 1099511628801 -> low32"
+   "why": "full-width own immediate 1099511628801 -> low32",
+   "a1_expect_changed_lines": [
+    16788,
+    16793
+   ],
+   "a1_old_lines": [
+    "int num1068 = 1099511628801;",
+    "int num1072 = 1099511628801;"
+   ],
+   "a1_new_lines": [
+    "int num1068 = 1025;",
+    "int num1072 = 1025;"
+   ]
   },
   {
    "fixture": "unitask",
@@ -159,7 +186,22 @@
    "va": "0x1811dd010",
    "role": "fire",
    "rule": "A1",
-   "why": "full-width own immediate 4294977024 -> low32"
+   "why": "full-width own immediate 4294977024 -> low32",
+   "a1_expect_changed_lines": [
+    19,
+    25,
+    31
+   ],
+   "a1_old_lines": [
+    "num3 = 4294977024;",
+    "num3 = 4294977024;",
+    "num3 = 4294977024;"
+   ],
+   "a1_new_lines": [
+    "num3 = 9728;",
+    "num3 = 9728;",
+    "num3 = 9728;"
+   ]
   },
   {
    "fixture": "survivors-roguelike-kit",
