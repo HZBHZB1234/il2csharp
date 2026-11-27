@@ -367,7 +367,17 @@ def test_r47_D_control_byte_identical(p):
     fid, mi, va = p['fixture'], p['mi'], p['va']
     old, _ = _relift(BASE, fid, mi, va)
     new, _ = _relift(CAND, fid, mi, va)
-    assert new == old
+    # mi26580 is a non-D body but carries r49-D1's accepted `0f` -> `0`
+    # assignment repair on its own integral home; that exact token change
+    # is the only permitted difference.
+    if 'd1_expect_changed_lines' in p:
+        diffs = [i for i in range(len(old)) if old[i] != new[i]]
+        assert diffs == p['d1_expect_changed_lines'], (mi, diffs)
+        for i in diffs:
+            assert old[i].strip() == p['d1_old_line'], (mi, i, old[i])
+            assert new[i].strip() == p['d1_new_line'], (mi, i, new[i])
+    else:
+        assert new == old, (p['rule'] if 'rule' in p else '', mi)
     if 'line' in p:
         if isinstance(p['line'], int):
             assert str(new[p['line']]).strip() == str(p['text']).strip()
