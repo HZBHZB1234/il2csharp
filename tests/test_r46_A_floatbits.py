@@ -119,6 +119,20 @@ def _load_scout_rule():
     return mod
 
 
+def _load_r47_d_rule():
+    """Load r47-D's self-contained scout rule for declaration-form bodies.
+
+    r46-A deliberately declined `float NAME = V;`; r47-D later added exactly
+    that shape in the SAME floatbits.py module.  Assignment-form bodies still
+    mirror r46-A exactly; declaration-form bodies mirror r47-D.
+    """
+    path = ROOT / 'validation_reports' / 'r47_scout' / 'candidate_D' / 'rule.py'
+    spec = importlib.util.spec_from_file_location('scout_rule_D', path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
 def _has(body, text):
     want = text.strip()
     return any(str(x).strip() == want for x in body)
@@ -158,22 +172,35 @@ def test_allowed_keys_exact_and_forbidden_disjoint():
 
 def test_float_bits_and_classify_mirror_scout_exactly():
     rule = _load_scout_rule()
+    rule_d = _load_r47_d_rule()
     for v in (0, 1, 2, 0x3F800000, 0x40000000, 0x40490FDB, 1065353215,
               0x7F7FFFFF, 0x7F800000, 0xFF800000, 0x80000000, 0xFFFFFFFF,
               4294967296):
         assert FB.float_bits(v) == rule.float_bits(v), v
-    bodies = [
+    assignment_bodies = [
         ['float real3;', 'real3 = 1065353216;'],
+        ['float real3;', 'int real3 = 2;', 'real3 = 1065353216;'],
+    ]
+    declaration_bodies = [
         ['float real3 = 1065353216;'],
         ['float real3 = 0;'], ['float real3 = 1;'],
         ['float real3 = 0x3F800000;'], ['float real3 = 1f;'],
         ['float real3 = 1065353216u;'], ['int num4 = 1065353216;'],
         ['object obj5 = 1229800787;'], ['float real3 = 4294967296;'],
-        ['float real3;', 'int real3 = 2;', 'real3 = 1065353216;'],
     ]
-    for b in bodies:
+    for b in assignment_bodies:
         assert FB.homes_of(b) == rule.homes_of(b), b
         assert FB.classify(b) == rule.classify(b), b
+    for b in declaration_bodies:
+        assert FB.homes_of(b) == rule_d.homes_of(b), b
+        # The scout rule annotates its fire rows with a `facts` dict for its
+        # own mutation battery; the product rule returns only decision
+        # payloads. Compare the payloads, not the evidence annotation.
+        d_fires, d_declines = rule_d.classify(b)
+        drop_facts = lambda rows: [
+            {k: v for k, v in row.items() if k != 'facts'} for row in rows]
+        assert FB.classify(b) == (drop_facts(d_fires),
+                                  drop_facts(d_declines)), b
 
 
 def test_shortest_round_trip_literal_is_1_0f():
@@ -201,9 +228,10 @@ def test_decide_truth_table_and_forbidden_keys():
 
 
 def test_decline_gates_in_classify():
-    # The scout's recognizer fires on whole-statement ASSIGNMENT lines on a
-    # proved float home (its declaration-form RHS carries the trailing `;` and
-    # so is not a plain decimal): keep that exact behaviour.
+    # r46-A's scout recognizer fires on whole-statement ASSIGNMENT lines on a
+    # proved float home. r47-D later added the declaration form in the same
+    # module, so r46-A's own assignment shape and its decline reasons must stay
+    # byte-identical while the declaration assertions live in test_r47_D_*.
     fires, declines = FB.classify([
         'float real3;', 'real3 = 0;', 'real3 = 1;'])
     assert not fires
@@ -212,7 +240,10 @@ def test_decline_gates_in_classify():
     fires, declines = FB.classify([
         'float real3 = 4294967296;', 'float real3 = 0x3F800000;',
         'float real3 = 1f;'])
-    assert not fires and not declines             # not plain decimals
+    # r47-D declines an out-of-range declaration with the same five-fact gate;
+    # the hex and suffix shapes remain non-candidates.
+    assert not fires
+    assert [d['reason'] for d in declines] == ['not_short_finite_float_bits']
     fires, declines = FB.classify(['int num4 = 1065353216;'])
     assert not fires and not declines             # candidate-C non-float home
     # A `float NAME;` plus an out-of-range decimal is "not short float bits".

@@ -6,9 +6,11 @@ decimal is a legal `int -> float` conversion whose value is ~1.065e9, not the
 intended 1.0f: the code compiles but is value-wrong (proved as a hard CS0020
 under a C# const-expression value assertion in the scout's Roslyn transcript).
 The correct spelling is the shortest round-trip float32 literal (`1.0f` for
-bits 0x3F800000).  The scout's recognizer is whole-statement-assignment based
-(a declaration-form RHS carries its trailing `;` and is not a plain decimal),
-so this pass mirrors that exact shape and never widens it.
+bits 0x3F800000).  r46-A's recognizer is whole-statement-assignment based;
+r47-D adds exactly ONE declaration-form shape on this same choke: for a
+`float NAME = V;` line, strip exactly one trailing `;` from the RHS before the
+same _INT / five-fact / native-immediate gates.  Only that declaration's RHS
+token is re-spelled; r46-A's assignment rule is not widened.
 
 This is a BODY-TEXT re-spell on the last, fully rendered method lines at the
 same final-render choke as r30/r40/r41/r42/r43/r45.  It is NOT a return-shape,
@@ -126,7 +128,15 @@ def classify(body):
         info = None
         m = _DECL.match(s)
         if m and m.group(1) == "float" and m.group(3) == "=":
-            info = (m.group(2), m.group(4).strip())
+            decl_rhs = m.group(4).strip()
+            # r47-D: a declaration-form RHS carries exactly one trailing ';'
+            # that r46-A's _INT rejects.  Strip only that one ';' so a
+            # `float NAME = V;` reaches the SAME _INT / five-fact / native
+            # gates.  The ASSIGN branch below is untouched (it already
+            # excludes ';'), so r46-A's whole-statement rule is not widened.
+            if decl_rhs.endswith(";"):
+                decl_rhs = decl_rhs[:-1].strip()
+            info = (m.group(2), decl_rhs)
         else:
             m = _ASSIGN.match(s)
             if m and m.group(1) in homes and homes[m.group(1)] == "float":

@@ -1,0 +1,44 @@
+{
+ "source": "validation_reports/r47_scout/pins.json (25-pin representative subset) + candidate_D/census.json",
+ "base_head": "2c945494634b59cd611bbfa014a386c66bbf0427",
+ "scout_head": "b15c5f4257e90a3dddc47b095fd70aa80f88c852",
+ "counts": {"D_fire": 3, "D_decline": 1, "D_control_zero_declaration": 4, "control_zero_declaration": 4, "control_r46A_assignment_not_declaration": 3, "control_r46B_bool_home": 4, "candidate_G_sample": 6, "total": 25},
+ "D_fire": [
+  {"fixture":"unitask","mi":28821,"va":"0x1810a87c0","changed_lines":[20772,20892],"old_line":"float real255 = 1065353216;","new_line":"float real255 = 1.0f;","native_imm":1065353216,"shape":"declaration_two_rows_same_value"},
+  {"fixture":"survivors-roguelike-kit","mi":43933,"va":"0x181b0d870","changed_lines":[11],"old_line":"float real11 = 1065353216;","new_line":"float real11 = 1.0f;","native_imm":1065353216,"shape":"declaration_single_row"}
+ ],
+ "D_decline": [
+  {"fixture":"survivors-roguelike-kit","mi":91549,"va":"0x181dfaea0","expect_line":"float real14 = 2;","expect_imm":2,"reason":"not_short_finite_float_bits"}
+ ],
+ "D_control_zero_declaration": [
+  {"fixture":"unitask","mi":11777,"va":"0x1811a6da0","line":"float real1 = 0;"},
+  {"fixture":"unitask","mi":13339,"va":"0x1811cda10","line":"float real1 = 0;"},
+  {"fixture":"survivors-roguelike-kit","mi":14921,"va":"0x182070510","line":"float real1 = 0;"},
+  {"fixture":"survivors-roguelike-kit","mi":18073,"va":"0x181eff4c0","line":"float real1 = 0;"}
+ ],
+ "control_zero_declaration": [
+  {"fixture":"unitask","mi":11777,"va":"0x1811a6da0"},
+  {"fixture":"unitask","mi":13339,"va":"0x1811cda10"},
+  {"fixture":"survivors-roguelike-kit","mi":14921,"va":"0x182070510"},
+  {"fixture":"survivors-roguelike-kit","mi":18073,"va":"0x181eff4c0"}
+ ],
+ "control_r46A_assignment_not_declaration": [
+  {"fixture":"unitask","mi":15127,"va":"0x181237260"},
+  {"fixture":"survivors-roguelike-kit","mi":46991,"va":"0x181be6c60"},
+  {"fixture":"survivors-roguelike-kit","mi":70193,"va":"0x1803cfaa0"}
+ ],
+ "control_r46B_bool_home": [
+  {"fixture":"unitask","mi":184,"va":"0x180d2fa30"},
+  {"fixture":"survivors-roguelike-kit","mi":225,"va":"0x1810b0a50"},
+  {"fixture":"unitask","mi":2821,"va":"0x180e6dab0"},
+  {"fixture":"survivors-roguelike-kit","mi":27939,"va":"0x181a74220"}
+ ],
+ "candidate_G_sample": [
+  {"fixture":"unitask","mi":26580,"va":"0x180feb2f0","line":24854,"text":"object obj844 = 1065353216;","home":"object"},
+  {"fixture":"unitask","mi":26580,"va":"0x180feb2f0","line":24884,"text":"int num114 = 1065353216;","home":"int"},
+  {"fixture":"survivors-roguelike-kit","mi":42503,"va":"0x181b270d0","line":1,"text":"int num2 = 1065353216;","home":"int"},
+  {"fixture":"survivors-roguelike-kit","mi":69111,"va":"0x181c86580","line":32611,"text":"object obj329 = 1065353216;","home":"object"},
+  {"fixture":"survivors-roguelike-kit","mi":80911,"va":"0x181e73830","line":94132,"text":"object obj1197 = 1065353216;","home":"object"},
+  {"fixture":"survivors-roguelike-kit","mi":80911,"va":"0x181e73830","line":94144,"text":"object obj331 = 1065353216;","home":"object"}
+ ]
+}
