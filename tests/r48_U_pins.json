@@ -2,29 +2,121 @@
  "source": "validation_reports/r48_scout/pins.json (12-pin representative subset) + candidate_ushort_narrow/census_native.json",
  "base_head": "8793f4e32796abf97f5007d126e7cd6cddc2b847",
  "scout_head": "df4c875451958ed296bc027c055fedb8914f6b3a",
- "counts": {"U_fire": 2, "U_decline": 1, "non_U_control": 9, "total": 12},
+ "counts": {
+  "U_fire": 2,
+  "U_decline": 1,
+  "non_U_control": 9,
+  "total": 12
+ },
  "U_fire": [
-  {"fixture":"survivors-roguelike-kit","mi":25411,"va":"0x1819ac1a0","changed_lines":[6,12,14],
-   "old_lines":["num1 = 4294967295;","num3 = 4294967295;","ushort num4 = 4294967295;"],
-   "new_lines":["num1 = unchecked((ushort)4294967295u);","num3 = unchecked((ushort)4294967295u);","ushort num4 = unchecked((ushort)4294967295u);"],
-   "native_imm":4294967295,"shape":"ushort_declaration_and_assignments"},
-  {"fixture":"survivors-roguelike-kit","mi":2514,"va":"0x18128cbb0","changed_lines":[8],
-   "old_lines":["num2 = 4294967295;"],
-   "new_lines":["num2 = unchecked((byte)4294967295u);"],
-   "native_imm":4294967295,"shape":"byte_assignment"}
+  {
+   "fixture": "survivors-roguelike-kit",
+   "mi": 25411,
+   "va": "0x1819ac1a0",
+   "changed_lines": [
+    6,
+    12,
+    14
+   ],
+   "old_lines": [
+    "num1 = 4294967295;",
+    "num3 = 4294967295;",
+    "ushort num4 = 4294967295;"
+   ],
+   "new_lines": [
+    "num1 = unchecked((ushort)4294967295u);",
+    "num3 = unchecked((ushort)4294967295u);",
+    "ushort num4 = unchecked((ushort)4294967295u);"
+   ],
+   "native_imm": 4294967295,
+   "shape": "ushort_declaration_and_assignments"
+  },
+  {
+   "fixture": "survivors-roguelike-kit",
+   "mi": 2514,
+   "va": "0x18128cbb0",
+   "changed_lines": [
+    8
+   ],
+   "old_lines": [
+    "num2 = 4294967295;"
+   ],
+   "new_lines": [
+    "num2 = unchecked((byte)4294967295u);"
+   ],
+   "native_imm": 4294967295,
+   "shape": "byte_assignment"
+  }
  ],
  "U_decline": [
-  {"fixture":"survivors-roguelike-kit","mi":4163,"va":"0x1812d1fe0","expect_line":"num5 = 4294967295;","native_imm":4294967295,"reason":"native_imul32_fnv_widening"}
+  {
+   "fixture": "survivors-roguelike-kit",
+   "mi": 4163,
+   "va": "0x1812d1fe0",
+   "expect_line": "num5 = 4294967295;",
+   "native_imm": 4294967295,
+   "reason": "native_imul32_fnv_widening"
+  }
  ],
  "non_U_control": [
-  {"fixture":"survivors-roguelike-kit","mi":89665,"va":"0x1818bc1f0","why":"r48-B2 bool declaration fire (not a narrow home)"},
-  {"fixture":"unitask","mi":29814,"va":"0x180f35ad0","why":"r48-B2 native-gated decline"},
-  {"fixture":"survivors-roguelike-kit","mi":40465,"va":"0x181881430","why":"r48-B2 twin native-gated decline"},
-  {"fixture":"unitask","mi":4061,"va":"0x180ebf970","why":"r43-A/r44 ref-home nonzero literal control"},
-  {"fixture":"unitask","mi":11471,"va":"0x1811875e0","why":"r43-A string-home nonzero control"},
-  {"fixture":"survivors-roguelike-kit","mi":42494,"va":"0x181b37e90","why":"r41 int uint-range declaration (native-gated)"},
-  {"fixture":"survivors-roguelike-kit","mi":76867,"va":"0x18190aa50","why":"r40 char overflow (FNV-gated)"},
-  {"fixture":"unitask","mi":16569,"va":"0x181157b20","why":"r42-E enum / qualified-home control"},
-  {"fixture":"survivors-roguelike-kit","mi":91549,"va":"0x181dfaea0","why":"r47-D float declaration control"}
+  {
+   "fixture": "survivors-roguelike-kit",
+   "mi": 89665,
+   "va": "0x1818bc1f0",
+   "why": "r48-B2 bool declaration fire (not a narrow home)",
+   "b2_expect_changed_lines": [
+    32
+   ],
+   "b2_old_line": "bool flag3 = 6;",
+   "b2_new_line": "int flag3 = 6;"
+  },
+  {
+   "fixture": "unitask",
+   "mi": 29814,
+   "va": "0x180f35ad0",
+   "why": "r48-B2 native-gated decline"
+  },
+  {
+   "fixture": "survivors-roguelike-kit",
+   "mi": 40465,
+   "va": "0x181881430",
+   "why": "r48-B2 twin native-gated decline"
+  },
+  {
+   "fixture": "unitask",
+   "mi": 4061,
+   "va": "0x180ebf970",
+   "why": "r43-A/r44 ref-home nonzero literal control"
+  },
+  {
+   "fixture": "unitask",
+   "mi": 11471,
+   "va": "0x1811875e0",
+   "why": "r43-A string-home nonzero control"
+  },
+  {
+   "fixture": "survivors-roguelike-kit",
+   "mi": 42494,
+   "va": "0x181b37e90",
+   "why": "r41 int uint-range declaration (native-gated)"
+  },
+  {
+   "fixture": "survivors-roguelike-kit",
+   "mi": 76867,
+   "va": "0x18190aa50",
+   "why": "r40 char overflow (FNV-gated)"
+  },
+  {
+   "fixture": "unitask",
+   "mi": 16569,
+   "va": "0x181157b20",
+   "why": "r42-E enum / qualified-home control"
+  },
+  {
+   "fixture": "survivors-roguelike-kit",
+   "mi": 91549,
+   "va": "0x181dfaea0",
+   "why": "r47-D float declaration control"
+  }
  ]
 }

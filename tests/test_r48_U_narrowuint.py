@@ -357,6 +357,15 @@ def test_r48_U_non_U_control_byte_identical(p):
     fid, mi, va = p['fixture'], p['mi'], p['va']
     old, _ = _relift(BASE, fid, mi, va)
     new, _ = _relift(CAND, fid, mi, va)
+    # mi89665 is a non-U body but is r48-B2's single declaration-form bool
+    # fire; its accepted bool->int token change is the only permitted diff.
+    if 'b2_expect_changed_lines' in p:
+        diffs = [i for i in range(len(old)) if old[i] != new[i]]
+        assert diffs == p['b2_expect_changed_lines'], (mi, diffs)
+        for i in diffs:
+            assert old[i].strip() == p['b2_old_line'], (mi, i, old[i])
+            assert new[i].strip() == p['b2_new_line'], (mi, i, new[i])
+        return
     assert new == old
 
 

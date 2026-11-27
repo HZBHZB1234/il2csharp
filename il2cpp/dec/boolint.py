@@ -20,8 +20,17 @@ same ``homes_of``/``uses_of`` gates and the same decl/tf line selection -- so
 the product's fire set and changed lines are the scout's 29 homes / 23
 MethodDefs, not a broader heuristic.
 
+r48-B2 adds exactly ONE declaration-form complement on this same choke: a
+``bool NAME = V;`` line carries the declaration's trailing ``;`` in the
+``_DECL`` RHS capture, so r46-B's whole-statement ``_INT`` rejects it.  The new
+DECL branch strips exactly that one ``;`` before the unchanged out-of-domain
+decimal / native-immediate facts, adds the single-declaration and
+all-int-compatible-uses gates from ``validation_reports/r48_scout/candidate_bool_decl/rule.py``,
+and re-spells ONLY that declaration's ``bool`` token to ``int``.  The shipped
+assignment-form rule (including its ``uses_of`` gate) is untouched.
+
 Decision inputs are ONLY this method's own rendered tokens and its own decoded
-extent.  The exact key set is below; VA, MI, owner/method/field name, source
+extent.  The exact key sets are below; VA, MI, owner/method/field name, source
 text, sample constant, majority, candidate order, unrelated raw bytes and any
 other method's body are never read.  A decline returns the ORIGINAL list.
 """
@@ -32,6 +41,14 @@ from collections import defaultdict
 ALLOWED_KEYS = frozenset((
     "bool_home", "out_of_domain_decimal", "no_boolean_context_use",
     "fresh", "native_imm_matches",
+))
+
+# r48-B2 declaration-form key set, from the scout's candidate_bool_decl/rule.py.
+# The shipped five-key `ALLOWED_KEYS` / `decide` above stay byte-identical and
+# own ONLY the assignment form; this six-key set owns ONLY the new DECL branch.
+_DECL_ALLOWED_KEYS = frozenset((
+    "bool_home", "out_of_domain_decimal", "int_compatible_uses",
+    "single_declaration", "fresh", "native_imm_matches",
 ))
 FORBIDDEN = frozenset((
     "source_text", "va", "mi", "method_name", "owner_name", "field_name",
@@ -52,6 +69,12 @@ _ASSIGN = re.compile(r"^\s*(" + _NAME + r")\s*=\s*([^;]+?)\s*;\s*(?://.*)?$")
 # Plain decimal only: 0x3E and 3E/2U/3f suffixes are decline shapes.
 _INT = re.compile(r"^(\d+)$")
 _FALSE_TRUE = re.compile(r"=\s*(true|false)\s*;")
+# r48-B2: the exact declaration shape `bool NAME = V;` (the scout's strict
+# BOOL_DECL_LIT).  The RHS capture INCLUDES the single statement terminator;
+# the new branch strips exactly that one ';' before the unchanged `_INT` gate.
+# A modifier-prefixed line, a second statement, a comment, a hex or a suffixed
+# literal cannot match, so the shipped assignment form is not widened.
+_BOOL_DECL_RHS = re.compile(r"^\s*bool\s+(" + _NAME + r")\s*=\s*(\d+\s*;\s*)$")
 
 # iced-x86 immediate operand kinds, exactly the scout's facts_common set.
 _IMM_KINDS = frozenset(
@@ -100,6 +123,103 @@ def uses_of(body, name):
         if pat.search(s) and re.search(re.escape(name) + r"\s*(?:&&|\|\||\?)", s):
             uses.append((li, "shortcircuit_or_ternary"))
     return uses
+
+
+# ---------------------------------------------------------------------------
+# r48-B2: declaration-form complement (candidate_bool_decl/rule.py mirror).
+# These helpers own ONLY `bool NAME = V;` lines; the five-key `decide`,
+# `uses_of` and `classify` above keep their shipped assignment-form behaviour.
+# ---------------------------------------------------------------------------
+
+def decide_declaration(facts):
+    """The r48-B2 six-key AND; exact-key-checked like the shipped `decide`."""
+    if set(facts) != _DECL_ALLOWED_KEYS:
+        raise ValueError("r48-B2 facts have forbidden/missing keys: %r" %
+                         (set(facts) ^ _DECL_ALLOWED_KEYS,))
+    return all(bool(facts[k]) for k in _DECL_ALLOWED_KEYS)
+
+
+def _single_declaration(body, name):
+    """True when `name` is declared exactly once in this body (scout gate)."""
+    n = 0
+    for raw in body:
+        m = _DECL.match(str(raw).strip())
+        if m and m.group(1) not in _CTRL and m.group(2) == name:
+            n += 1
+    return n == 1
+
+
+def _int_compatible_uses(body, name, bool_homes):
+    """True when retyping `name` -> int introduces no boolean-context CS0029.
+
+    Mirror of candidate_bool_decl/rule.py:int_compatible_uses.  A boolean head,
+    `!NAME`, a `NAME &&`/`||`/`?` short-circuit or ternary, an assignment of
+    true/false to NAME, or a bool copy (`bool Y = NAME;` / `Y = NAME;` with Y a
+    bool home) declines; an int-context use such as `int X = NAME;` is fine.
+    """
+    pat = re.compile(r"(?<![\w.])" + re.escape(name) + r"(?![\w])")
+    head = re.compile(r"^\s*(?:if|while|else\s+if|do)\s*\(")
+    for li, raw in enumerate(body):
+        s = str(raw).strip()
+        if not pat.search(s):
+            continue
+        if head.match(s) and ")" in s:
+            cond = s[s.index("(") + 1:s.rindex(")")]
+            if pat.search(cond):
+                return False, (li, "boolean_head")
+        if re.search(r"(?<![!\w])!\s*" + re.escape(name) + r"(?![\w(])", s):
+            return False, (li, "bang")
+        if re.search(re.escape(name) + r"\s*(?:&&|\|\||\?)", s):
+            return False, (li, "shortcircuit_or_ternary")
+        if re.search(re.escape(name) + r"\s*=\s*(?:true|false)\s*;", s):
+            return False, (li, "bool_literal_assign")
+        bm = re.match(r"^(?:bool\s+)?(" + _NAME + r")\s*=\s*" + re.escape(name) +
+                      r"\s*;\s*$", s)
+        if bm and bm.group(1) in bool_homes:
+            return False, (li, "bool_copy")
+    return True, None
+
+
+def classify_declaration(body):
+    """r48-B2 (fires, declines) from ONE body's own tokens only.
+
+    The native-immediate proof is applied later by `rewrite_bool_int_homes`;
+    this function never reads a VA, MI, name, sample value or another body.
+    """
+    homes = homes_of(body)
+    bool_homes = {n for n, t in homes.items() if t == "bool"}
+    fires, declines = [], []
+    for li, raw in enumerate(body):
+        s = str(raw)
+        m = _BOOL_DECL_RHS.match(s)
+        if m is None or m.group(1) not in bool_homes:
+            continue
+        name = m.group(1)
+        # Strip exactly ONE trailing ';' -- the declaration terminator that
+        # r46-B's `_DECL` capture keeps and its `_INT` gate rejects.
+        rhs = m.group(2).strip()
+        if rhs.endswith(";"):
+            rhs = rhs[:-1].strip()
+        im = _INT.match(rhs)
+        if im is None:
+            continue
+        v = int(im.group(1))
+        if v in (0, 1):
+            declines.append(dict(line=li, reason="zero_or_one_is_legal_bool",
+                                 text=s.strip()))
+            continue
+        if not _single_declaration(body, name):
+            declines.append(dict(line=li, reason="multiple_declarations",
+                                 text=s.strip(), name=name, v=v))
+            continue
+        ok, why = _int_compatible_uses(body, name, bool_homes)
+        if not ok:
+            declines.append(dict(line=li,
+                                 reason=why[1] if isinstance(why, tuple) else why,
+                                 text=s.strip(), name=name, v=v))
+            continue
+        fires.append(dict(line=li, name=name, v=v, text=s.strip()))
+    return fires, declines
 
 
 def classify(body):
@@ -176,10 +296,9 @@ def rewrite_bool_int_homes(decompiler, m, body):
     if not any('bool' in str(ln) for ln in out):
         return body
     fires, _declines = classify(out)
-    if not fires:
-        return body
     imms = native_imms32(extent[1])
     changed = 0
+    # (1) The shipped r46-B assignment-form rule, byte-for-byte unchanged.
     for f in fires:
         # Native proof: every out-of-domain value is an immediate from THIS
         # MethodDef's own decoded extent, never a sample or majority value.
@@ -207,4 +326,27 @@ def rewrite_bool_int_homes(decompiler, m, body):
             if new != line:
                 out[li] = new
                 changed += 1
+    # (2) r48-B2 declaration-form complement -- a disjoint DECL branch that
+    # re-spells ONLY the `bool` token of a proved `bool NAME = V;` line.
+    dfires, _ddeclines = classify_declaration(out)
+    for f in dfires:
+        facts = dict(
+            bool_home=True,                 # home proved `bool` by homes_of
+            out_of_domain_decimal=True,     # _INT matched, v not in (0, 1)
+            int_compatible_uses=True,       # _int_compatible_uses found none
+            single_declaration=True,        # exactly one declaration in body
+            fresh=True,
+            native_imm_matches=(f['v'] & 0xFFFFFFFF) in imms,
+        )
+        if not decide_declaration(facts):
+            continue
+        li = f['line']
+        old = str(out[li])
+        mm = re.match(r'^(\s*)bool\b', old)
+        if mm is None:
+            continue
+        new = mm.group(1) + 'int' + old[mm.end():]
+        if new != old:
+            out[li] = new
+            changed += 1
     return out if changed else body
