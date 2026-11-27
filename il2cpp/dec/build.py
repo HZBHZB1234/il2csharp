@@ -524,6 +524,22 @@ class _BuildMixin:
         from il2cpp.dec.wideshift import rewrite_narrow_wide_shifts
         return rewrite_narrow_wide_shifts(self, m, lines)
 
+    def _r51_C5_varshift_body_pass(self, m: MethodDef, lines: List[str]) -> List[str]:
+        """r51-C5 body-text choke: the last, fully rendered body lines.
+
+        The new mechanism lives in il2cpp/dec/varshift.py; this method only
+        hands it the MethodDef and the exact extent decoded for that method
+        plus the final lines.  It splices an explicit `(ulong)` cast on the
+        operand of a rendered `IDENT << (expr & 63)` when THIS extent proves a
+        64-bit `shl r64, cl` with the x86-64 six-bit count mask.  It never casts
+        the whole expression (CS0020 wrong-value), changes the count, or widens
+        a right shift; decline is byte-for-byte.  It runs outermost, wrapping
+        r50-B2/r49-A1/r49-D1/r48-U/r46-B/.../r30 so an earlier round's pins stay
+        unchanged.
+        """
+        from il2cpp.dec.varshift import rewrite_variable_count_shifts
+        return rewrite_variable_count_shifts(self, m, lines)
+
     def lift_method(self, m: MethodDef, td: TypeDef) -> List[str]:
         # Recovery is transactional: normal state/output always belongs to
         # this decompiler; a proved attempt runs in a disjoint arena.
@@ -543,11 +559,12 @@ class _BuildMixin:
                                                 m, self._r40_char_body_pass(
                                                     m, self._r30_zero_rax_body_pass(
                                                         m, baseline)))))))))))
-            return self._r50_B2_wideshift_body_pass(
-                m, self._r49_A1_intwide_body_pass(
-                    m, self._r49_D1_zerofloat_body_pass(
-                        m, self._r48_U_narrowuint_body_pass(
-                            m, self._r46_B_bool_int_body_pass(m, chain)))))
+            return self._r51_C5_varshift_body_pass(
+                m, self._r50_B2_wideshift_body_pass(
+                    m, self._r49_A1_intwide_body_pass(
+                        m, self._r49_D1_zerofloat_body_pass(
+                            m, self._r48_U_narrowuint_body_pass(
+                                m, self._r46_B_bool_int_body_pass(m, chain))))))
         self._entry_int32_status = 'not-candidate'
         insns = getattr(self, '_flat_insns', ())
         # Keep the overwhelmingly common path free of recovery imports/cache
@@ -569,11 +586,12 @@ class _BuildMixin:
                                                 m, self._r40_char_body_pass(
                                                     m, self._r30_zero_rax_body_pass(
                                                         m, baseline)))))))))))
-            return self._r50_B2_wideshift_body_pass(
-                m, self._r49_A1_intwide_body_pass(
-                    m, self._r49_D1_zerofloat_body_pass(
-                        m, self._r48_U_narrowuint_body_pass(
-                            m, self._r46_B_bool_int_body_pass(m, chain)))))
+            return self._r51_C5_varshift_body_pass(
+                m, self._r50_B2_wideshift_body_pass(
+                    m, self._r49_A1_intwide_body_pass(
+                        m, self._r49_D1_zerofloat_body_pass(
+                            m, self._r48_U_narrowuint_body_pass(
+                                m, self._r46_B_bool_int_body_pass(m, chain))))))
         from il2cpp.dec.entrycapture import recover_entry_int32
         chain = self._r46_A_floatbits_body_pass(
             m, self._r45_B_objboolcall_body_pass(
@@ -588,11 +606,12 @@ class _BuildMixin:
                                                 m, self._r30_zero_rax_body_pass(
                                                     m, recover_entry_int32(
                                                         self, m, td, baseline))))))))))))
-        return self._r50_B2_wideshift_body_pass(
-            m, self._r49_A1_intwide_body_pass(
-                m, self._r49_D1_zerofloat_body_pass(
-                    m, self._r48_U_narrowuint_body_pass(
-                        m, self._r46_B_bool_int_body_pass(m, chain)))))
+        return self._r51_C5_varshift_body_pass(
+            m, self._r50_B2_wideshift_body_pass(
+                m, self._r49_A1_intwide_body_pass(
+                    m, self._r49_D1_zerofloat_body_pass(
+                        m, self._r48_U_narrowuint_body_pass(
+                            m, self._r46_B_bool_int_body_pass(m, chain))))))
 
     def _lift_method(self, m: MethodDef, td: TypeDef) -> List[str]:
         # the proven EH helper set is evidence about the binary, not about

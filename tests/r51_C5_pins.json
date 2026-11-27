@@ -1,0 +1,285 @@
+{
+ "head": "af09a017c695ef7850a517deb60c4371d2311821",
+ "source": "validation_reports/r51_scout/pins.json (24-pin subset)",
+ "counts": {
+  "C5_fire": 3,
+  "C5_decline": 1,
+  "other_controls": 13,
+  "ROSLYN": 7,
+  "total": 24
+ },
+ "ab_pins": [
+  {
+   "rule": "B2",
+   "role": "control",
+   "fixture": "unitask",
+   "mi": 1770,
+   "va": "0x180e53a20",
+   "line": 125,
+   "expect": "byte_identical",
+   "note": "shipped repair `(((ulong)num13) << 32)`; no further change",
+   "changed_lines": []
+  },
+  {
+   "rule": "C1",
+   "role": "decline",
+   "fixture": "survivors-roguelike-kit",
+   "mi": 91746,
+   "va": "0x1815c2f20",
+   "line": 42,
+   "expect": "byte_identical",
+   "note": "only register-count method with own wide imm; count overwritten before shl; rendered count computed",
+   "changed_lines": []
+  },
+  {
+   "rule": "C2",
+   "role": "decline",
+   "fixture": "unitask",
+   "mi": 3650,
+   "va": "0x180ea3a00",
+   "line": 43,
+   "expect": "byte_identical",
+   "note": "object home unicode; no integral home",
+   "changed_lines": []
+  },
+  {
+   "rule": "C2",
+   "role": "decline",
+   "fixture": "unitask",
+   "mi": 3659,
+   "va": "0x180ea5d60",
+   "line": 211,
+   "expect": "byte_identical",
+   "note": "bool home decline",
+   "changed_lines": []
+  },
+  {
+   "rule": "C2",
+   "role": "decline",
+   "fixture": "unitask",
+   "mi": 3643,
+   "va": "0x180ea2f70",
+   "line": 5,
+   "expect": "byte_identical",
+   "note": "ulong home legal wide shift decline",
+   "changed_lines": []
+  },
+  {
+   "rule": "C3",
+   "role": "fire",
+   "fixture": "unitask",
+   "mi": 3557,
+   "va": "0x180ea68c0",
+   "line": 2,
+   "expect": "cast_repair",
+   "note": "mov r8d,[rbx+4]; shl r8,20h; member value.hi",
+   "changed_lines": []
+  },
+  {
+   "rule": "C3",
+   "role": "fire",
+   "fixture": "unitask",
+   "mi": 3572,
+   "va": "0x180ea6ac0",
+   "line": 13,
+   "expect": "cast_repair",
+   "note": "mov ecx,[rbx+4]; shl rcx,20h; member this.hi",
+   "changed_lines": []
+  },
+  {
+   "rule": "C3",
+   "role": "fire",
+   "fixture": "unitask",
+   "mi": 3646,
+   "va": "0x180ea3030",
+   "line": 20,
+   "expect": "cast_repair",
+   "note": "member bufNum.High64",
+   "changed_lines": []
+  },
+  {
+   "rule": "C3",
+   "role": "fire",
+   "fixture": "survivors-roguelike-kit",
+   "mi": 4263,
+   "va": "0x1812dc8b0",
+   "line": null,
+   "expect": "cast_repair",
+   "note": "second-fixture member fire",
+   "changed_lines": []
+  },
+  {
+   "rule": "C3",
+   "role": "decline",
+   "fixture": "unitask",
+   "mi": 3642,
+   "va": "0x180ea4320",
+   "line": 2,
+   "expect": "byte_identical",
+   "note": "parenthesized operand declines",
+   "changed_lines": []
+  },
+  {
+   "rule": "C3",
+   "role": "decline",
+   "fixture": "unitask",
+   "mi": 3656,
+   "va": "0x180ea2620",
+   "line": 252,
+   "expect": "byte_identical",
+   "note": "parenthesized composite declines",
+   "changed_lines": []
+  },
+  {
+   "rule": "C4",
+   "role": "control",
+   "fixture": "-",
+   "mi": 0,
+   "va": "-",
+   "line": null,
+   "expect": "byte_identical",
+   "note": "0 narrow-home declines remain after shipped B2"
+  },
+  {
+   "rule": "C5",
+   "role": "fire",
+   "fixture": "survivors-roguelike-kit",
+   "mi": 64474,
+   "va": "0x18194cf40",
+   "line": 1,
+   "expect": "cast_repair",
+   "note": "shl r10,cl / shl rax,cl; count masked to 63",
+   "changed_lines": [
+    2
+   ],
+   "old_lines": [
+    "ulong num2 = (-value & num1) << (pos & 63) | ~(num1 << (pos & 63)) & this.Value;"
+   ],
+   "new_lines": [
+    "ulong num2 = (-value & num1) << (pos & 63) | ~(((ulong)num1) << (pos & 63)) & this.Value;"
+   ]
+  },
+  {
+   "rule": "C5",
+   "role": "fire",
+   "fixture": "survivors-roguelike-kit",
+   "mi": 91688,
+   "va": "0x1815bad10",
+   "line": 31,
+   "expect": "cast_repair",
+   "note": "shl rbp,cl; uint/int narrow home",
+   "changed_lines": [
+    32
+   ],
+   "old_lines": [
+    "real1 = System.Numerics.NumericsHelpers.GetDoubleFromParts(value._sign, (num1 - 0x2 << 5) - num4, num2 >> (4294967264 - num4 & 63) | obj10 << (num4 - 0x20 & 63) | num3 << (num4 & 63));"
+   ],
+   "new_lines": [
+    "real1 = System.Numerics.NumericsHelpers.GetDoubleFromParts(value._sign, (num1 - 0x2 << 5) - num4, num2 >> (4294967264 - num4 & 63) | obj10 << (num4 - 0x20 & 63) | ((ulong)num3) << (num4 & 63));"
+   ]
+  },
+  {
+   "rule": "C5",
+   "role": "fire",
+   "fixture": "survivors-roguelike-kit",
+   "mi": 91689,
+   "va": "0x1815baf00",
+   "line": 36,
+   "expect": "cast_repair",
+   "note": "variable-count wide shift",
+   "changed_lines": [
+    37
+   ],
+   "old_lines": [
+    "return System.Numerics.NumericsHelpers.GetDoubleFromParts(value._sign, (value._bits.Length - 0x2 << 5) - num6, num3 >> (4294967264 - num6 & 63) | value._bits[num1] << (num6 - 0x20 & 63) | num2 << (num6 & 63)); /* tail */"
+   ],
+   "new_lines": [
+    "return System.Numerics.NumericsHelpers.GetDoubleFromParts(value._sign, (value._bits.Length - 0x2 << 5) - num6, num3 >> (4294967264 - num6 & 63) | value._bits[num1] << (num6 - 0x20 & 63) | ((ulong)num2) << (num6 & 63)); /* tail */"
+   ]
+  },
+  {
+   "rule": "C5",
+   "role": "decline",
+   "fixture": "-",
+   "mi": 0,
+   "va": "-",
+   "line": null,
+   "expect": "byte_identical",
+   "note": "32 non-narrow + 2 no-native-reg mask63 rows decline"
+  },
+  {
+   "rule": "C6",
+   "role": "disproof",
+   "fixture": "unitask",
+   "mi": 1787,
+   "va": "0x180e53d90",
+   "line": 120,
+   "expect": "no_fire",
+   "note": "int num46 = num39 >> 32; wrong value but splice is uncompilable",
+   "changed_lines": []
+  },
+  {
+   "rule": "ROSLYN",
+   "role": "compile",
+   "fixture": "-",
+   "mi": "b2_old",
+   "va": "-",
+   "line": null,
+   "expect": "CS0019"
+  },
+  {
+   "rule": "ROSLYN",
+   "role": "compile",
+   "fixture": "-",
+   "mi": "b2_wrong",
+   "va": "-",
+   "line": null,
+   "expect": "CS0020"
+  },
+  {
+   "rule": "ROSLYN",
+   "role": "compile",
+   "fixture": "-",
+   "mi": "b2_correct",
+   "va": "-",
+   "line": null,
+   "expect": "clean"
+  },
+  {
+   "rule": "ROSLYN",
+   "role": "compile",
+   "fixture": "-",
+   "mi": "c3_ulong_sink_old",
+   "va": "-",
+   "line": null,
+   "expect": "CS0019"
+  },
+  {
+   "rule": "ROSLYN",
+   "role": "compile",
+   "fixture": "-",
+   "mi": "c3_ulong_sink_cast",
+   "va": "-",
+   "line": null,
+   "expect": "clean"
+  },
+  {
+   "rule": "ROSLYN",
+   "role": "compile",
+   "fixture": "-",
+   "mi": "c5_old",
+   "va": "-",
+   "line": null,
+   "expect": "CS0020"
+  },
+  {
+   "rule": "ROSLYN",
+   "role": "compile",
+   "fixture": "-",
+   "mi": "c5_correct",
+   "va": "-",
+   "line": null,
+   "expect": "clean"
+  }
+ ]
+}
