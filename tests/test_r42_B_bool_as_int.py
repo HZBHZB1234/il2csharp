@@ -28,6 +28,7 @@ import pytest
 
 from il2cpp.dec.build import _BuildMixin
 from il2cpp.dec import boolasint as BA
+from il2cpp.dec import boolint as BI
 
 
 @pytest.fixture(autouse=True)
@@ -393,6 +394,9 @@ def test_r42_B_revert_detector_neutralised_path_restores_old_spelling(monkeypatc
     neutral = lambda dec, m, body: body
     monkeypatch.setattr(BA, 'rewrite_bool_as_int', neutral)
     monkeypatch.setattr(_product()[2], 'rewrite_bool_as_int', neutral)
+    # r46-B/r48-B2 later retype out-of-domain bool homes to int; neutralise
+    # them too so this detector still isolates r42-B alone.
+    monkeypatch.setattr(BI, 'rewrite_bool_int_homes', neutral)
     body = _relift('unitask', 29814)
     assert _has(body, 'bool flag1 = 3;')
     assert not _has(body, 'int flag1 = 3;')

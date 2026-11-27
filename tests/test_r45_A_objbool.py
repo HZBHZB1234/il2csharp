@@ -236,22 +236,22 @@ def test_r45_A_disjoint_from_r33_r44_shapes():
 
 
 def test_r45_A_r19_r44_product_sources_byte_identical():
-    """Only build.py's seam and the new objbool.py may differ from clean HEAD."""
+    """No PRE-EXISTING product source may differ from the frozen r45 base.
+
+    build.py accumulates every later batch's choke, and each later batch adds
+    new modules; neither is an edit to an r19-r44 rule. Compare only files
+    that already existed at the frozen base, so this test never needs a new
+    whitelist entry for an additive module.
+    """
     changed = []
     for p in (ROOT / 'il2cpp').rglob('*.py'):
         rel = p.relative_to(ROOT)
-        # build.py accumulates every batch sibling seam; objboolcall.py is
-        # the r45-B sibling merged alongside r45-A in the same batch. The
-        # r46 modules are new files (not edits to any r19-r45 rule), so they
-        # belong on this post-HEAD whitelist too; this test only asserts that
-        # no PRE-EXISTING product source changed.
-        if str(rel) in ('il2cpp\\dec\\build.py', 'il2cpp\\dec\\objbool.py',
-                        'il2cpp\\dec\\objboolcall.py',
-                        'il2cpp\\dec\\floatbits.py',
-                        'il2cpp\\dec\\boolint.py'):
+        if str(rel) == 'il2cpp\\dec\\build.py':
             continue
         other = BASE / rel
-        if not other.exists() or p.read_bytes() != other.read_bytes():
+        if not other.exists():
+            continue                      # module added after the r45 base
+        if p.read_bytes() != other.read_bytes():
             changed.append(str(rel))
     assert changed == []
     assert (ROOT / 'il2cpp/dec/build.py').read_bytes() != \

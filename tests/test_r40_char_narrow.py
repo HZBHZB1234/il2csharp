@@ -33,6 +33,7 @@ import pytest
 
 from il2cpp import Decompiler, Lifter
 from il2cpp.dec import charnarrow as CH
+from il2cpp.dec import narrowuint as NU
 from il2cpp.dec.build import _BuildMixin
 
 # Revert detector: none of these exists at the pre-edit HEAD ace87ce.
@@ -319,7 +320,11 @@ def test_real_fixture_mixed_body_controls_stay_unchanged(mi):
 
 
 def test_revert_detector_neutralised_path_restores_old_spelling(monkeypatch):
+    # r48-U also narrows this same uint-range literal in a char home. Neutralise
+    # that later accepted pass too, so this detector still isolates r40 alone.
     monkeypatch.setattr(CH, 'rewrite_char_integer_literals',
+                        lambda dec, m, body: body)
+    monkeypatch.setattr(NU, 'rewrite_narrow_uint_literals',
                         lambda dec, m, body: body)
     body = _relift('unitask', 9629)
     assert _has(body, 'char character1 = 4294967295;')
