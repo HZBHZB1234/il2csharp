@@ -460,6 +460,21 @@ class _BuildMixin:
         from il2cpp.dec.boolint import rewrite_bool_int_homes
         return rewrite_bool_int_homes(self, m, lines)
 
+    def _r48_U_narrowuint_body_pass(self, m: MethodDef, lines: List[str]) -> List[str]:
+        """r48-U body-text choke: the last, fully rendered body lines.
+
+        The new mechanism lives in il2cpp/dec/narrowuint.py; this method only
+        hands it the MethodDef and the exact extent decoded for that method
+        plus the final lines.  It re-SPELLS a proved uint-range plain decimal
+        held by a byte/ushort home as `unchecked((byte|ushort)Vu)`, changing only
+        that literal token.  The FNV `imul` accumulator family and every other
+        shape decline byte-for-byte.  It is disjoint from r40 (char), r41 (int),
+        r42-A (unsigned hex) and every comparison/return/cast/bool/float rule.
+        Outermost; a decline returns the input object byte-for-byte.
+        """
+        from il2cpp.dec.narrowuint import rewrite_narrow_uint_literals
+        return rewrite_narrow_uint_literals(self, m, lines)
+
     def lift_method(self, m: MethodDef, td: TypeDef) -> List[str]:
         # Recovery is transactional: normal state/output always belongs to
         # this decompiler; a proved attempt runs in a disjoint arena.
@@ -479,7 +494,8 @@ class _BuildMixin:
                                                 m, self._r40_char_body_pass(
                                                     m, self._r30_zero_rax_body_pass(
                                                         m, baseline)))))))))))
-            return self._r46_B_bool_int_body_pass(m, chain)
+            return self._r48_U_narrowuint_body_pass(
+                m, self._r46_B_bool_int_body_pass(m, chain))
         self._entry_int32_status = 'not-candidate'
         insns = getattr(self, '_flat_insns', ())
         # Keep the overwhelmingly common path free of recovery imports/cache
@@ -501,7 +517,8 @@ class _BuildMixin:
                                                 m, self._r40_char_body_pass(
                                                     m, self._r30_zero_rax_body_pass(
                                                         m, baseline)))))))))))
-            return self._r46_B_bool_int_body_pass(m, chain)
+            return self._r48_U_narrowuint_body_pass(
+                m, self._r46_B_bool_int_body_pass(m, chain))
         from il2cpp.dec.entrycapture import recover_entry_int32
         chain = self._r46_A_floatbits_body_pass(
             m, self._r45_B_objboolcall_body_pass(
@@ -516,7 +533,8 @@ class _BuildMixin:
                                                 m, self._r30_zero_rax_body_pass(
                                                     m, recover_entry_int32(
                                                         self, m, td, baseline))))))))))))
-        return self._r46_B_bool_int_body_pass(m, chain)
+        return self._r48_U_narrowuint_body_pass(
+            m, self._r46_B_bool_int_body_pass(m, chain))
 
     def _lift_method(self, m: MethodDef, td: TypeDef) -> List[str]:
         # the proven EH helper set is evidence about the binary, not about
