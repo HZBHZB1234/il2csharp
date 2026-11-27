@@ -1,0 +1,273 @@
+{
+ "head": "30ff71b56b84815c3e4e5504078ee9891efb9219",
+ "base_head": "1b128e211d68e2c17634dda9373e20aae0af3953",
+ "impl_head": "1b128e211d68e2c17634dda9373e20aae0af3953",
+ "source": "validation_reports/r50_scout/pins.json (18-pin subset)",
+ "counts": {
+  "B2_fire": 3,
+  "MASK64_decline": 3,
+  "BROAD_B2_disproof": 1,
+  "ROSLYN": 11,
+  "total": 18
+ },
+ "ab_pins": [
+  {
+   "rule": "MASK64",
+   "role": "decline",
+   "fixture": "unitask",
+   "mi": 1089,
+   "va": "0x180d4ca10",
+   "line": 20,
+   "expect": "byte_identical",
+   "note": "A1-post shape; gate=all_uses_64bit_compatible/narrow int sink; 0 fires",
+   "changed_lines": [],
+   "old_lines": [],
+   "new_lines": []
+  },
+  {
+   "rule": "MASK64",
+   "role": "decline",
+   "fixture": "unitask",
+   "mi": 25668,
+   "va": "0x180fa4990",
+   "line": 16788,
+   "expect": "byte_identical",
+   "note": "A1-post shape; gate=all_uses_64bit_compatible/narrow int sink; 0 fires",
+   "changed_lines": [],
+   "old_lines": [],
+   "new_lines": []
+  },
+  {
+   "rule": "MASK64",
+   "role": "decline",
+   "fixture": "survivors-roguelike-kit",
+   "mi": 1449,
+   "va": "0x1811dd010",
+   "line": null,
+   "expect": "byte_identical",
+   "note": "A1-post shape; gate=all_uses_64bit_compatible/narrow int sink; 0 fires",
+   "changed_lines": [],
+   "old_lines": [],
+   "new_lines": []
+  },
+  {
+   "rule": "B2",
+   "role": "fire",
+   "fixture": "unitask",
+   "mi": 1770,
+   "va": "0x180e53a20",
+   "line": 126,
+   "expect": "cast_repair",
+   "note": "native shl r64,N=32; narrow int home; full literal 32",
+   "changed_lines": [
+    125,
+    132,
+    133
+   ],
+   "old_lines": [
+    "int num15 = (num13 << 32) + (num8 * 5 + num8 * 5);",
+    "int num19 = (num13 << 32) + (num8 * 5 + num8 * 5) + (num7 - 48);",
+    "num16 = (((num13 << 32) + (num8 * 5 + num8 * 5) + (num7 - 48) >= num7 - 48) ? num14 : numberBuffer2 * 5 * 2 + ((num8 * 5 + num8 * 5 >> 32) + (num8 >> 32) * 5 * 2 >> 32) + 1);"
+   ],
+   "new_lines": [
+    "int num15 = (((ulong)num13) << 32) + (num8 * 5 + num8 * 5);",
+    "int num19 = (((ulong)num13) << 32) + (num8 * 5 + num8 * 5) + (num7 - 48);",
+    "num16 = (((((ulong)num13) << 32) + (num8 * 5 + num8 * 5) + (num7 - 48) >= num7 - 48) ? num14 : numberBuffer2 * 5 * 2 + ((num8 * 5 + num8 * 5 >> 32) + (num8 >> 32) * 5 * 2 >> 32) + 1);"
+   ]
+  },
+  {
+   "rule": "B2",
+   "role": "fire",
+   "fixture": "unitask",
+   "mi": 1787,
+   "va": "0x180e53d90",
+   "line": 94,
+   "expect": "cast_repair",
+   "note": "native shl r64,N=32; narrow int home; full literal 32",
+   "changed_lines": [
+    93
+   ],
+   "old_lines": [
+    "int num29 = ((num14 & -4294967296 != 0) ? num14 : num14 << 32);"
+   ],
+   "new_lines": [
+    "int num29 = ((num14 & -4294967296 != 0) ? num14 : ((ulong)num14) << 32);"
+   ]
+  },
+  {
+   "rule": "B2",
+   "role": "fire",
+   "fixture": "unitask",
+   "mi": 3557,
+   "va": "0x180ea68c0",
+   "line": 8,
+   "expect": "cast_repair",
+   "note": "native shl r64,N=32; narrow int home; full literal 32",
+   "changed_lines": [
+    7
+   ],
+   "old_lines": [
+    "int num5 = (num1 - num4 << 32) + value.lo;"
+   ],
+   "new_lines": [
+    "int num5 = (num1 - ((ulong)num4) << 32) + value.lo;"
+   ]
+  },
+  {
+   "rule": "BROAD_B2",
+   "role": "disproof",
+   "fixture": "unitask",
+   "mi": 561,
+   "va": "0x180d5f290",
+   "line": 12,
+   "expect": "no_fire",
+   "note": "representative b2 shape from full census",
+   "changed_lines": [],
+   "old_lines": [],
+   "new_lines": []
+  },
+  {
+   "rule": "ROSLYN",
+   "role": "compile",
+   "fixture": "-",
+   "mi": "b2_old",
+   "va": "-",
+   "line": null,
+   "expect": "CS0019",
+   "note": "Roslyn net10.0 compile gate result",
+   "changed_lines": [],
+   "old_lines": [],
+   "new_lines": []
+  },
+  {
+   "rule": "ROSLYN",
+   "role": "compile",
+   "fixture": "-",
+   "mi": "b2_wrong",
+   "va": "-",
+   "line": null,
+   "expect": "CS0020",
+   "note": "Roslyn net10.0 compile gate result",
+   "changed_lines": [],
+   "old_lines": [],
+   "new_lines": []
+  },
+  {
+   "rule": "ROSLYN",
+   "role": "compile",
+   "fixture": "-",
+   "mi": "b2_correct",
+   "va": "-",
+   "line": null,
+   "expect": "clean",
+   "note": "Roslyn net10.0 compile gate result",
+   "changed_lines": [],
+   "old_lines": [],
+   "new_lines": []
+  },
+  {
+   "rule": "ROSLYN",
+   "role": "compile",
+   "fixture": "-",
+   "mi": "mask_old",
+   "va": "-",
+   "line": null,
+   "expect": "clean",
+   "note": "Roslyn net10.0 compile gate result",
+   "changed_lines": [],
+   "old_lines": [],
+   "new_lines": []
+  },
+  {
+   "rule": "ROSLYN",
+   "role": "compile",
+   "fixture": "-",
+   "mi": "mask_retype",
+   "va": "-",
+   "line": null,
+   "expect": "CS0266",
+   "note": "Roslyn net10.0 compile gate result",
+   "changed_lines": [],
+   "old_lines": [],
+   "new_lines": []
+  },
+  {
+   "rule": "ROSLYN",
+   "role": "compile",
+   "fixture": "-",
+   "mi": "mask_cascade",
+   "va": "-",
+   "line": null,
+   "expect": "CS0266",
+   "note": "Roslyn net10.0 compile gate result",
+   "changed_lines": [],
+   "old_lines": [],
+   "new_lines": []
+  },
+  {
+   "rule": "ROSLYN",
+   "role": "compile",
+   "fixture": "-",
+   "mi": "mask_dead",
+   "va": "-",
+   "line": null,
+   "expect": "clean",
+   "note": "Roslyn net10.0 compile gate result",
+   "changed_lines": [],
+   "old_lines": [],
+   "new_lines": []
+  },
+  {
+   "rule": "ROSLYN",
+   "role": "compile",
+   "fixture": "-",
+   "mi": "mask_control",
+   "va": "-",
+   "line": null,
+   "expect": "clean",
+   "note": "Roslyn net10.0 compile gate result",
+   "changed_lines": [],
+   "old_lines": [],
+   "new_lines": []
+  },
+  {
+   "rule": "ROSLYN",
+   "role": "compile",
+   "fixture": "-",
+   "mi": "mask_low32_wrong",
+   "va": "-",
+   "line": null,
+   "expect": "CS0020",
+   "note": "Roslyn net10.0 compile gate result",
+   "changed_lines": [],
+   "old_lines": [],
+   "new_lines": []
+  },
+  {
+   "rule": "ROSLYN",
+   "role": "compile",
+   "fixture": "-",
+   "mi": "mask_low32_wrong2",
+   "va": "-",
+   "line": null,
+   "expect": "CS0020",
+   "note": "Roslyn net10.0 compile gate result",
+   "changed_lines": [],
+   "old_lines": [],
+   "new_lines": []
+  },
+  {
+   "rule": "ROSLYN",
+   "role": "compile",
+   "fixture": "-",
+   "mi": "control",
+   "va": "-",
+   "line": null,
+   "expect": "clean",
+   "note": "Roslyn net10.0 compile gate result",
+   "changed_lines": [],
+   "old_lines": [],
+   "new_lines": []
+  }
+ ]
+}
