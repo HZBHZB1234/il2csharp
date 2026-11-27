@@ -475,6 +475,23 @@ class _BuildMixin:
         from il2cpp.dec.narrowuint import rewrite_narrow_uint_literals
         return rewrite_narrow_uint_literals(self, m, lines)
 
+    def _r49_D1_zerofloat_body_pass(self, m: MethodDef, lines: List[str]) -> List[str]:
+        """r49-D1 body-text choke: the last, fully rendered body lines.
+
+        The new mechanism lives in il2cpp/dec/zerofloat.py; this method only
+        hands it the MethodDef and the exact extent decoded for that method
+        plus the final lines.  It re-SPELLS the RHS token of a whole-statement
+        `NAME = 0f;` / `NAME = 0d;` assignment held by a non-float integral home
+        (fix 97b's declaration-only zero normalization applied to the assignment
+        form) as `NAME = 0;`, value-faithful to the native zero.  Every float,
+        double, object, string, bool and declaration-form line stays
+        byte-identical.  It is disjoint from r30/r40/r41/r42/r43/r45/r46/r48
+        and from fix 97b.  Outermost; a decline returns the input object
+        byte-for-byte.
+        """
+        from il2cpp.dec.zerofloat import rewrite_zero_float_assignments
+        return rewrite_zero_float_assignments(self, m, lines)
+
     def lift_method(self, m: MethodDef, td: TypeDef) -> List[str]:
         # Recovery is transactional: normal state/output always belongs to
         # this decompiler; a proved attempt runs in a disjoint arena.
@@ -494,8 +511,9 @@ class _BuildMixin:
                                                 m, self._r40_char_body_pass(
                                                     m, self._r30_zero_rax_body_pass(
                                                         m, baseline)))))))))))
-            return self._r48_U_narrowuint_body_pass(
-                m, self._r46_B_bool_int_body_pass(m, chain))
+            return self._r49_D1_zerofloat_body_pass(
+                m, self._r48_U_narrowuint_body_pass(
+                    m, self._r46_B_bool_int_body_pass(m, chain)))
         self._entry_int32_status = 'not-candidate'
         insns = getattr(self, '_flat_insns', ())
         # Keep the overwhelmingly common path free of recovery imports/cache
@@ -517,8 +535,9 @@ class _BuildMixin:
                                                 m, self._r40_char_body_pass(
                                                     m, self._r30_zero_rax_body_pass(
                                                         m, baseline)))))))))))
-            return self._r48_U_narrowuint_body_pass(
-                m, self._r46_B_bool_int_body_pass(m, chain))
+            return self._r49_D1_zerofloat_body_pass(
+                m, self._r48_U_narrowuint_body_pass(
+                    m, self._r46_B_bool_int_body_pass(m, chain)))
         from il2cpp.dec.entrycapture import recover_entry_int32
         chain = self._r46_A_floatbits_body_pass(
             m, self._r45_B_objboolcall_body_pass(
@@ -533,8 +552,9 @@ class _BuildMixin:
                                                 m, self._r30_zero_rax_body_pass(
                                                     m, recover_entry_int32(
                                                         self, m, td, baseline))))))))))))
-        return self._r48_U_narrowuint_body_pass(
-            m, self._r46_B_bool_int_body_pass(m, chain))
+        return self._r49_D1_zerofloat_body_pass(
+            m, self._r48_U_narrowuint_body_pass(
+                m, self._r46_B_bool_int_body_pass(m, chain)))
 
     def _lift_method(self, m: MethodDef, td: TypeDef) -> List[str]:
         # the proven EH helper set is evidence about the binary, not about
