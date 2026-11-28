@@ -73,3 +73,14 @@ def test_every_rule_declares_a_sunset_condition():
     for rule in LR.POST_RENDER_RULES:
         assert rule.sunset.strip(), rule.name
         assert rule.purpose.strip(), rule.name
+
+
+def test_rule_ledger_in_sync():
+    """docs/post-render-rules.md is the sunset ledger for this table."""
+    from pathlib import Path
+    doc = (Path(__file__).resolve().parents[1] / 'docs'
+           / 'post-render-rules.md').read_text(encoding='utf-8')
+    for index, rule in enumerate(LR.POST_RENDER_RULES, 1):
+        assert '| %d | %s |' % (index, rule.name) in doc, rule.name
+        assert rule.module.replace('.', '/') + '.py' in doc, rule.name
+        assert rule.sunset in doc, rule.name

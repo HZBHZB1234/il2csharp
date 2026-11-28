@@ -141,9 +141,21 @@ def pytest_configure(config):
         'markers',
         'game(id): optional real-binary test; id selects the fixture '
         '(see docs/fixtures.md)')
+    config.addinivalue_line(
+        'markers',
+        'evidence: needs local-only validation_reports/ evidence '
+        '(see docs/regenerating-reports.md)')
 
 
 def pytest_collection_modifyitems(config, items):
+    # Mark tests that read the untracked evidence tree explicitly.  They are
+    # collected when the tree exists locally, but `-m "not evidence"` gives a
+    # fresh clone an honest portable suite instead of a silent skip list.
+    for item in items:
+        module_path = Path(str(item.fspath))
+        if module_path.parent == ROOT / 'tests' and _reads_reports(module_path):
+            item.add_marker(pytest.mark.evidence)
+
     wanted = set(config.getoption('--game') or [])
     if not wanted:
         return

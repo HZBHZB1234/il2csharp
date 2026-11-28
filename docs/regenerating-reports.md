@@ -28,3 +28,15 @@ modules run as before.
 
 `tests/*_pins.json` files are tracked: they are small, authored fixtures and do
 not depend on the report tree.
+
+Those modules are also marked `pytest.mark.evidence` by `tests/conftest.py`, so
+a clean checkout can run an explicit portable suite:
+
+```
+PYTHONHASHSEED=0 python -m pytest -q -m "not game and not evidence"
+```
+
+The maintainer's full gate (with the local evidence tree present) stays
+`-m "not game"`: the marker is selection metadata, not a skip.  A new test that
+reads `validation_reports/` picks up the marker automatically; do not
+hand-annotate it.
