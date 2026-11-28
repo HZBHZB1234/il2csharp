@@ -24,9 +24,11 @@ import pytest
 
 from il2cpp.dec import narrowuint as NU
 from il2cpp.dec.build import _BuildMixin
+from il2cpp.dec.literal_rules import (
+    POST_RENDER_RULES, rule_named)
 
 # Revert detector: new module + new outermost choke present in all lift paths.
-assert hasattr(_BuildMixin, '_r48_U_narrowuint_body_pass'), \
+assert rule_named('r48-U') is not None, \
     'r48-U product seam missing from il2cpp/dec/build.py'
 for _name in ('ALLOWED_KEYS', 'FORBIDDEN', 'decide', 'homes_of', 'classify',
               'native_imms32', 'spelling', 'rewrite_narrow_uint_literals'):
@@ -163,10 +165,10 @@ class _StubImulIns:
 # 1. seam / decision-key discipline / exact scout mirror (no fixture needed)
 # ---------------------------------------------------------------------------
 
-def test_seam_wired_in_all_three_lift_paths():
-    src = inspect.getsource(_BuildMixin.lift_method)
-    assert src.count('self._r48_U_narrowuint_body_pass(') == 3
-    assert src.count('self._r46_B_bool_int_body_pass(') == 3
+def test_rule_is_registered_in_the_single_chain():
+    names = tuple(r.name for r in POST_RENDER_RULES)
+    assert 'r48-U' in names
+    assert 'r46-B' in names
 
 
 def test_pin_counts_match_scout_12_pin_subset():

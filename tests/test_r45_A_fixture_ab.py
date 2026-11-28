@@ -16,6 +16,7 @@ from pathlib import Path
 import pytest
 
 from il2cpp.dec import objbool as OB
+from il2cpp.dec.literal_rules import POST_RENDER_RULES, rule_named
 
 
 @pytest.fixture(autouse=True)
@@ -98,11 +99,7 @@ def test_r45_A_pin_counts_and_seam():
     assert len(FIRE) == 4 and len(FIRE_KEYS) == 4
     assert len(DECLINE) >= 2 and len(DECLINE_KEYS) == 2
     assert CONTROL and len(CONTROL) == 8
-    import inspect
-    from il2cpp.dec.build import _BuildMixin
-    assert hasattr(_BuildMixin, '_r45_objbool_body_pass')
-    assert inspect.getsource(_BuildMixin.lift_method).count(
-        'self._r45_objbool_body_pass(') == 3
+    assert rule_named('r45-A') is not None
 
 
 @pytest.mark.parametrize('fid,mi,va', FIRE_KEYS)

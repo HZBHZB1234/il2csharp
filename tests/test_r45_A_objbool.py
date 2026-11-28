@@ -15,6 +15,8 @@ from pathlib import Path
 import pytest
 
 from il2cpp.dec.build import _BuildMixin
+from il2cpp.dec.literal_rules import (
+    POST_RENDER_RULES, rule_named)
 from il2cpp.dec import objbool as OB
 
 
@@ -52,7 +54,7 @@ def _load(name, path):
 RULE = _load('r45A_rule', SCOUT / 'rule.py')
 
 # Revert detectors: none of this exists at pre-edit HEAD 8b19e53.
-assert hasattr(_BuildMixin, '_r45_objbool_body_pass'), \
+assert rule_named('r45-A') is not None, \
     'r45-A product seam missing from il2cpp/dec/build.py'
 for _name in ('ALLOWED_KEYS', 'FORBIDDEN', 'decide', 'parse_ternary',
               'bool_condition', 'native_byte_bool', 'body_facts',

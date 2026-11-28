@@ -39,6 +39,8 @@ import pytest
 from il2cpp import Decompiler, Lifter  # noqa: F401
 from il2cpp.dec import refzeroassign as RZ
 from il2cpp.dec.build import _BuildMixin
+from il2cpp.dec.literal_rules import (
+    POST_RENDER_RULES, rule_named)
 
 
 @pytest.fixture(autouse=True)
@@ -55,7 +57,7 @@ def _restore_module_generation():
 
 
 # Revert detector: none of these exists at pre-edit HEAD ee89305.
-assert hasattr(_BuildMixin, '_r43_refzero_body_pass'), \
+assert rule_named('r43-A') is not None, \
     'r43-A product seam missing from il2cpp/dec/build.py'
 for _name in ('ALLOWED_KEYS', 'FORBIDDEN', 'decide', 'ref_homes', 'body_facts',
               'native_facts', 'spelling', 'rewrite_refzero_assignments'):

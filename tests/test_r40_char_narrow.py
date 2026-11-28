@@ -35,9 +35,11 @@ from il2cpp import Decompiler, Lifter
 from il2cpp.dec import charnarrow as CH
 from il2cpp.dec import narrowuint as NU
 from il2cpp.dec.build import _BuildMixin
+from il2cpp.dec.literal_rules import (
+    POST_RENDER_RULES, rule_named)
 
 # Revert detector: none of these exists at the pre-edit HEAD ace87ce.
-assert hasattr(_BuildMixin, '_r40_char_body_pass'), \
+assert rule_named('r40') is not None, \
     'r40 product seam missing from il2cpp/dec/build.py'
 for _name in ('ALLOWED_KEYS', 'FORBIDDEN', 'decide', 'body_facts', 'native_facts',
               'spelling', 'rewrite_char_integer_literals'):

@@ -26,6 +26,8 @@ from types import SimpleNamespace
 import pytest
 
 from il2cpp.dec.build import _BuildMixin
+from il2cpp.dec.literal_rules import (
+    POST_RENDER_RULES, rule_named)
 from il2cpp.dec import objboolcall as OB
 
 
@@ -43,7 +45,7 @@ def _restore_module_generation():
 
 
 # Revert detectors: none of these exists at the clean HEAD 8b19e53.
-assert hasattr(_BuildMixin, '_r45_B_objboolcall_body_pass'), \
+assert rule_named('r45-B') is not None, \
     'r45-B product seam missing from il2cpp/dec/build.py'
 for _name in ('ALLOWED_KEYS', 'FORBIDDEN', 'decide', 'call_name',
               'native_byte_call', 'boolean_uses_only', '_metadata_return_map',

@@ -9,6 +9,7 @@ from il2cpp.names import safe_ident
 from il2cpp.expr import unwrap_accessor_markers
 from il2cpp.rva import array_literal
 from il2cpp.dec.typedraw import respell_typed_raw_fields
+from il2cpp.dec.literal_rules import apply_post_render_rules
 import collections
 
 # Inline `re.<fn>("literal", ...)` calls hoisted to compiled patterns:
@@ -310,266 +311,17 @@ class _BuildMixin:
                     out['narrow'].add(probe.ip)
         return out
 
-    # ==================================================================
-    def _r30_zero_rax_body_pass(self, m: MethodDef, lines: List[str]) -> List[str]:
-        """r30-t1 body-text choke: the last, fully rendered body lines.
-
-        The new mechanism lives in il2cpp/dec/refzero.py; this method only
-        hands it the MethodDef, the exact extent decoded for that method and
-        the final lines.  It never touches the return-literal emitter, so the
-        r19--r29 recoveries and their pins stay byte-identical.
-        """
-        from il2cpp.dec.refzero import rewrite_zero_rax_reference_return
-        return rewrite_zero_rax_reference_return(self, m, lines)
-
-    def _r40_char_body_pass(self, m: MethodDef, lines: List[str]) -> List[str]:
-        """r40-t1 body-text choke: the last, fully rendered body lines.
-
-        The new mechanism lives in il2cpp/dec/charnarrow.py; this method only
-        hands it the MethodDef, the exact extent decoded for that method and
-        the final lines.  It never touches a return-literal emitter, so the
-        r19--r39 recoveries and their pins stay byte-identical.
-        """
-        from il2cpp.dec.charnarrow import rewrite_char_integer_literals
-        return rewrite_char_integer_literals(self, m, lines)
-
-    def _r41_int_body_pass(self, m: MethodDef, lines: List[str]) -> List[str]:
-        """r41-t1 body-text choke: the last, fully rendered body lines.
-
-        The new mechanism lives in il2cpp/dec/intsigned.py; this method only
-        hands it the MethodDef, the exact extent decoded for that method and
-        the final lines.  It re-SPELLS an existing uint-range int literal (no
-        cast), a different mechanism from r40, and never touches a
-        return-literal emitter, so the r19--r40 recoveries and their pins stay
-        byte-identical.
-        """
-        from il2cpp.dec.intsigned import rewrite_int_uint_literals
-        return rewrite_int_uint_literals(self, m, lines)
-
-    def _r42_uint_body_pass(self, m: MethodDef, lines: List[str]) -> List[str]:
-        """r42-A body-text choke: the last, fully rendered body lines.
-
-        The new mechanism lives in il2cpp/dec/intunsigned.py; this method only
-        hands it the MethodDef, the exact extent decoded for that method and
-        the final lines.  It re-SPELLS a bare negative literal held by a
-        uint/ulong home as unsigned hex (no cast).  It runs after the r40 and
-        r41 chokes and never touches their lines or any r19--r39 product.
-        """
-        from il2cpp.dec.intunsigned import rewrite_unsigned_integer_literals
-        return rewrite_unsigned_integer_literals(self, m, lines)
-
-    def _r42_enum_body_pass(self, m: MethodDef, lines: List[str]) -> List[str]:
-        """r42-E body-text choke: the last, fully rendered body lines.
-
-        The new mechanism lives in il2cpp/dec/enumcast.py; this method only
-        hands it the MethodDef, THIS fixture's metadata, the exact extent
-        decoded for that method and the final lines.  It inserts an explicit
-        namespace-qualified enum cast where the local's OWN declaration is a
-        unique metadata enum TypeDef, so r19--r41 recoveries and their pins
-        stay byte-identical.
-        """
-        from il2cpp.dec.enumcast import rewrite_enum_bare_int_casts
-        return rewrite_enum_bare_int_casts(self, m, lines)
-
-    def _r42B_bool_int_body_pass(self, m: MethodDef, lines: List[str]) -> List[str]:
-        """r42-B body-text choke: the last, fully rendered body lines.
-
-        The new mechanism lives in il2cpp/dec/boolasint.py; this method only
-        hands it the MethodDef, the exact extent decoded for that method and
-        the final lines.  It re-TYPES a proved bool local to int (no cast, no
-        literal re-spelling), a different mechanism from r40/r41, and never
-        touches a return-literal emitter, so the r19--r41 recoveries and their
-        pins stay byte-identical.
-        """
-        from il2cpp.dec.boolasint import rewrite_bool_as_int
-        return rewrite_bool_as_int(self, m, lines)
-
-    def _r43_refzero_body_pass(self, m: MethodDef, lines: List[str]) -> List[str]:
-        """r43-A body-text choke: the last, fully rendered body lines.
-
-        The new mechanism lives in il2cpp/dec/refzeroassign.py; this method
-        hands it the MethodDef, THIS fixture's Il2Cpp, the exact extent decoded
-        for that method and the final lines.  It re-SPELLS a bare `X = 0;` on a
-        local whose OWN body declaration is `string`/`T[]` as `X = null;`,
-        disjoint from the r33--r37 `== 0` comparison passes and from every
-        r19--r42 literal/cast/retype product.  Run outermost so it sees the
-        final spellings; a decline returns the input object byte-for-byte.
-        """
-        from il2cpp.dec.refzeroassign import rewrite_refzero_assignments
-        return rewrite_refzero_assignments(self, m, lines)
-
-    def _r43_bool01_body_pass(self, m: MethodDef, lines: List[str]) -> List[str]:
-        """r43-B body-text choke: the last, fully rendered body lines.
-
-        The new mechanism lives in il2cpp/dec/boolzeroone.py; it replaces only
-        the literal token of whole-statement `bool X = 0/1;` / `X = 0/1;` on a
-        bool home with all-Boolean uses (CS0029 -> false/true), disjoint from
-        r42-B's bool-as-int retype.  Outermost; a decline is byte-for-byte.
-        """
-        from il2cpp.dec.boolzeroone import rewrite_bool_zero_one
-        return rewrite_bool_zero_one(self, m, lines)
-
-    def _r45_objbool_body_pass(self, m: MethodDef, lines: List[str]) -> List[str]:
-        """r45-A body-text choke: the last, fully rendered body lines.
-
-        Re-TYPEs a proved byte-boolean `object NAME = (cond ? 1 : 0);` home
-        to `bool NAME = cond;` (declaration line only) via the native type-
-        recovery proof in il2cpp/dec/objbool.py; disjoint from the r33--r37
-        comparison and r40--r44 literal/cast families. Outermost; decline is
-        byte-for-byte.
-        """
-        from il2cpp.dec.objbool import rewrite_object_boolean_homes
-        return rewrite_object_boolean_homes(self, m, lines)
-
-    def _r45_B_objboolcall_body_pass(self, m: MethodDef, lines: List[str]) -> List[str]:
-        """r45-B body-text choke: the last, fully rendered body lines.
-
-        Re-TYPEs an object home assigned a call whose own metadata returns
-        bool (all same-name candidates + call/byte-test ABI + all-Boolean
-        uses) to `bool NAME = call;` (declaration line only), in
-        il2cpp/dec/objboolcall.py; line-disjoint from r45-A. Outermost; a
-        decline is byte-for-byte.
-        """
-        from il2cpp.dec.objboolcall import rewrite_obj_bool_call_homes
-        return rewrite_obj_bool_call_homes(self, m, lines)
-
-    def _r46_A_floatbits_body_pass(self, m: MethodDef, lines: List[str]) -> List[str]:
-        """r46-A body-text choke: the last, fully rendered body lines.
-
-        Re-SPELLs a proved IEEE-754 binary32 bit-pattern decimal assigned to a
-        float home as its shortest round-trip float literal (e.g.
-        `real3 = 1065353216;` -> `real3 = 1.0f;`), in il2cpp/dec/floatbits.py.
-        It uses only THIS body's own declaration/RHS tokens and the same
-        MethodDef's own decoded extent (native immediate proof); no VA, name,
-        MI, sample constant or file text reaches the decision.  Outermost; a
-        decline returns the input object byte-for-byte.
-        """
-        from il2cpp.dec.floatbits import rewrite_float_bit_pattern_literals
-        return rewrite_float_bit_pattern_literals(self, m, lines)
-
-    def _r46_B_bool_int_body_pass(self, m: MethodDef, lines: List[str]) -> List[str]:
-        """r46-B body-text choke: the last, fully rendered body lines.
-
-        The new mechanism lives in il2cpp/dec/boolint.py; this method only
-        hands it the MethodDef and the exact extent decoded for that method
-        plus the final lines.  It re-TYPES a proved bool home holding a plain
-        decimal integer outside {0,1} (declaration bool->int and whole-RHS
-        true/false->1/0), disjoint from r42-B/r43-B/r45-A/B and from r46-A.
-        Outermost; a decline is byte-for-byte.
-        """
-        from il2cpp.dec.boolint import rewrite_bool_int_homes
-        return rewrite_bool_int_homes(self, m, lines)
-
-    def _r48_U_narrowuint_body_pass(self, m: MethodDef, lines: List[str]) -> List[str]:
-        """r48-U body-text choke: the last, fully rendered body lines.
-
-        The new mechanism lives in il2cpp/dec/narrowuint.py; this method only
-        hands it the MethodDef and the exact extent decoded for that method
-        plus the final lines.  It re-SPELLS a proved uint-range plain decimal
-        held by a byte/ushort home as `unchecked((byte|ushort)Vu)`, changing only
-        that literal token.  The FNV `imul` accumulator family and every other
-        shape decline byte-for-byte.  It is disjoint from r40 (char), r41 (int),
-        r42-A (unsigned hex) and every comparison/return/cast/bool/float rule.
-        Outermost; a decline returns the input object byte-for-byte.
-        """
-        from il2cpp.dec.narrowuint import rewrite_narrow_uint_literals
-        return rewrite_narrow_uint_literals(self, m, lines)
-
-    def _r49_D1_zerofloat_body_pass(self, m: MethodDef, lines: List[str]) -> List[str]:
-        """r49-D1 body-text choke: the last, fully rendered body lines.
-
-        The new mechanism lives in il2cpp/dec/zerofloat.py; this method only
-        hands it the MethodDef and the exact extent decoded for that method
-        plus the final lines.  It re-SPELLS the RHS token of a whole-statement
-        `NAME = 0f;` / `NAME = 0d;` assignment held by a non-float integral home
-        (fix 97b's declaration-only zero normalization applied to the assignment
-        form) as `NAME = 0;`, value-faithful to the native zero.  Every float,
-        double, object, string, bool and declaration-form line stays
-        byte-identical.  It is disjoint from r30/r40/r41/r42/r43/r45/r46/r48
-        and from fix 97b.  Outermost; a decline returns the input object
-        byte-for-byte.
-        """
-        from il2cpp.dec.zerofloat import rewrite_zero_float_assignments
-        return rewrite_zero_float_assignments(self, m, lines)
-
-    def _r49_A1_intwide_body_pass(self, m: MethodDef, lines: List[str]) -> List[str]:
-        """r49-A1 body-text choke: the last, fully rendered body lines.
-
-        The new mechanism lives in il2cpp/dec/intwide.py; this method only
-        hands it the MethodDef and the exact extent decoded for that method
-        plus the final lines. It re-SPELLS a proved plain decimal above
-        UInt32.MaxValue held by an already-rendered `int` home as its
-        signed_low32 literal, extending r41's range predicate one step with a
-        FULL 64-bit own-immediate gate and a native `imul` gate. This is a
-        line-local compile repair of the rendered int home (NOT recovery of
-        the original 64-bit mask type -- see intwide.py's caveat). Outermost;
-        a decline returns the input object byte-for-byte.
-        """
-        from il2cpp.dec.intwide import rewrite_int_wide_literals
-        return rewrite_int_wide_literals(self, m, lines)
-
-    def _r50_B2_wideshift_body_pass(self, m: MethodDef, lines: List[str]) -> List[str]:
-        """r50-B2 body-text choke: the last, fully rendered body lines.
-
-        The new mechanism lives in il2cpp/dec/wideshift.py; this method only
-        hands it the MethodDef and the exact extent decoded for that method
-        plus the final lines.  It splices an explicit `(ulong)` cast on a narrow
-        operand of a rendered `IDENT << N` (32<=N<=63) when THIS extent proves a
-        64-bit `shl r64,N` with the same N among its own immediates.  It never
-        casts the whole expression (CS0020 wrong-value) and never touches a
-        right shift, a wide home or a forbidden identity/name/VA input.  It
-        runs outermost, after r49-A1/r49-D1/r48-U/r46-B, so a decline is
-        byte-for-byte and every earlier round's pins stay unchanged.
-        """
-        from il2cpp.dec.wideshift import rewrite_narrow_wide_shifts
-        return rewrite_narrow_wide_shifts(self, m, lines)
-
-    def _r51_C5_varshift_body_pass(self, m: MethodDef, lines: List[str]) -> List[str]:
-        """r51-C5 body-text choke: the last, fully rendered body lines.
-
-        The new mechanism lives in il2cpp/dec/varshift.py; this method only
-        hands it the MethodDef and the exact extent decoded for that method
-        plus the final lines.  It splices an explicit `(ulong)` cast on the
-        operand of a rendered `IDENT << (expr & 63)` when THIS extent proves a
-        64-bit `shl r64, cl` with the x86-64 six-bit count mask.  It never casts
-        the whole expression (CS0020 wrong-value), changes the count, or widens
-        a right shift; decline is byte-for-byte.  It runs outermost, wrapping
-        r50-B2/r49-A1/r49-D1/r48-U/r46-B/.../r30 so an earlier round's pins stay
-        unchanged.
-        """
-        from il2cpp.dec.varshift import rewrite_variable_count_shifts
-        return rewrite_variable_count_shifts(self, m, lines)
-
+    # The post-render rules are declared in il2cpp/dec/literal_rules.py.
     def _apply_post_render_body_passes(
             self, m: MethodDef, lines: List[str]) -> List[str]:
-        """The one ordered post-render chain.
+        """The one ordered post-render chain (see literal_rules.py).
 
-        This used to be spelled out three times inside ``lift_method`` -- once
-        per entry-recovery path.  Every copy had to be edited by hand when a
-        new pass arrived, and a missed copy made the same method render
-        differently on the three paths with no test to catch it.  Keep the
-        historical order verbatim: each pass declares that it is disjoint from
-        the earlier ones and that a decline returns the input byte-for-byte,
-        so the order is part of the output contract.
+        Every rule declares a byte-for-byte decline and disjointness from the
+        rules before it, so table order is part of the output contract.  This
+        method is called from all three lift paths; adding a rule is a table
+        insertion, not a chain edit here.
         """
-        chain = self._r46_A_floatbits_body_pass(
-            m, self._r45_B_objboolcall_body_pass(
-                m, self._r45_objbool_body_pass(
-                    m, self._r43_bool01_body_pass(
-                        m, self._r43_refzero_body_pass(
-                            m, self._r42B_bool_int_body_pass(
-                                m, self._r42_enum_body_pass(
-                                    m, self._r42_uint_body_pass(
-                                        m, self._r41_int_body_pass(
-                                            m, self._r40_char_body_pass(
-                                                m, self._r30_zero_rax_body_pass(
-                                                    m, lines)))))))))))
-        return self._r51_C5_varshift_body_pass(
-            m, self._r50_B2_wideshift_body_pass(
-                m, self._r49_A1_intwide_body_pass(
-                    m, self._r49_D1_zerofloat_body_pass(
-                        m, self._r48_U_narrowuint_body_pass(
-                            m, self._r46_B_bool_int_body_pass(m, chain))))))
+        return apply_post_render_rules(self, m, lines)
 
     def lift_method(self, m: MethodDef, td: TypeDef) -> List[str]:
         # Recovery is transactional: normal state/output always belongs to
@@ -2074,3 +1826,26 @@ def drop_dead_cardmark_fragments(lines):
             continue                # dead: drop the whole line
         out.append(ln)
     return out
+
+
+def _install_rule_wrappers():
+    """Generated historical names for the 17 registry rules.
+
+    Product code calls the registry directly; these names exist so the
+    per-round test modules can still name the rule they pin.  They are derived
+    from the table, so a new rule cannot be forgotten here.
+    """
+    from il2cpp.dec.literal_rules import POST_RENDER_RULES, rule_callable
+
+    for rule in POST_RENDER_RULES:
+        def make(entry):
+            def wrapper(self, m, lines):
+                return rule_callable(entry)(self, m, lines)
+            wrapper.__name__ = entry.wrapper
+            wrapper.__qualname__ = '_BuildMixin.' + entry.wrapper
+            wrapper.__doc__ = entry.purpose
+            return wrapper
+        setattr(_BuildMixin, rule.wrapper, make(rule))
+
+
+_install_rule_wrappers()

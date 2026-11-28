@@ -40,6 +40,8 @@ from il2cpp.dec import charnarrow as CH
 from il2cpp.dec import intsigned as IS
 from il2cpp.dec import intunsigned as IU
 from il2cpp.dec.build import _BuildMixin
+from il2cpp.dec.literal_rules import (
+    POST_RENDER_RULES, rule_named)
 
 
 @pytest.fixture(autouse=True)
@@ -63,7 +65,7 @@ def _restore_module_generation():
 
 
 # Revert detector: none of these exists at the pre-edit HEAD dd483b5.
-assert hasattr(_BuildMixin, '_r42_uint_body_pass'), \
+assert rule_named('r42-A') is not None, \
     'r42-A product seam missing from il2cpp/dec/build.py'
 for _name in ('ALLOWED_KEYS', 'FORBIDDEN', 'decide', 'body_facts',
               'native_facts', 'spelling', 'rewrite_unsigned_integer_literals'):

@@ -25,9 +25,11 @@ import pytest
 
 from il2cpp.dec import floatbits as FB
 from il2cpp.dec.build import _BuildMixin
+from il2cpp.dec.literal_rules import (
+    POST_RENDER_RULES, rule_named)
 
 # Revert detector: none of these exists at the pre-edit HEAD 2ca36e6.
-assert hasattr(_BuildMixin, '_r46_A_floatbits_body_pass'), \
+assert rule_named('r46-A') is not None, \
     'r46-A product seam missing from il2cpp/dec/build.py'
 for _name in ('ALLOWED_KEYS', 'FORBIDDEN', 'decide', 'homes_of', 'float_bits',
               'classify', 'native_immediates',
@@ -142,12 +144,11 @@ def _has(body, text):
 # 1. seam / decision-key discipline / exact scout mirror
 # ---------------------------------------------------------------------------
 
-def test_r46_A_seam_wired_in_all_three_lift_paths():
-    import inspect
-    src = inspect.getsource(_BuildMixin.lift_method)
-    assert src.count('self._r46_A_floatbits_body_pass(') == 3
-    assert src.count('self._r45_B_objboolcall_body_pass(') == 3
-    assert src.count('self._r30_zero_rax_body_pass(') == 3
+def test_rule_is_registered_in_the_single_chain():
+    names = tuple(r.name for r in POST_RENDER_RULES)
+    assert 'r46-A' in names
+    assert 'r45-B' in names
+    assert 'r30' in names
 
 
 def test_pin_counts():

@@ -38,8 +38,10 @@ from il2cpp.dec import charnarrow as CH
 from il2cpp.dec import enumcast as EC
 from il2cpp.dec import intsigned as IS
 from il2cpp.dec.build import _BuildMixin
+from il2cpp.dec.literal_rules import (
+    POST_RENDER_RULES, rule_named)
 
-assert hasattr(_BuildMixin, '_r42_enum_body_pass'), \
+assert rule_named('r42-E') is not None, \
     'r42-E product seam missing from il2cpp/dec/build.py'
 for _name in ('ALLOWED_KEYS', 'FORBIDDEN', 'decide', 'enum_names_of',
               'body_facts', 'native_facts', 'spelling',

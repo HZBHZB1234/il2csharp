@@ -26,6 +26,8 @@ from types import SimpleNamespace
 import pytest
 
 from il2cpp.dec.build import _BuildMixin
+from il2cpp.dec.literal_rules import (
+    POST_RENDER_RULES, rule_named)
 from il2cpp.dec import boolint as BI
 
 
@@ -43,7 +45,7 @@ def _restore_module_generation():
 
 
 # Revert detectors: none of these exists at the clean HEAD 2ca36e6.
-assert hasattr(_BuildMixin, '_r46_B_bool_int_body_pass'), \
+assert rule_named('r46-B') is not None, \
     'r46-B product seam missing from il2cpp/dec/build.py'
 for _name in ('ALLOWED_KEYS', 'FORBIDDEN', 'decide', 'homes_of', 'uses_of',
               'classify', 'native_imms32', 'rewrite_bool_int_homes'):

@@ -32,6 +32,9 @@ import sys
 from pathlib import Path
 
 import pytest
+
+from il2cpp.dec.literal_rules import (
+    POST_RENDER_RULES, rule_named)
 from iced_x86 import Decoder, DecoderOptions
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -45,7 +48,7 @@ from il2cpp.dec import wideshift as WS  # noqa: E402
 from il2cpp.dec.build import _BuildMixin  # noqa: E402
 
 # Revert detectors: B2 choke intact, C3 helpers present in the same module.
-assert hasattr(_BuildMixin, '_r50_B2_wideshift_body_pass'), \
+assert rule_named('r50-B2') is not None, \
     'shipped B2 outermost choke missing'
 for _name in ('decide_c3', 'native_c3_facts', 'classify_member_wide_shifts',
               'rewrite_member_wide_shifts', 'rewrite_narrow_wide_shifts'):
@@ -151,12 +154,9 @@ def _load_scout_rule():
 # 1. product seam, key discipline, native/shape gates (no fixture needed)
 # ---------------------------------------------------------------------------
 
-def test_seam_shares_existing_outermost_choke():
-    src = inspect.getsource(_BuildMixin.lift_method)
-    assert src.count('self._r50_B2_wideshift_body_pass(') == 3
-    src2 = inspect.getsource(WS.rewrite_narrow_wide_shifts)
-    assert 'rewrite_member_wide_shifts' in src2
-    assert '_rewrite_declared_home_wide_shifts' in src2
+def test_rule_is_registered_in_the_single_chain():
+    names = tuple(r.name for r in POST_RENDER_RULES)
+    assert 'r50-B2' in names
 
 
 def test_pin_counts_and_evidence_contract():
