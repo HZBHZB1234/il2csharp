@@ -113,7 +113,7 @@ POST_RENDER_RULES: Tuple[Rule, ...] = (
 RULE_NAMES: Tuple[str, ...] = tuple(r.name for r in POST_RENDER_RULES)
 _RULE_BY_NAME = {r.name: r for r in POST_RENDER_RULES}
 _RULE_BY_WRAPPER = {r.wrapper: r for r in POST_RENDER_RULES}
-_CACHE = {}
+_MODULE_CACHE = {}
 
 
 def rule_named(name: str):
@@ -127,13 +127,18 @@ def rule_for_wrapper(wrapper: str):
 
 
 def rule_callable(rule: Rule):
-    """Load (once) the proof module's rewrite entry point for this rule."""
-    fn = _CACHE.get(rule.name)
-    if fn is None:
+    """Resolve this rule's rewrite entry point.
+
+    Cache the imported module, not the function: the per-round revert detectors
+    monkeypatch ``<module>.rewrite_*`` to neutralise one rule and re-lift the
+    same method.  Holding a function reference would make those detectors test
+    the cached original instead of the patched module.
+    """
+    module = _MODULE_CACHE.get(rule.name)
+    if module is None:
         module = importlib.import_module(rule.module)
-        fn = getattr(module, rule.function)
-        _CACHE[rule.name] = fn
-    return fn
+        _MODULE_CACHE[rule.name] = module
+    return getattr(module, rule.function)
 
 
 def apply_post_render_rules(dec, m: MethodDef, lines):
