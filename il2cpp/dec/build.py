@@ -540,59 +540,18 @@ class _BuildMixin:
         from il2cpp.dec.varshift import rewrite_variable_count_shifts
         return rewrite_variable_count_shifts(self, m, lines)
 
-    def lift_method(self, m: MethodDef, td: TypeDef) -> List[str]:
-        # Recovery is transactional: normal state/output always belongs to
-        # this decompiler; a proved attempt runs in a disjoint arena.
-        self.L._entry_int32_capture = None
-        baseline = self._lift_method(m, td)
-        self._entry_int32_status = 'disabled'
-        if not getattr(self, '_entry_int32_recovery', True):
-            chain = self._r46_A_floatbits_body_pass(
-                m, self._r45_B_objboolcall_body_pass(
-                    m, self._r45_objbool_body_pass(
-                        m, self._r43_bool01_body_pass(
-                            m, self._r43_refzero_body_pass(
-                                m, self._r42B_bool_int_body_pass(
-                                    m, self._r42_enum_body_pass(
-                                        m, self._r42_uint_body_pass(
-                                            m, self._r41_int_body_pass(
-                                                m, self._r40_char_body_pass(
-                                                    m, self._r30_zero_rax_body_pass(
-                                                        m, baseline)))))))))))
-            return self._r51_C5_varshift_body_pass(
-                m, self._r50_B2_wideshift_body_pass(
-                    m, self._r49_A1_intwide_body_pass(
-                        m, self._r49_D1_zerofloat_body_pass(
-                            m, self._r48_U_narrowuint_body_pass(
-                                m, self._r46_B_bool_int_body_pass(m, chain))))))
-        self._entry_int32_status = 'not-candidate'
-        insns = getattr(self, '_flat_insns', ())
-        # Keep the overwhelmingly common path free of recovery imports/cache
-        # allocation. The recovery preflight repeats these filters before its
-        # exact native/metadata/ABI/CFG proofs; this is only a cheap rejection.
-        if (getattr(self.L, 'asm_comments', False) or getattr(self, 'eh', None)
-                or getattr(self.L, '_current_method', None) is not m
-                or not insns or len(insns) > 512
-                or not any(ins.mnemonic == Mnemonic.CVTDQ2PS for ins in insns)):
-            chain = self._r46_A_floatbits_body_pass(
-                m, self._r45_B_objboolcall_body_pass(
-                    m, self._r45_objbool_body_pass(
-                        m, self._r43_bool01_body_pass(
-                            m, self._r43_refzero_body_pass(
-                                m, self._r42B_bool_int_body_pass(
-                                    m, self._r42_enum_body_pass(
-                                        m, self._r42_uint_body_pass(
-                                            m, self._r41_int_body_pass(
-                                                m, self._r40_char_body_pass(
-                                                    m, self._r30_zero_rax_body_pass(
-                                                        m, baseline)))))))))))
-            return self._r51_C5_varshift_body_pass(
-                m, self._r50_B2_wideshift_body_pass(
-                    m, self._r49_A1_intwide_body_pass(
-                        m, self._r49_D1_zerofloat_body_pass(
-                            m, self._r48_U_narrowuint_body_pass(
-                                m, self._r46_B_bool_int_body_pass(m, chain))))))
-        from il2cpp.dec.entrycapture import recover_entry_int32
+    def _apply_post_render_body_passes(
+            self, m: MethodDef, lines: List[str]) -> List[str]:
+        """The one ordered post-render chain.
+
+        This used to be spelled out three times inside ``lift_method`` -- once
+        per entry-recovery path.  Every copy had to be edited by hand when a
+        new pass arrived, and a missed copy made the same method render
+        differently on the three paths with no test to catch it.  Keep the
+        historical order verbatim: each pass declares that it is disjoint from
+        the earlier ones and that a decline returns the input byte-for-byte,
+        so the order is part of the output contract.
+        """
         chain = self._r46_A_floatbits_body_pass(
             m, self._r45_B_objboolcall_body_pass(
                 m, self._r45_objbool_body_pass(
@@ -604,14 +563,35 @@ class _BuildMixin:
                                         m, self._r41_int_body_pass(
                                             m, self._r40_char_body_pass(
                                                 m, self._r30_zero_rax_body_pass(
-                                                    m, recover_entry_int32(
-                                                        self, m, td, baseline))))))))))))
+                                                    m, lines)))))))))))
         return self._r51_C5_varshift_body_pass(
             m, self._r50_B2_wideshift_body_pass(
                 m, self._r49_A1_intwide_body_pass(
                     m, self._r49_D1_zerofloat_body_pass(
                         m, self._r48_U_narrowuint_body_pass(
                             m, self._r46_B_bool_int_body_pass(m, chain))))))
+
+    def lift_method(self, m: MethodDef, td: TypeDef) -> List[str]:
+        # Recovery is transactional: normal state/output always belongs to
+        # this decompiler; a proved attempt runs in a disjoint arena.
+        self.L._entry_int32_capture = None
+        baseline = self._lift_method(m, td)
+        self._entry_int32_status = 'disabled'
+        if not getattr(self, '_entry_int32_recovery', True):
+            return self._apply_post_render_body_passes(m, baseline)
+        self._entry_int32_status = 'not-candidate'
+        insns = getattr(self, '_flat_insns', ())
+        # Keep the overwhelmingly common path free of recovery imports/cache
+        # allocation. The recovery preflight repeats these filters before its
+        # exact native/metadata/ABI/CFG proofs; this is only a cheap rejection.
+        if (getattr(self.L, 'asm_comments', False) or getattr(self, 'eh', None)
+                or getattr(self.L, '_current_method', None) is not m
+                or not insns or len(insns) > 512
+                or not any(ins.mnemonic == Mnemonic.CVTDQ2PS for ins in insns)):
+            return self._apply_post_render_body_passes(m, baseline)
+        from il2cpp.dec.entrycapture import recover_entry_int32
+        return self._apply_post_render_body_passes(
+            m, recover_entry_int32(self, m, td, baseline))
 
     def _lift_method(self, m: MethodDef, td: TypeDef) -> List[str]:
         # the proven EH helper set is evidence about the binary, not about
