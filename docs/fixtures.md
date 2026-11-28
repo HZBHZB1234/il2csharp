@@ -33,6 +33,14 @@ built tree only when it holds at least one emitted `.cs` file: `out/<id>/`
 appears as soon as any command touches it, which must not make an empty
 namespace look like a valid build to a gate or a test.
 
+> **Never batch-delete worktrees that may contain junctions/symlinks to these
+> ignored directories.** Recursive removal (`git worktree remove --force`,
+> `rmdir /s`) follows such links and silently empties the shared checkout's
+> `fixtures/<id>/build|src`, which git cannot restore. This happened on
+> 2026-11-23 and again on 2026-12-01; both times the copies in local temp
+> work dirs were the only recovery. Inspect each worktree for reparse points
+> (or unlink them) before removing any of them.
+
 The current Limbus test fixture is the immutable archive
 `fixtures/limbus/builds/limbus-v39-20261022/`; the registry entry `limbus-live`
 points at the Steam installation and is for update checks only. Never point
