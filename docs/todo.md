@@ -28,7 +28,7 @@ PYTHONHASHSEED=0 python -m pytest -q --game limbus     # + archived game fixture
 
 - Portable collection: **7,518** tests with a local `validation_reports/`,
   **8,054** counting the 536 game-marked ones.
-- **38 test modules read `validation_reports/` at import time.** With the tree
+- **39 test modules read `validation_reports/` at import time.** With the tree
   absent they are dropped from collection and the terminal summary says so
   (`tests/conftest.py`); with a local copy they run unchanged.
 - The fixtures (`fixtures/<id>/game/`, `fixtures/<id>/src`, `fixtures/<id>/build`)

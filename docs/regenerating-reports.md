@@ -18,7 +18,7 @@ comparisons, manifest files) is reproducible from a build.
 
 ## Effect on the test suite
 
-38 test modules read that tree **at import time** (scout `rule.py` / `facts.py`
+39 test modules read that tree **at import time** (scout `rule.py` / `facts.py`
 mirrors, `pins.json`, `census.json`, `ab_result.json`, `verdict.json`). When
 `validation_reports/` is absent, `tests/conftest.py`'s `pytest_ignore_collect`
 skips collection for those modules and the terminal summary prints how many
