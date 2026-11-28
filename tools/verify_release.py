@@ -1,8 +1,9 @@
 """Verify the replacement-folder checksums (standard library only).
 
 Run from any directory: python path/to/il2csharp/tools/verify_release.py
-Checks only files listed in SHA256SUMS.txt (kept in validation_reports/, with
-a fallback to the tree root); extra local outputs are permitted.
+Checks only files listed in SHA256SUMS.txt (kept in the local-only
+validation_reports/, with a fallback to the tree root); extra local outputs are
+permitted.
 Manifest paths stay relative to the verified tree, not to the manifest.
 After intentionally editing source or output, mismatches are expected.
 """
@@ -17,7 +18,11 @@ def find_manifest(root):
                       root / 'SHA256SUMS.txt'):
         if candidate.is_file():
             return candidate
-    raise SystemExit('no SHA256SUMS.txt found under ' + str(root))
+    raise SystemExit(
+        'no SHA256SUMS.txt found under ' + str(root) + ' — the release '
+        'manifest is local-only now (validation_reports/ is untracked; see '
+        'docs/regenerating-reports.md); generate one with sha256sum over the '
+        'released tree or pass --manifest')
 
 
 def verify(root, manifest=None):

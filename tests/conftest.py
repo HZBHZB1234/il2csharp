@@ -280,3 +280,41 @@ def game_tree(game_fixture, request):
                (expected[0] or '?')[:12], (expected[1] or '?')[:12],
                actual[0][:12], actual[1][:12]), game_fixture.id)
     return Path(tree)
+
+
+# --- local-only validation_reports/ --------------------------------------
+# Gate and scout evidence is untracked (see docs/regenerating-reports.md).
+# 38 test modules read that tree at import time, so a missing tree must drop
+# them from collection instead of erroring; with a local copy present they run
+# exactly as before.
+_REPORTS = ROOT / 'validation_reports'
+_REPORTS_SKIPPED = []
+
+
+def _reads_reports(path):
+    try:
+        return 'validation_reports' in path.read_text(encoding='utf-8', errors='ignore')
+    except OSError:
+        return False
+
+
+def pytest_ignore_collect(collection_path, config):
+    if _REPORTS.is_dir():
+        return None
+    path = Path(str(collection_path))
+    if path.suffix != '.py' or path.parent != ROOT / 'tests':
+        return None
+    if not path.name.startswith('test_') or not _reads_reports(path):
+        return None
+    _REPORTS_SKIPPED.append(path.name)
+    return True
+
+
+def pytest_terminal_summary(terminalreporter, exitstatus, config):
+    if not _REPORTS_SKIPPED:
+        return
+    terminalreporter.write_sep('-', 'local-only evidence')
+    terminalreporter.write_line(
+        'skipped %d test module(s) that read validation_reports/ (untracked; '
+        'see docs/regenerating-reports.md): %s'
+        % (len(_REPORTS_SKIPPED), ', '.join(sorted(_REPORTS_SKIPPED))))

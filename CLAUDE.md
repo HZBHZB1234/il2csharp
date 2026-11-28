@@ -1,5 +1,13 @@
 # CLAUDE.md
 
+> **Local-only records (2026-12-01).** `validation_reports/` is no longer
+> tracked — it is regenerated on demand (see `docs/regenerating-reports.md`);
+> historical `validation_reports/...` paths cited below are history, not
+> repository files. `docs/` was curated to the live reference, the per-release
+> notes and the `§NN`-owning archives (index: `docs/README.md`); per-round
+> plans, handoffs and the old todo ledger are local-only. Repository history
+> was rewritten at the same time.
+
 ## Current source and validation authority — r11 promoted tree
 
 **r11 (2026-10-01):** `final_out/` was rebuilt from `main` `1cafd3f` (twin
@@ -37,7 +45,7 @@ its pipe; proven by a three-line repro, see
 `validation_reports/review124_environment.json`), not fix 124 —
 superseded 2026-10-24: that denial no longer reproduces here,
 `ProcessPoolExecutor` and `--workers` builds run green, and the live
-suite state is the fixture migration in `docs/handoff-2026-10-24.md`
+suite state is recorded in `docs/todo.md`
 (1397 passed / 259 skipped / 1 xfailed). Rebuilt
 and gated twice after fix 123 — r4a then r4c,
 both 114,458 bodies / 0 failed / 0 fallbacks, brace 0, parse 0/0/0 —
@@ -497,7 +505,7 @@ actual loop emitter. They passed for Review 80 but were not rerun for Reviews
 81–97 (or the package split, which a machine-local `rebuild_verify.py` proved byte-identical)
 because that environment had no .NET SDK — stale since then: a `dotnet`
 SDK is installed here now and the Roslyn compile gate runs for real
-(`docs/handoff-2026-10-24.md`). Neither is ever a build of the
+(`docs/todo.md`; the historical handoff is local-only). Neither is ever a build of the
 complete recovered game. Game fixtures live in the local, git-ignored
 `fixtures/<id>/game/` only (licensed game data; never track or distribute
 them — the 2026-09-28 scrub removed the old `testgame/` copy from history;

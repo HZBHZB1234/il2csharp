@@ -329,9 +329,18 @@ def glob_cs(d):
     return n
 
 
+_BASELINE_NOTE = []
+
+
 def load_baseline():
     if os.path.isfile(BASELINE):
         return json.load(open(BASELINE, encoding='utf-8'))
+    if not _BASELINE_NOTE:
+        _BASELINE_NOTE.append(True)
+        sys.stderr.write(
+            'note: no baseline at %s (validation_reports/ is local-only; '
+            'record one with --record — see docs/regenerating-reports.md)\n'
+            % BASELINE)
     return {}
 
 

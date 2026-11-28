@@ -10,10 +10,9 @@ start there, then `docs/todo.md` (Current work section).
 1. `CLAUDE.md` — architecture, mandatory guardrails, validation gates.
 2. `docs/todo.md` — current work (top section is live), what's done,
    what's deferred with evidence.
-3. `docs/handoff-2026-09-23.md` — 2026-09-23 stop record (historical);
-   the 2026-09-22 failure-class inventory (the former root `TODONOW.md`)
-   is now an appendix of `docs/todo.md`. Live work is `docs/todo.md`;
-   the pre-reorg `nowtodo.md` no longer exists.
+3. `docs/` set — the live reference and the `§NN`-owning archives (index:
+   `docs/README.md`). Per-round plans, handoffs and the old todo ledger were
+   local-only history and are no longer in the repository (2026-12-01).
 4. `docs/README.md` — map of every doc and `§NN` cross-reference.
 5. `docs/construct-mapping.md` — what native constructs recover as what
    C#, plus the detailed internals/validation notes.
@@ -50,9 +49,12 @@ start there, then `docs/todo.md` (Current work section).
   clone has only the tracked `fixtures/registry.example.json`.
 - `out/` — **local-only** build trees (`out/<id>/<label>/`, git-ignored).
   Replaces the old `final_out/` / `*_out1/` naming for new work.
-- `validation_reports/` — gate evidence; per-fixture summaries live under
-  `validation_reports/<id>/`. Historical r4c–r11 records are kept as-is
-  (their paths were rebased to `<repo-root>`).
+- `validation_reports/` — **local-only** gate evidence, untracked since the
+  2026-12-01 history rewrite: gate reports and the quality baseline are
+  regenerated with `tools/gate.py` / `tools/quality_gate.py --record` (see
+  `docs/regenerating-reports.md`). Frozen per-round scout evidence is not
+  reproducible; 38 test modules skip their collection when the tree is
+  absent.
 
 ## Session setup (PowerShell or Git Bash)
 
@@ -190,7 +192,8 @@ unproven shape keeps today's spelling; raw is always honest.
   `object op int`. Current state, the standard
   per-slice procedure (probe -> patchlib patch -> tests -> 10-group
   build -> gate -> delta review -> suites -> docs/commit) and e-MCP
-  session mechanics: `docs/handoff-2026-10-06.md`.
+  session mechanics: the 2026-10-06 handoff (local-only; see
+  `docs/README.md` for the curated doc set).
 
 - Fix 124 (wide raw stores byte-address their displacement) is merged
   on `main` (`d97dd15`, verified ancestor of HEAD 2026-10-25; the
@@ -201,8 +204,8 @@ unproven shape keeps today's spelling; raw is always honest.
   `tests/test_game_parallel_build.py` (a bare `ProcessPoolExecutor(2)`
   reproduces it) — superseded 2026-10-24: the denial no longer
   reproduces here, `--workers` builds and that test run green
-  (`docs/handoff-2026-10-24.md`). Evidence:
-  `validation_reports/review124_*`.
+  (`docs/todo.md`; the historical handoff is local-only). Evidence:
+  `validation_reports/review124_*` (local-only).
 - Compiler-error backlog (process P1-P4, families C1-C10): the gates
   prove parseability, not compilability. Roslyn error count is the
   new primary metric. Both live at the top of `docs/todo.md`.
