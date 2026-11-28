@@ -37,6 +37,7 @@ import pytest
 from il2cpp import Decompiler, Lifter  # noqa: F401
 from il2cpp.dec import refzeroassign as RZ
 from il2cpp.dec.build import _BuildMixin  # noqa: F401
+from _pin_support import assert_witness, assert_witness_unchanged
 
 
 @pytest.fixture(autouse=True)
@@ -386,26 +387,23 @@ def test_combined_r43_A_and_r44_fire_set_is_160_rows():
                               + ':li' + str(p['li']) for p in FIRE])
 def test_real_fixture_fire_rows_respelled(p):
     body = _cached_relift(p['fixture'], p['mi'], p['va'])
-    assert _sha(body) == p['cand_body_sha256']
+    # Witness pin: this rule owns one line, not the whole body.  A later rule
+    # rewriting another line of the same method must not force a pin refresh.
+    assert_witness(body, p)
     assert _sha(body) != p['base_body_sha256']
-    assert _has(body, p['new_line'])
-    assert not _has(body, p['line'])
 
 
 @pytest.mark.parametrize('p', CTRL)
 def test_real_fixture_same_body_controls_byte_identical(p):
     body = _cached_relift(p['fixture'], p['mi'], p['va'])
-    assert _sha(body) == p['cand_body_sha256']
-    assert len(body) > p['li']
-    assert body[p['li']].strip() == p['line'].strip()
+    assert_witness_unchanged(body, p)
 
 
 @pytest.mark.parametrize('p', FLOAT)
 def test_real_fixture_float_rhs_rows_decline(p):
     body = _cached_relift(p['fixture'], p['mi'], p['va'])
-    assert _sha(body) == p['body_cand_sha256']
-    assert body[p['li']].strip() == p['line'].strip()
-    assert body[p['li']].strip() == p['cand_line'].strip()
+    assert_witness_unchanged(body, p)
+    assert p['line'].strip() == p['cand_line'].strip()
     assert '= null;' not in body[p['li']]
     lhs = p['line'].split('=')[0].strip()
     assert not any(ln.strip() == lhs + ' = null;' for ln in body)
@@ -415,7 +413,7 @@ def test_float_only_body_is_byte_identical_to_base():
     rows = [p for p in FLOAT if p['mi'] == 25661]
     assert rows
     b = _cached_relift('unitask', 25661, '0x180fbf8a0')
-    assert _sha(b) == rows[0]['body_base_sha256'] == rows[0]['body_cand_sha256']
+    assert_witness_unchanged(b, rows[0])
 
 
 def test_revert_detector_neutralised_path_restores_old_spelling(monkeypatch):
