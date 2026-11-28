@@ -108,3 +108,5 @@ validation_reports/*_candidate_*.json
 native/*/target/
 *.pyd
 *.dylib
+.agent-teams
+validation_reports
